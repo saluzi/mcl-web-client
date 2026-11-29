@@ -1,0 +1,1314 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="theme-color" content="#eef2f8" />
+    <meta
+      name="description"
+      content="mcl-web-client — 纯前端浏览器 CAD 建模系统 / a browser CAD client"
+    />
+    <title>mcl-web-client — Browser CAD</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="viewport" aria-label="三维视图" data-i18n-aria="app.view"></canvas>
+      <div class="stage-vignette" aria-hidden="true"></div>
+
+      <header class="topbar" role="toolbar" aria-label="CAD 工具" data-i18n-aria="toolbar.aria">
+        <button class="tool-btn" type="button" id="btn-import-loader" disabled data-tip="导入本地模型文件" data-i18n-tip="import.tip" aria-label="导入" data-i18n-aria="import.aria">
+          <span class="icon" data-icon="download"></span><span class="tool-label" data-i18n="import.label">导入</span>
+        </button>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <div class="menubar" id="menubar" role="menubar" aria-label="菜单栏" data-i18n-aria="menu.aria"></div>
+
+        <button class="tool-btn" type="button" id="btn-data-manager" hidden data-tip="打开文件数据管理" data-i18n-tip="filebrowser.dataTip" aria-label="数据管理" data-i18n-aria="filebrowser.dataAria">
+          <span class="icon" data-icon="folder"></span><span class="tool-label" data-i18n="filebrowser.data">数据管理</span>
+        </button>
+        <button class="tool-btn" type="button" id="btn-user-manager" hidden data-tip="打开用户管理" data-i18n-tip="filebrowser.usersTip" aria-label="用户管理" data-i18n-aria="filebrowser.usersAria">
+          <span class="icon" data-icon="user"></span><span class="tool-label" data-i18n="filebrowser.users">用户管理</span>
+        </button>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <div class="toolbar-group" role="group" aria-label="编辑历史" data-i18n-aria="history.aria">
+          <span class="group-label" data-i18n="history.group">历史</span>
+          <button class="tool-btn" type="button" id="btn-undo" disabled data-tip="撤销上一步操作 · Ctrl+Z" data-i18n-tip="history.undoTip" aria-label="撤销" data-i18n-aria="history.undo">
+            <span class="icon" data-icon="undo"></span><span class="tool-label" data-i18n="history.undo">撤销</span><kbd>Ctrl Z</kbd>
+          </button>
+          <button class="tool-btn" type="button" id="btn-redo" disabled data-tip="重做 · Ctrl+Shift+Z / Ctrl+Y" data-i18n-tip="history.redoTip" aria-label="重做" data-i18n-aria="history.redo">
+            <span class="icon" data-icon="redo"></span><span class="tool-label" data-i18n="history.redo">重做</span><kbd>Ctrl Y</kbd>
+          </button>
+        </div>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <div class="toolbar-group" role="group" aria-label="拾取模式" data-i18n-aria="pick.aria">
+          <span class="group-label" data-i18n="pick.group">拾取</span>
+          <div class="pick-dropdown" id="pick-dropdown">
+            <button class="tool-btn pick-trigger" type="button" id="btn-pick-mode" aria-haspopup="menu" aria-expanded="false" data-tip="拾取模式：面 · 点击选择" data-i18n-tip="pick.triggerTip" aria-label="选择拾取模式" data-i18n-aria="pick.triggerAria">
+              <span class="icon" id="pick-mode-icon" data-icon="face"></span><span class="tool-label" id="pick-mode-label">面</span><span class="icon pick-caret" data-icon="chevronDown" aria-hidden="true"></span>
+            </button>
+            <div class="pick-menu" id="pick-menu" role="menu" aria-label="拾取模式" data-i18n-aria="pick.aria" hidden>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-mode="mixed" aria-checked="false" data-tip="混合拾取 · 顶点 / 边 / 面" data-i18n-tip="pick.tip.mixed">
+                <span class="icon" data-icon="mixed"></span><span class="tool-label" data-i18n="pick.mixed">混合</span><kbd>5</kbd>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-mode="vertex" aria-checked="false" data-tip="顶点拾取" data-i18n-tip="pick.tip.vertex">
+                <span class="icon" data-icon="vertex"></span><span class="tool-label" data-i18n="pick.vertex">顶点</span><kbd>1</kbd>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-mode="edge" aria-checked="false" data-tip="边拾取" data-i18n-tip="pick.tip.edge">
+                <span class="icon" data-icon="edge"></span><span class="tool-label" data-i18n="pick.edge">边</span><kbd>2</kbd>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-mode="wire" aria-checked="false" data-tip="线环拾取" data-i18n-tip="pick.tip.wire">
+                <span class="icon" data-icon="wire"></span><span class="tool-label" data-i18n="pick.wire">线环</span><kbd>6</kbd>
+              </button>
+              <button class="pick-menu-item is-active" type="button" role="menuitemradio" data-mode="face" aria-checked="true" data-tip="面拾取" data-i18n-tip="pick.tip.face">
+                <span class="icon" data-icon="face"></span><span class="tool-label" data-i18n="pick.face">面</span><kbd>3</kbd>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-mode="shell" aria-checked="false" data-tip="壳体拾取" data-i18n-tip="pick.tip.shell">
+                <span class="icon" data-icon="shell"></span><span class="tool-label" data-i18n="pick.shell">壳体</span><kbd>7</kbd>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-mode="body" aria-checked="false" data-tip="实体拾取" data-i18n-tip="pick.tip.body">
+                <span class="icon" data-icon="body"></span><span class="tool-label" data-i18n="pick.body">实体</span><kbd>4</kbd>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <div class="toolbar-group" role="group" aria-label="视图" data-i18n-aria="view.aria">
+          <span class="group-label" data-i18n="view.group">视图</span>
+          <button class="tool-btn is-active" type="button" data-view="iso" data-tip="轴测视图" data-i18n-tip="view.tip.iso">
+            <span class="icon" data-icon="iso"></span><span class="tool-label" data-i18n="view.iso">轴测</span>
+          </button>
+          <button class="tool-btn" type="button" data-view="front" data-tip="前视图" data-i18n-tip="view.tip.front">
+            <span class="icon" data-icon="viewFront"></span><span class="tool-label" data-i18n="view.front">前</span>
+          </button>
+          <button class="tool-btn" type="button" data-view="back" data-tip="后视图" data-i18n-tip="view.tip.back">
+            <span class="icon" data-icon="viewBack"></span><span class="tool-label" data-i18n="view.back">后</span>
+          </button>
+          <button class="tool-btn" type="button" data-view="left" data-tip="左视图" data-i18n-tip="view.tip.left">
+            <span class="icon" data-icon="viewLeft"></span><span class="tool-label" data-i18n="view.left">左</span>
+          </button>
+          <button class="tool-btn" type="button" data-view="right" data-tip="右视图" data-i18n-tip="view.tip.right">
+            <span class="icon" data-icon="viewRight"></span><span class="tool-label" data-i18n="view.right">右</span>
+          </button>
+          <button class="tool-btn" type="button" data-view="top" data-tip="顶视图" data-i18n-tip="view.tip.top">
+            <span class="icon" data-icon="viewTop"></span><span class="tool-label" data-i18n="view.top">顶</span>
+          </button>
+          <button class="tool-btn" type="button" data-view="bottom" data-tip="底视图" data-i18n-tip="view.tip.bottom">
+            <span class="icon" data-icon="viewBottom"></span><span class="tool-label" data-i18n="view.bottom">底</span>
+          </button>
+          <button class="tool-btn fit-btn" type="button" id="btn-fit" data-tip="适应视图（仅考虑可见对象）" data-i18n-tip="view.tip.fit">
+            <span class="icon" data-icon="fit"></span><span class="tool-label" data-i18n="view.fit">适应</span>
+          </button>
+          <button class="tool-btn" type="button" id="btn-zoom-window" aria-pressed="false" data-tip="框选放大 · 拖拽一个区域 · Z" data-i18n-tip="view.tip.zoomWindow">
+            <span class="icon" data-icon="zoomWindow"></span><span class="tool-label" data-i18n="view.zoomWindow">框选放大</span><kbd>Z</kbd>
+          </button>
+        </div>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <div class="toolbar-group" role="radiogroup" aria-label="显示模式" data-i18n-aria="render.aria">
+          <span class="group-label" data-i18n="render.group">显示</span>
+          <button class="tool-btn is-active" type="button" data-render="solid" role="radio" aria-checked="true" data-tip="实体显示" data-i18n-tip="render.tip.solid">
+            <span class="icon" data-icon="renderSolid"></span><span class="tool-label" data-i18n="render.solid">实体</span>
+          </button>
+          <button class="tool-btn" type="button" data-render="wireframe" role="radio" aria-checked="false" data-tip="线框显示" data-i18n-tip="render.tip.wireframe">
+            <span class="icon" data-icon="renderWire"></span><span class="tool-label" data-i18n="render.wireframe">线框</span>
+          </button>
+          <button class="tool-btn" type="button" data-render="triangles" role="radio" aria-checked="false" data-tip="三角面片显示" data-i18n-tip="render.tip.triangles">
+            <span class="icon" data-icon="renderFacets"></span><span class="tool-label" data-i18n="render.triangles">三角面</span>
+          </button>
+        </div>
+
+        <div class="toolbar-group" role="group" aria-label="网格显示" data-i18n-aria="grid.aria">
+          <button class="tool-btn is-active" type="button" id="btn-grid" aria-pressed="true" data-tip="显示 / 隐藏地面网格 · G" data-i18n-tip="grid.tip">
+            <span class="icon" data-icon="grid"></span><span class="tool-label" data-i18n="grid.label">网格</span><kbd>G</kbd>
+          </button>
+        </div>
+
+        <div class="toolbar-group" role="group" aria-label="视图立方体" data-i18n-aria="cube.aria">
+          <button class="tool-btn is-active" type="button" id="btn-cube" aria-pressed="true" data-tip="显示 / 隐藏视图立方体" data-i18n-tip="cube.tip">
+            <span class="icon" data-icon="viewCube"></span><span class="tool-label" data-i18n="cube.label">视图立方</span>
+          </button>
+        </div>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <div class="filebrowser-user" id="filebrowser-user" hidden>
+          <span class="filebrowser-user-dot" data-i18n-title="filebrowser.signedIn" aria-hidden="true"></span>
+          <span class="filebrowser-user-icon icon" data-icon="user" aria-hidden="true"></span>
+          <span class="filebrowser-user-name" id="filebrowser-user-name"></span>
+          <span class="filebrowser-user-admin" id="filebrowser-user-admin" hidden data-i18n="filebrowser.admin">管理员</span>
+          <button class="filebrowser-logout" type="button" id="btn-filebrowser-logout" data-tip="退出登录" data-i18n-tip="filebrowser.logoutTip" aria-label="退出登录" data-i18n-aria="filebrowser.logoutAria">
+            <span class="icon" data-icon="logout"></span>
+          </button>
+        </div>
+
+        <div class="theme-switch" role="group" aria-label="主题切换" data-i18n-aria="theme.aria">
+          <button type="button" data-theme-mode="light" data-tip="亮色主题" data-i18n-tip="theme.light" aria-label="亮色主题" data-i18n-aria="theme.light">
+            <span class="icon" data-icon="sun"></span>
+          </button>
+          <button type="button" data-theme-mode="dark" data-tip="暗色主题" data-i18n-tip="theme.dark" aria-label="暗色主题" data-i18n-aria="theme.dark">
+            <span class="icon" data-icon="moon"></span>
+          </button>
+          <button type="button" data-theme-mode="system" data-tip="跟随系统" data-i18n-tip="theme.system" aria-label="跟随系统" data-i18n-aria="theme.system">
+            <span class="icon" data-icon="monitor"></span>
+          </button>
+        </div>
+
+        <div class="lang-switch" role="group">
+          <button class="lang-btn" type="button" id="btn-lang" data-tip="切换界面语言 / Switch language" data-i18n-tip="lang.tip" data-i18n-aria="lang.aria">
+            <span class="icon" data-icon="globe"></span><span class="lang-code" id="lang-code" data-i18n="lang.switch">EN</span>
+          </button>
+        </div>
+
+        <div class="sketch-toolbar" id="sketch-toolbar" hidden role="toolbar" aria-label="草图工具条" data-i18n-aria="sketch.toolbarAria">
+          <button class="tool-btn sketch-finish" type="button" id="sketch-finish" data-tip="完成草图并创建/更新草图节点" data-i18n-tip="sketch.finishTip">
+            <span class="icon" data-icon="check"></span><span class="tool-label" data-i18n="sketch.finish">完成</span>
+          </button>
+          <button class="tool-btn" type="button" id="sketch-cancel" data-tip="取消草图编辑" data-i18n-tip="sketch.cancelTip">
+            <span class="icon" data-icon="close"></span><span class="tool-label" data-i18n="sketch.cancel">取消</span>
+          </button>
+
+          <label class="sketch-name-field">
+            <span data-i18n="sketch.name">名称</span>
+            <input id="sketch-name" type="text" autocomplete="off" spellcheck="false" placeholder="草图 1" data-i18n-placeholder="sketch.namePlaceholder" />
+          </label>
+
+          <span class="toolbar-sep" aria-hidden="true"></span>
+
+          <div class="toolbar-group" role="group" aria-label="绘制" data-i18n-aria="sketch.groupDraw">
+            <span class="group-label" data-i18n="sketch.groupDrawLabel">绘制</span>
+            <button class="tool-btn is-active" type="button" data-sketch-tool="select" aria-pressed="true" data-tip="选择 / 拖动 · S" data-i18n-tip="sketch.tip.select">
+              <span class="icon" data-icon="cursor"></span><span class="tool-label" data-i18n="sketch.tool.select">选择</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="point" aria-pressed="false" data-tip="点 · P" data-i18n-tip="sketch.tip.point">
+              <span class="icon" data-icon="sketchPoint"></span><span class="tool-label" data-i18n="sketch.tool.point">点</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="line" aria-pressed="false" data-tip="直线 · L" data-i18n-tip="sketch.tip.line">
+              <span class="icon" data-icon="sketchLine"></span><span class="tool-label" data-i18n="sketch.tool.line">直线</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="polyline" aria-pressed="false" data-tip="折线 · X · Enter 结束" data-i18n-tip="sketch.tip.polyline">
+              <span class="icon" data-icon="sketchPolyline"></span><span class="tool-label" data-i18n="sketch.tool.polyline">折线</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="rectangle" aria-pressed="false" data-tip="矩形 · R" data-i18n-tip="sketch.tip.rectangle">
+              <span class="icon" data-icon="sketchRect"></span><span class="tool-label" data-i18n="sketch.tool.rectangle">矩形</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="circle" aria-pressed="false" data-tip="圆 · C" data-i18n-tip="sketch.tip.circle">
+              <span class="icon" data-icon="sketchCircle"></span><span class="tool-label" data-i18n="sketch.tool.circle">圆</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="arc" aria-pressed="false" data-tip="圆弧 · A · 圆心 / 起点 / 终点" data-i18n-tip="sketch.tip.arc">
+              <span class="icon" data-icon="sketchArc"></span><span class="tool-label" data-i18n="sketch.tool.arc">圆弧</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="trim" aria-pressed="false" data-tip="修剪 · K · 点击要移除的部分" data-i18n-tip="sketch.tip.trim">
+              <span class="icon" data-icon="sketchTrim"></span><span class="tool-label" data-i18n="sketch.tool.trim">修剪</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="extend" aria-pressed="false" data-tip="延伸 · E · 点击端点附近延伸到最近边界" data-i18n-tip="sketch.tip.extend">
+              <span class="icon" data-icon="sketchExtend"></span><span class="tool-label" data-i18n="sketch.tool.extend">延伸</span>
+            </button>
+          </div>
+
+          <span class="toolbar-sep" aria-hidden="true"></span>
+
+          <div class="toolbar-group" role="group" aria-label="约束" data-i18n-aria="sketch.groupConstraints">
+            <span class="group-label" data-i18n="sketch.groupConstraintsLabel">约束</span>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="coincident" data-tip="重合：选择两个点" data-i18n-tip="sketch.tip.coincident">◎</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="horizontal" data-tip="水平：选择一条线或两个点" data-i18n-tip="sketch.tip.horizontal">H</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="vertical" data-tip="竖直：选择一条线或两个点" data-i18n-tip="sketch.tip.vertical">V</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="parallel" data-tip="平行：选择两条线" data-i18n-tip="sketch.tip.parallel">∥</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="perpendicular" data-tip="垂直：选择两条线" data-i18n-tip="sketch.tip.perpendicular">⊥</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="tangent" data-tip="相切：选择线/圆/圆弧" data-i18n-tip="sketch.tip.tangent">T</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="equal" data-tip="相等：选择两条线或两个圆/圆弧" data-i18n-tip="sketch.tip.equal">=</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="concentric" data-tip="同心：选择两个圆/圆弧" data-i18n-tip="sketch.tip.concentric">◉</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="pointOn" data-tip="点在对象上：选择一个点和一条线/圆/圆弧" data-i18n-tip="sketch.tip.pointOn">⌖</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="fix" data-tip="固定：锁定选中的点" data-i18n-tip="sketch.tip.fix">FIX</button>
+          </div>
+
+          <span class="toolbar-sep" aria-hidden="true"></span>
+
+          <div class="toolbar-group" role="group" aria-label="尺寸" data-i18n-aria="sketch.groupDimensions">
+            <span class="group-label" data-i18n="sketch.groupDimensionsLabel">尺寸</span>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-dimension="distance" data-tip="距离尺寸：选择两个点，或一个点和一条线" data-i18n-tip="sketch.tip.distance">↔</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-dimension="radius" data-tip="半径尺寸：选择一个圆或圆弧" data-i18n-tip="sketch.tip.radius">R</button>
+            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-dimension="angle" data-tip="角度尺寸：选择两条线" data-i18n-tip="sketch.tip.angle">∠</button>
+          </div>
+
+          <span class="toolbar-sep" aria-hidden="true"></span>
+
+          <div class="toolbar-group" role="group" aria-label="编辑" data-i18n-aria="sketch.groupEdit">
+            <button class="tool-btn" type="button" id="sketch-undo" data-tip="撤销草图操作 · Ctrl+Z" data-i18n-tip="sketch.tip.undo">
+              <span class="icon" data-icon="undo"></span><span class="tool-label" data-i18n="history.undo">撤销</span>
+            </button>
+            <button class="tool-btn" type="button" id="sketch-redo" data-tip="重做草图操作 · Ctrl+Y" data-i18n-tip="sketch.tip.redo">
+              <span class="icon" data-icon="redo"></span><span class="tool-label" data-i18n="history.redo">重做</span>
+            </button>
+            <button class="tool-btn" type="button" id="sketch-delete" data-tip="删除选中的图元/约束 · Delete" data-i18n-tip="sketch.tip.delete">
+              <span class="icon" data-icon="trash"></span><span class="tool-label" data-i18n="sketch.delete">删除</span>
+            </button>
+            <button class="tool-btn is-active" type="button" id="sketch-grid" aria-pressed="true" data-tip="吸附到网格" data-i18n-tip="sketch.tip.grid">
+              <span class="icon" data-icon="grid"></span><span class="tool-label" data-i18n="sketch.gridSnap">网格</span>
+            </button>
+            <button class="tool-btn" type="button" id="sketch-construction" aria-pressed="false" data-tip="构造几何：新图元作为辅助线" data-i18n-tip="sketch.tip.construction">
+              <span class="icon" data-icon="sketchConstruction"></span><span class="tool-label" data-i18n="sketch.construction">构造</span>
+            </button>
+            <button class="tool-btn is-active" type="button" id="sketch-references" aria-pressed="true" data-tip="显示 / 隐藏投影的模型参考线" data-i18n-tip="sketch.tip.references">
+              <span class="icon" data-icon="layers"></span><span class="tool-label" data-i18n="sketch.references">投影</span>
+            </button>
+            <button class="tool-btn" type="button" id="sketch-project" data-tip="把选中的模型投影边转换为固定构造几何，可参与约束" data-i18n-tip="sketch.tip.project">
+              <span class="icon" data-icon="copy"></span><span class="tool-label" data-i18n="sketch.project">投影到草图</span>
+            </button>
+            <button class="tool-btn" type="button" id="sketch-fit" data-tip="适应草图到窗口 · Shift+F" data-i18n-tip="sketch.tip.fit">
+              <span class="icon" data-icon="fit"></span><span class="tool-label" data-i18n="sketch.fit">适应</span>
+            </button>
+          </div>
+
+        </div>
+      </header>
+
+      <div class="sketch-layer" id="sketch-layer" hidden>
+        <canvas id="sketch-canvas" tabindex="0" aria-label="草图绘制区域" data-i18n-aria="sketch.canvasAria"></canvas>
+        <div class="sketch-status-wrap">
+          <span class="sketch-hint" id="sketch-hint"></span>
+          <span class="sketch-status" id="sketch-status" role="status"></span>
+        </div>
+      </div>
+
+      <div class="sketch-face-hint" id="sketch-face-hint" hidden role="status">
+        <span class="icon" data-icon="face"></span>
+        <span data-i18n="sketchPlane.facePicking">请在三维视图中点击一个平面表面，Esc 取消</span>
+        <kbd>Esc</kbd>
+      </div>
+
+      <aside class="dock dock-left" id="dock-left" data-dock-side="left" aria-label="左侧边栏" data-i18n-aria="docks.leftAria">
+        <div class="dock-stack" id="dock-stack-left">
+        <section class="dock-panel" data-panel-id="geometry" data-tab-label="dock.tab.geometry">
+          <div class="dock-panel-head">
+            <span class="dock-panel-title" data-i18n="tree.heading">几何树</span>
+          </div>
+          <div class="dock-panel-body">
+            <div class="tree-actions">
+              <button class="panel-action" id="btn-new-folder" type="button" disabled data-i18n-tip="tree.newFolder" data-i18n-aria="tree.newFolder">
+                <span class="icon" data-icon="folder"></span>
+              </button>
+              <button class="panel-action primary" id="btn-new-node" type="button" disabled data-i18n-tip="tree.newNode" data-i18n-aria="tree.newNode">
+                <span class="icon" data-icon="plus"></span>
+              </button>
+              <button class="panel-action" id="btn-new-pm" type="button" disabled data-i18n-tip="tree.newPm" data-i18n-aria="tree.newPm">
+                <span class="icon" data-icon="pm"></span>
+              </button>
+              <button class="panel-action" id="btn-add-pm" type="button" disabled data-i18n-tip="tree.addPmTip" data-i18n-aria="tree.addPm">
+                <span class="icon" data-icon="cubeOpen"></span>
+              </button>
+              <button class="panel-action" id="btn-new-sketch" type="button" disabled data-i18n-tip="tree.newSketchTip" data-i18n-aria="tree.newSketch">
+                <span class="icon" data-icon="sketch"></span>
+              </button>
+              <button class="panel-action" id="btn-load-workspace" type="button" disabled data-i18n-tip="tree.loadWorkspaceTip" data-i18n-aria="tree.loadWorkspace">
+                <span class="icon" data-icon="folderOpen"></span>
+              </button>
+            </div>
+            <div class="tree-host" id="geometry-tree"></div>
+          </div>
+        </section>
+
+        <section class="dock-panel" data-panel-id="primitives" data-tab-label="dock.tab.primitives">
+          <div class="dock-panel-head">
+            <span class="dock-panel-title" data-i18n="primitive.heading">图元列表</span>
+            <span class="dock-panel-kicker" id="primitive-count">0</span>
+          </div>
+          <div class="dock-panel-body">
+            <div class="primitive-host" id="primitive-list"></div>
+          </div>
+        </section>
+
+        
+        <section class="dock-panel" data-panel-id="pm-services" data-tab-label="dock.tab.pmServices">
+          <div class="dock-panel-head">
+            <span class="dock-panel-title" data-i18n="pmServices.heading">PM 服务管理</span>
+            <span class="dock-panel-kicker" id="pm-services-count">0</span>
+          </div>
+          <div class="dock-panel-body pm-services-body">
+            <div class="pm-service-form">
+              <label class="settings-label" for="pm-service-name" data-i18n="pmServices.name">
+                名称（可选）
+              </label>
+              <input
+                class="settings-input"
+                id="pm-service-name"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="例如：本地服务"
+              />
+              <label class="settings-label" for="pm-service-url-new" data-i18n="pmServices.url">
+                服务地址
+              </label>
+              <input
+                class="settings-input"
+                id="pm-service-url-new"
+                type="text"
+                inputmode="url"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="例如：http://127.0.0.1:8021"
+              />
+              <button class="panel-action primary" id="btn-add-pm-service" type="button" data-i18n="pmServices.add">
+                添加服务
+              </button>
+              <p class="settings-hint" id="pm-service-add-hint"></p>
+            </div>
+            <div class="pm-service-list" id="pm-service-list"></div>
+            <p class="settings-hint" id="pm-services-default-hint"></p>
+          </div>
+        </section>
+
+        <section class="dock-panel" data-panel-id="settings" data-tab-label="dock.tab.settings">
+          <div class="dock-panel-head">
+            <span class="dock-panel-title" data-i18n="settings.heading">设置</span>
+          </div>
+          <div class="dock-panel-body settings-body">
+            <div class="settings-form">
+              <p class="settings-hint" data-i18n="settings.pmServicesMoved">
+                PM 服务地址与多个服务的聚合设置已移到左侧「PM 服务」面板。
+              </p>
+              <button class="panel-action" id="btn-open-pm-services" type="button" data-i18n="settings.openPmServices">
+                打开 PM 服务管理
+              </button>
+              <label class="settings-label" for="pm-timeout-seconds" data-i18n="settings.pmTimeout">
+                响应超时（秒）
+              </label>
+              <div class="settings-timeout-row">
+                <input
+                  class="settings-input"
+                  id="pm-timeout-seconds"
+                  type="number"
+                  min="1"
+                  max="3600"
+                  step="0.5"
+                  inputmode="decimal"
+                  aria-label="PM 响应超时（秒）"
+                  data-i18n-aria="settings.pmTimeout"
+                />
+                <button class="panel-action primary" id="btn-save-pm-timeout" type="button" data-i18n="settings.save">保存</button>
+                <button class="panel-action" id="btn-reset-pm-timeout" type="button" data-i18n="settings.reset">恢复默认</button>
+              </div>
+              <p class="settings-hint" id="pm-timeout-hint"></p>
+              <div class="settings-toggle">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="pm-auto-execute-label" data-i18n="settings.autoExecute">编辑后立即执行</span>
+                  <p class="settings-hint" data-i18n="settings.autoExecuteHint">
+                    关闭后，编辑 PM 脚本或参数化模型树只更新脚本；在几何树中右键 PM 节点并选择“执行”即可提交一次求值。
+                  </p>
+                </div>
+                <label class="settings-switch">
+                  <input
+                    id="pm-auto-execute"
+                    type="checkbox"
+                    role="switch"
+                    checked
+                    aria-labelledby="pm-auto-execute-label"
+                  />
+                  <span class="settings-switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="settings-toggle">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="pm-batch-evaluate-label" data-i18n="settings.batchEvaluate">批量执行 PM 导入</span>
+                  <p class="settings-hint" data-i18n="settings.batchEvaluateHint">
+                    开启后，「上传源码」和「PM 节点树导入」会把多个 PM 脚本合并为一次评估请求；关闭后逐个请求，适用于不支持数组请求的服务。
+                  </p>
+                </div>
+                <label class="settings-switch">
+                  <input
+                    id="pm-batch-evaluate"
+                    type="checkbox"
+                    role="switch"
+                    checked
+                    aria-labelledby="pm-batch-evaluate-label"
+                  />
+                  <span class="settings-switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="settings-toggle">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="vtk-viewer-label" data-i18n="settings.vtkViewer">启用科学数据查看器</span>
+                  <p class="settings-hint" data-i18n="settings.vtkViewerHint">
+                    关闭后，执行结果列表中的科学数据仍可选择“查看”，但会用默认的 JSON 查看器打开。
+                  </p>
+                </div>
+                <label class="settings-switch">
+                  <input
+                    id="vtk-viewer-enabled"
+                    type="checkbox"
+                    role="switch"
+                    checked
+                    aria-labelledby="vtk-viewer-label"
+                  />
+                  <span class="settings-switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="settings-toggle">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="backface-color-label" data-i18n="settings.backfaceColor">背面显示颜色</span>
+                  <p class="settings-hint" data-i18n="settings.backfaceColorHint">
+                    关闭时，单面几何的背面不会着色；开启后，背面使用与正面相同的颜色。
+                  </p>
+                </div>
+                <label class="settings-switch">
+                  <input
+                    id="backface-color-enabled"
+                    type="checkbox"
+                    role="switch"
+                    aria-labelledby="backface-color-label"
+                  />
+                  <span class="settings-switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <label class="settings-label" for="kernel-memory-mb" data-i18n="settings.kernelMemory">
+                几何内核内存预分配目标（MB）
+              </label>
+              <p class="settings-hint" data-i18n="settings.kernelMemoryHint">
+                启动后预分配 WASM 堆，可缓解复杂模型的分配失败。有效范围 128–2048 MB，保存后需刷新页面生效。
+              </p>
+              <div class="settings-timeout-row">
+                <input
+                  class="settings-input"
+                  id="kernel-memory-mb"
+                  type="number"
+                  min="128"
+                  max="2048"
+                  step="1"
+                  inputmode="numeric"
+                  aria-label="几何内核内存预分配目标（MB）"
+                  data-i18n-aria="settings.kernelMemory"
+                />
+                <button class="panel-action primary" id="btn-save-kernel-memory" type="button" data-i18n="settings.save">保存</button>
+                <button class="panel-action" id="btn-reset-kernel-memory" type="button" data-i18n="settings.reset">恢复默认</button>
+              </div>
+              <p class="settings-hint" id="kernel-memory-hint"></p>
+              <p class="settings-hint settings-memory-status" id="kernel-memory-status"></p>
+              <div class="settings-toggle settings-toggle-stack">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="pm-settings-mode-label" data-i18n="settings.pmSettingsDialog">
+                    PM 节点设置对话框
+                  </span>
+                  <p class="settings-hint" data-i18n="settings.pmSettingsDialogHint">
+                    选择创建 PM 节点时使用的设置对话框形态；两种形态的输入输出完全一致。
+                  </p>
+                </div>
+                <div class="settings-segmented" role="radiogroup" aria-labelledby="pm-settings-mode-label">
+                  <button
+                    class="settings-segmented-option is-active"
+                    id="pm-settings-mode-basic"
+                    type="button"
+                    role="radio"
+                    aria-checked="true"
+                    data-pm-settings-mode="basic"
+                    data-i18n="settings.pmSettingsBasic"
+                  >
+                    基本
+                  </button>
+                  <button
+                    class="settings-segmented-option"
+                    id="pm-settings-mode-advanced"
+                    type="button"
+                    role="radio"
+                    aria-checked="false"
+                    data-pm-settings-mode="advanced"
+                    data-i18n="settings.pmSettingsAdvanced"
+                  >
+                    高级
+                  </button>
+                </div>
+                <p class="settings-hint" id="pm-settings-mode-hint"></p>
+              </div>
+              <p class="settings-note" data-i18n="settings.localNote">设置仅保存在本机浏览器中；用户登录后可再同步到账户。</p>
+            </div>
+          </div>
+        </section>
+        </div>
+      </aside>
+
+      <aside class="dock dock-right" id="dock-right" data-dock-side="right" aria-label="右侧边栏" data-i18n-aria="docks.rightAria">
+        <div class="dock-stack" id="dock-stack-right">
+        <section class="dock-panel" data-panel-id="inspector" data-tab-label="dock.tab.inspector">
+          <div class="dock-panel-head">
+            <span class="dock-panel-title dock-panel-title-lg" data-i18n="inspector.heading">属性</span>
+            <div class="inspector-status" id="inspector-status" data-i18n="status.ready">就绪</div>
+          </div>
+          <div class="dock-panel-body dock-panel-body-flush">
+            <div class="inspector-body" id="inspector"></div>
+          </div>
+        </section>
+
+        <section class="dock-panel" data-panel-id="pm-quick-edit" data-tab-label="dock.tab.pmQuickEdit">
+          <div class="dock-panel-head">
+            <span class="dock-panel-title" data-i18n="pmQuickEdit.heading">快捷编辑</span>
+          </div>
+          <div class="dock-panel-body dock-panel-body-flush">
+            <div class="pm-quick-edit" id="pm-quick-edit"></div>
+          </div>
+        </section>
+
+        <section class="dock-panel" data-panel-id="features" data-tab-label="dock.tab.features">
+          <div class="dock-panel-head">
+            <span class="dock-panel-title" data-i18n="featureTree.heading">参数化模型树</span>
+            <span class="dock-panel-kicker" id="feature-count"></span>
+          </div>
+          <div class="dock-panel-body dock-panel-body-flush">
+            <div class="feature-tree-host" id="feature-tree" role="tree" aria-label="参数化模型树" data-i18n-aria="featureTree.aria"></div>
+          </div>
+        </section>
+
+        </div>
+      </aside>
+
+      <aside class="dock dock-bottom" id="dock-bottom" data-dock-side="bottom" aria-label="底部边栏" data-i18n-aria="docks.bottomAria">
+        <div class="dock-stack" id="dock-stack-bottom">
+          <div class="dock-groups">
+            <div class="dock-group" data-dock-group="main">
+              <div class="dock-empty" data-dock-empty>
+                <span class="dock-empty-icon icon" data-icon="pm"></span>
+                <span class="dock-empty-text" data-i18n="docks.pmQuickEmpty">暂无 PM 快捷模型</span>
+              </div>
+            </div>
+
+            <div class="dock-group" data-dock-group="secondary">
+              <section class="dock-panel" id="log-panel" data-panel-id="logs" data-tab-label="dock.tab.logs" data-tab-icon="log">
+                <div class="dock-panel-head">
+                  <span class="dock-panel-title" data-i18n="log.heading">运行日志</span>
+                  <span class="dock-panel-kicker" id="log-count">0</span>
+                  <div class="dock-panel-actions">
+                    <label class="log-filter" for="log-level-filter">
+                      <span class="log-filter-label" data-i18n="log.levelFilter">最低级别</span>
+                      <select class="log-select" id="log-level-filter" aria-label="最低日志级别" data-i18n-aria="log.levelFilterAria">
+                        <option value="debug" selected>DEBUG</option>
+                        <option value="info">INFO</option>
+                        <option value="warn">WARN</option>
+                        <option value="error">ERROR</option>
+                      </select>
+                    </label>
+                    <input
+                      class="log-search"
+                      id="log-filter-text"
+                      type="search"
+                      autocomplete="off"
+                      spellcheck="false"
+                      placeholder="筛选日志…"
+                      aria-label="筛选日志"
+                      data-i18n-aria="log.searchAria"
+                    />
+                    <button class="panel-action ghost" id="btn-clear-logs" type="button" data-tip="清空当前日志（需确认）" data-i18n-tip="log.clearTip">
+                      <span class="icon" data-icon="broom"></span><span data-i18n="log.clear">清空</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="dock-panel-body dock-panel-body-flush">
+                  <div class="log-table">
+                    <div class="log-header" aria-hidden="true">
+                      <span data-i18n="log.column.time">时间</span>
+                      <span data-i18n="log.column.level">级别</span>
+                      <span data-i18n="log.column.source">来源</span>
+                      <span data-i18n="log.column.message">消息</span>
+                    </div>
+                    <div
+                      class="log-list"
+                      id="log-list"
+                      role="log"
+                      tabindex="0"
+                      aria-label="运行日志"
+                      data-i18n-aria="log.aria"
+                    ></div>
+                    <div class="log-empty" id="log-empty" data-i18n="log.empty">暂无日志</div>
+                  </div>
+                </div>
+                <div class="log-confirm" id="log-confirm" hidden role="alertdialog" aria-modal="true" aria-labelledby="log-confirm-title">
+                  <div class="log-confirm-card">
+                    <div class="log-confirm-title" id="log-confirm-title" data-i18n="log.confirmTitle">清空日志</div>
+                    <div class="log-confirm-message" data-i18n="log.confirmMessage">确定要清空当前日志吗？此操作不可撤销。</div>
+                    <div class="log-confirm-actions">
+                      <button class="script-btn" id="log-clear-cancel" type="button" data-i18n="log.cancel">取消</button>
+                      <button class="script-btn primary danger" id="log-clear-confirm" type="button" data-i18n="log.confirm">清空</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="dock-panel" data-panel-id="scene" data-tab-label="dock.tab.scene">
+                <div class="dock-panel-head">
+                  <span class="dock-panel-title" data-i18n="scene.heading">场景</span>
+                </div>
+                <div class="dock-panel-body">
+                  <div class="stats-grid">
+                    <div class="stat"><b id="stat-bodies">0</b><span data-i18n="stats.bodies">实体</span></div>
+                    <div class="stat"><b id="stat-faces">0</b><span data-i18n="stats.faces">面</span></div>
+                    <div class="stat"><b id="stat-edges">0</b><span data-i18n="stats.edges">边</span></div>
+                    <div class="stat"><b id="stat-vertices">0</b><span data-i18n="stats.vertices">顶点</span></div>
+                  </div>
+                </div>
+              </section>
+              <section class="dock-panel" data-panel-id="picks" data-tab-label="dock.tab.picks">
+                <div class="dock-panel-body dock-panel-body-flush pick-panel-body">
+                  <button class="panel-action ghost pick-clear-float" id="btn-clear-picks" type="button" disabled data-tip="清空拾取对象" data-i18n-tip="pickTree.clear" aria-label="清空拾取对象" data-i18n-aria="pickTree.clear">
+                    <span class="icon" data-icon="broom"></span>
+                  </button>
+                  <div class="pick-tree-host" id="pick-tree"></div>
+                </div>
+              </section>
+
+              <section class="dock-panel" data-panel-id="pm-results" data-tab-label="dock.tab.pmResults">
+                <div class="dock-panel-head">
+                  <span class="dock-panel-title" data-i18n="pmResult.heading">执行结果查看</span>
+                  <span class="dock-panel-kicker" id="pm-result-count">0</span>
+                </div>
+                <div class="dock-panel-body dock-panel-body-flush">
+                  <div class="pm-result-host" id="pm-result-list" role="listbox" aria-multiselectable="true" aria-label="PM 执行结果" data-i18n-aria="pmResult.aria"></div>
+                </div>
+              </section>
+
+              <div class="dock-empty" data-dock-empty>
+                <span class="dock-empty-icon icon" data-icon="layers"></span>
+                <span class="dock-empty-text" data-i18n="docks.bottomEmpty">预留扩展区域</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="hintbar" aria-hidden="true">
+        <span><kbd data-i18n="hint.lmb">左键</kbd><span data-i18n="hint.lmbAction">选择 / 拖动旋转</span></span>
+        <span><kbd data-i18n="hint.mmb">中键</kbd><span data-i18n="hint.mmbAction">旋转</span></span>
+        <span class="hint-shift"><kbd data-i18n="hint.shiftMmb">Shift+中键</kbd><span data-i18n="hint.shiftMmbAction">平移</span></span>
+        <span class="hint-box"><kbd data-i18n="hint.boxSelect">Shift+左键拖动</kbd><span data-i18n="hint.boxSelectAction">框选</span></span>
+        <span><kbd data-i18n="hint.rmb">右键</kbd><span data-i18n="hint.rmbAction">平移</span></span>
+        <span><kbd data-i18n="hint.wheel">滚轮</kbd><span data-i18n="hint.wheelAction">缩放至光标</span></span>
+        <span class="hint-divider"></span>
+        <span id="hint-mode">面拾取</span>
+      </div>
+
+      <div class="gizmo-stack">
+        <div class="view-cube" id="view-cube" data-i18n-title="viewCube.title" title="视图立方体：点击面、边或角切换视图">
+          <canvas
+            id="gizmo-canvas"
+            aria-label="视图立方体，点击面、边或角切换视图"
+            data-i18n-aria="viewCube.aria"
+          ></canvas>
+        </div>
+        <div class="axis-gizmo is-hidden" id="axis-gizmo" data-i18n-title="axis.title" title="坐标系方向指示">
+          <canvas
+            id="axis-canvas"
+            aria-label="坐标系方向指示"
+            data-i18n-aria="axis.aria"
+          ></canvas>
+        </div>
+      </div>
+
+      <div class="empty-state" id="empty-state">
+        <div class="empty-icon"><span class="icon" data-icon="cubeOpen"></span></div>
+        <h2 data-i18n="empty.title">从一个几何体开始</h2>
+        <p data-i18n="empty.body">使用左侧面板创建几何体，在顶部工具条切换拾取模式、标准视图与显示方式。</p>
+      </div>
+
+      <div
+        class="pm-progress"
+        id="pm-progress"
+        role="status"
+        aria-live="polite"
+        aria-labelledby="pm-progress-title"
+        hidden
+      >
+        <div class="pm-progress-text">
+          <div class="pm-progress-title" id="pm-progress-title">正在评估 PM 节点…</div>
+          <div class="pm-progress-detail" id="pm-progress-detail">等待服务响应…</div>
+        </div>
+        <div class="pm-progress-track" aria-hidden="true">
+          <div class="pm-progress-bar" id="pm-progress-bar"></div>
+        </div>
+        <button
+          class="pm-progress-cancel"
+          id="pm-progress-cancel"
+          type="button"
+          data-i18n="pmProgress.cancel"
+        >
+          取消
+        </button>
+      </div>
+
+      <div class="toasts" id="toasts" aria-live="polite"></div>
+
+      <input
+        id="upload-source"
+        type="file"
+        accept=".js,.json,text/javascript,application/json"
+        multiple
+        hidden
+      />
+      <input
+        id="upload-reference"
+        type="file"
+        accept=".brep,.step,.stp,.iges,.igs,.stl"
+        multiple
+        hidden
+      />
+
+      <input id="loader-import-file" type="file" multiple hidden />
+
+      <input
+        id="pm-tree-import"
+        type="file"
+        accept=".zip,.tar.gz,.tgz,.gz,application/zip,application/gzip"
+        hidden
+      />
+
+      <div class="script-modal floating-modal" id="sketch-plane-modal">
+        <div class="script-dialog sketch-plane-dialog floating-dialog" id="sketch-plane-dialog" role="dialog" aria-labelledby="sketch-plane-title">
+          <div class="script-head" id="sketch-plane-head">
+            <div>
+              <div class="script-title" id="sketch-plane-title" data-i18n="sketchPlane.title">新建草图</div>
+              <div class="script-kicker" data-i18n="sketchPlane.kicker">SKETCH PLANE</div>
+            </div>
+            <button class="icon-btn" id="sketch-plane-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <p class="sketch-plane-intro" data-i18n="sketchPlane.hint">选择草图所在的平面。也可以直接在模型上选择一个平面表面。</p>
+
+          <div class="sketch-plane-selection" id="sketch-plane-selection">
+            <div class="sketch-plane-selection-head">
+              <span data-i18n="sketchPlane.selected">当前平面</span>
+              <span class="sketch-plane-source" id="sketch-plane-source"></span>
+            </div>
+            <div class="sketch-plane-details is-empty" id="sketch-plane-details"></div>
+          </div>
+
+          <div class="sketch-plane-options" id="sketch-plane-options" role="radiogroup" aria-label="草图平面" data-i18n-aria="sketchPlane.aria">
+            <button class="sketch-plane-card is-active" type="button" role="radio" aria-checked="true" data-plane="XY" data-tip="XY 平面（俯视）" data-i18n-tip="sketchPlane.xyTip">
+              <span class="sketch-plane-visual" aria-hidden="true">
+                <svg viewBox="0 0 48 48"><rect x="6" y="18" width="36" height="20" rx="2"></rect><path d="M8 36h32" opacity=".5"></path><text x="24" y="31">XY</text></svg>
+              </span>
+              <span class="sketch-plane-name" data-i18n="sketchPlane.xy">XY 平面</span>
+              <span class="sketch-plane-desc" data-i18n="sketchPlane.xyDesc">水平面 · 法向 +Z</span>
+            </button>
+            <button class="sketch-plane-card" type="button" role="radio" aria-checked="false" tabindex="-1" data-plane="YZ" data-tip="YZ 平面（右视）" data-i18n-tip="sketchPlane.yzTip">
+              <span class="sketch-plane-visual" aria-hidden="true">
+                <svg viewBox="0 0 48 48"><rect x="18" y="6" width="20" height="36" rx="2"></rect><path d="M18 8v32" opacity=".5"></path><text x="28" y="26">YZ</text></svg>
+              </span>
+              <span class="sketch-plane-name" data-i18n="sketchPlane.yz">YZ 平面</span>
+              <span class="sketch-plane-desc" data-i18n="sketchPlane.yzDesc">侧立面 · 法向 +X</span>
+            </button>
+            <button class="sketch-plane-card" type="button" role="radio" aria-checked="false" tabindex="-1" data-plane="XZ" data-tip="XZ 平面（前视）" data-i18n-tip="sketchPlane.xzTip">
+              <span class="sketch-plane-visual" aria-hidden="true">
+                <svg viewBox="0 0 48 48"><rect x="6" y="24" width="36" height="18" rx="2" transform="skewX(-12)"></rect><text x="24" y="38">XZ</text></svg>
+              </span>
+              <span class="sketch-plane-name" data-i18n="sketchPlane.xz">XZ 平面</span>
+              <span class="sketch-plane-desc" data-i18n="sketchPlane.xzDesc">正立面 · 法向 −Y</span>
+            </button>
+            <button class="sketch-plane-card" type="button" role="radio" aria-checked="false" tabindex="-1" data-plane="face" data-tip="在模型上拾取一个平面表面" data-i18n-tip="sketchPlane.faceTip">
+              <span class="sketch-plane-visual" aria-hidden="true">
+                <svg viewBox="0 0 48 48"><path d="M8 34 20 10l20 8-12 24Z"></path><path d="m20 10 8 32M8 34l20 8" opacity=".45"></path></svg>
+              </span>
+              <span class="sketch-plane-name" data-i18n="sketchPlane.face">选择模型平面</span>
+              <span class="sketch-plane-desc" data-i18n="sketchPlane.faceDesc">在三维视图中点击一个平面</span>
+            </button>
+          </div>
+
+          <div class="script-actions">
+            <button class="script-btn" id="sketch-plane-cancel" type="button" data-i18n="confirm.cancel">取消</button>
+            <button class="script-btn primary" id="sketch-plane-confirm" type="button" data-i18n="sketchPlane.confirm">确定</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal" id="script-modal">
+        <div class="script-dialog" role="dialog" aria-modal="true" aria-labelledby="script-title">
+          <div class="script-head">
+            <div>
+              <div class="script-title" id="script-title">新建几何节点</div>
+              <div class="script-kicker" id="script-kicker">GEOMETRY SCRIPT</div>
+            </div>
+            <button class="icon-btn" id="script-close" type="button" aria-label="关闭编辑器" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <label class="script-field">
+            <span data-i18n="editor.name">节点名称</span>
+            <input id="script-name" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="editor.namePlaceholder" placeholder="例如：支架" />
+          </label>
+
+          <div class="script-json-toolbar" id="script-json-toolbar" hidden>
+            <div class="pm-settings-segmented" role="tablist" aria-label="编辑视图" data-i18n-aria="pmSettings.viewAria">
+              <button class="pm-settings-view" type="button" role="tab" data-script-view="visual" aria-selected="true" data-i18n="pmSettings.visual">可视化</button>
+              <button class="pm-settings-view" type="button" role="tab" data-script-view="source" aria-selected="false" data-i18n="pmSettings.source">源码</button>
+            </div>
+            <span class="pm-settings-status" id="script-json-status" role="status"></span>
+          </div>
+
+          <div class="script-json-wrap" id="script-json-wrap" hidden>
+            <div class="script-json-editor pm-settings-editor" id="script-json-editor"></div>
+            <div class="script-json-loading" id="script-json-loading" hidden>
+              <span class="pm-model-spinner" aria-hidden="true"></span>
+              <span data-i18n="pmSettings.loadingEditor">正在加载 JSON 编辑器…</span>
+            </div>
+          </div>
+
+          <div class="script-editor-wrap" id="script-js-editor">
+            <pre class="script-highlight" id="script-highlight" aria-hidden="true"></pre>
+            <textarea class="script-source" id="script-source" spellcheck="false" autocapitalize="off" autocomplete="off" data-i18n-aria="editor.script" aria-label="几何脚本"></textarea>
+          </div>
+
+          <div class="script-hint">
+            <span id="script-hint" data-i18n="editor.hint">脚本可使用 oc 与 mcl（几何内核）或 smlib（NURBS 内核），并返回 [{ name, shape }] 列表。</span>
+            <code id="script-available" data-i18n="editor.available">可用：mcl.box / cylinder / sphere / translate / rotate / fuse / cut / intersect；或通过 smlib.Box / Cylinder / Sphere / 布尔运算使用 NURBS 内核 API</code>
+          </div>
+
+          <div class="script-error" id="script-error" hidden></div>
+
+          <div class="script-actions">
+            <button class="script-btn" id="script-cancel" type="button" data-i18n="editor.cancel">取消</button>
+            <button class="script-btn primary" id="script-confirm" type="button">
+              <span id="script-confirm-label">创建节点</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal" id="confirm-modal">
+        <div class="script-dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+          <div class="script-head">
+            <div>
+              <div class="script-title" id="confirm-title"></div>
+              <div class="script-kicker" id="confirm-kicker" hidden></div>
+            </div>
+            <button class="icon-btn" id="confirm-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <p class="confirm-message" id="confirm-message"></p>
+
+          <div class="script-actions">
+            <button class="script-btn" id="confirm-cancel" type="button" data-i18n="confirm.cancel">取消</button>
+            <button class="script-btn primary" id="confirm-ok" type="button"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal" id="name-modal">
+        <div class="script-dialog name-dialog" role="dialog" aria-modal="true" aria-labelledby="name-dialog-title">
+          <div class="script-head">
+            <div>
+              <div class="script-title" id="name-dialog-title" data-i18n="folder.createTitle">新建文件夹</div>
+              <div class="script-kicker" data-i18n="folder.kicker">GEOMETRY FOLDER</div>
+            </div>
+            <button class="icon-btn" id="name-dialog-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <label class="script-field">
+            <span data-i18n="folder.name">文件夹名称</span>
+            <input id="name-dialog-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="folder.namePlaceholder" placeholder="例如：装配体" />
+          </label>
+
+          <div class="script-error" id="name-dialog-error" hidden></div>
+
+          <div class="script-actions">
+            <button class="script-btn" id="name-dialog-cancel" type="button" data-i18n="editor.cancel">取消</button>
+            <button class="script-btn primary" id="name-dialog-confirm" type="button" data-i18n="folder.confirm">创建文件夹</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal floating-modal vtk-modal" id="vtk-modal">
+        <div class="vtk-dialog floating-dialog" id="vtk-dialog" role="dialog" aria-labelledby="vtk-title">
+          <div class="vtk-head">
+            <div>
+              <div class="script-title" id="vtk-title" data-i18n="vtk.title">数据查看器</div>
+              <div class="script-kicker" id="vtk-kicker" data-i18n="vtk.kicker">DATA VIEWER</div>
+            </div>
+            <div class="vtk-head-meta">
+              <span class="vtk-dataset-count" id="vtk-dataset-count">0</span>
+              <button class="icon-btn" id="vtk-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+                <span class="icon" data-icon="close"></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="vtk-toolbar" role="toolbar" aria-label="数据视图工具" data-i18n-aria="vtk.toolbar">
+            <div class="vtk-tool-group" role="group" aria-label="投影" data-i18n-aria="vtk.projection">
+              <span class="vtk-tool-label" data-i18n="vtk.projection">投影</span>
+              <button class="vtk-seg is-active" type="button" data-vtk-projection="parallel" aria-pressed="true" data-i18n="vtk.parallel" data-i18n-title="vtk.parallelTip">正交</button>
+              <button class="vtk-seg" type="button" data-vtk-projection="perspective" aria-pressed="false" data-i18n="vtk.perspective" data-i18n-title="vtk.perspectiveTip">透视</button>
+            </div>
+
+            <span class="vtk-tool-sep" aria-hidden="true"></span>
+
+            <div class="vtk-tool-group vtk-tool-group-wide" role="group" aria-label="显示方式" data-i18n-aria="vtk.display">
+              <span class="vtk-tool-label" data-i18n="vtk.display">显示</span>
+              <button class="vtk-seg is-active" type="button" data-vtk-display="surface" aria-pressed="true" data-i18n="vtk.surface">表面</button>
+              <button class="vtk-seg" type="button" data-vtk-display="surface-edges" aria-pressed="false" data-i18n="vtk.surfaceEdges">带边表面</button>
+              <button class="vtk-seg" type="button" data-vtk-display="wireframe" aria-pressed="false" data-i18n="vtk.wireframe">线框</button>
+              <button class="vtk-seg" type="button" data-vtk-display="points" aria-pressed="false" data-i18n="vtk.points">点</button>
+            </div>
+
+            <span class="vtk-tool-sep" aria-hidden="true"></span>
+
+            <div class="vtk-tool-group" role="group" aria-label="视图操作" data-i18n-aria="vtk.viewActions">
+              <button class="icon-btn vtk-tool-btn" id="vtk-fit" type="button" data-i18n-tip="vtk.fitTip" data-i18n-aria="vtk.fit">
+                <span class="icon" data-icon="fit"></span>
+              </button>
+              <button class="icon-btn vtk-tool-btn" id="vtk-clear" type="button" data-i18n-tip="vtk.clearTip" data-i18n-aria="vtk.clear">
+                <span class="icon" data-icon="broom"></span>
+              </button>
+            </div>
+
+            <span class="vtk-tool-sep" aria-hidden="true"></span>
+
+            <label class="vtk-color-tool" data-i18n-title="vtk.backgroundTip">
+              <span class="vtk-tool-label" data-i18n="vtk.background">背景</span>
+              <input type="color" id="vtk-background" value="#0b0e13" aria-label="背景颜色" data-i18n-aria="vtk.background" />
+            </label>
+
+            <span class="vtk-tool-sep" aria-hidden="true"></span>
+
+            <div class="vtk-tool-group vtk-view-group" role="group" aria-label="标准视图" data-i18n-aria="vtk.views">
+              <button class="vtk-seg vtk-view-btn" type="button" data-vtk-view="iso" data-i18n="view.iso" data-i18n-title="view.iso">轴测</button>
+              <button class="vtk-seg vtk-view-btn" type="button" data-vtk-view="front" data-i18n="view.front" data-i18n-title="view.front">前</button>
+              <button class="vtk-seg vtk-view-btn" type="button" data-vtk-view="back" data-i18n="view.back" data-i18n-title="view.back">后</button>
+              <button class="vtk-seg vtk-view-btn" type="button" data-vtk-view="left" data-i18n="view.left" data-i18n-title="view.left">左</button>
+              <button class="vtk-seg vtk-view-btn" type="button" data-vtk-view="right" data-i18n="view.right" data-i18n-title="view.right">右</button>
+              <button class="vtk-seg vtk-view-btn" type="button" data-vtk-view="top" data-i18n="view.top" data-i18n-title="view.top">上</button>
+              <button class="vtk-seg vtk-view-btn" type="button" data-vtk-view="bottom" data-i18n="view.bottom" data-i18n-title="view.bottom">下</button>
+            </div>
+          </div>
+
+          <div class="vtk-body">
+            <div class="vtk-viewport" id="vtk-viewport">
+              <canvas id="vtk-canvas" tabindex="0"></canvas>
+              <div class="vtk-viewport-empty" id="vtk-viewport-empty">
+                <span class="panel-empty-title" data-i18n="vtk.empty">暂无科学数据</span>
+                <span class="panel-empty-hint" data-i18n="vtk.emptyHint">在执行结果列表中选择带科学数据的行，然后点击“查看”。</span>
+              </div>
+              <div class="vtk-loading" id="vtk-loading" hidden>
+                <span class="vtk-spinner" aria-hidden="true"></span>
+                <span data-i18n="vtk.loading">正在加载数据渲染器…</span>
+              </div>
+              <div class="vtk-legend" id="vtk-legend" hidden>
+                <div class="vtk-legend-title" id="vtk-legend-title"></div>
+                <div class="vtk-legend-scale">
+                  <span class="vtk-legend-value" id="vtk-legend-min"></span>
+                  <span class="vtk-legend-bar" aria-hidden="true"></span>
+                  <span class="vtk-legend-value" id="vtk-legend-max"></span>
+                </div>
+              </div>
+            </div>
+
+            <aside class="vtk-sidebar" aria-labelledby="vtk-datasets-title">
+              <div class="vtk-sidebar-head">
+                <span id="vtk-datasets-title" data-i18n="vtk.datasets">数据列表</span>
+                <span class="vtk-sidebar-hint" data-i18n="vtk.datasetsHint">右键管理</span>
+              </div>
+              <div class="vtk-dataset-list" id="vtk-dataset-list" role="listbox" aria-label="数据列表" data-i18n-aria="vtk.datasets">
+                <div class="vtk-dataset-empty" id="vtk-dataset-empty" data-i18n="vtk.noDatasets">尚未载入数据</div>
+              </div>
+            </aside>
+          </div>
+
+          <div class="vtk-status" id="vtk-status" role="status" aria-live="polite"></div>
+
+          <div class="vtk-confirm" id="vtk-confirm" hidden role="alertdialog" aria-modal="true" aria-labelledby="vtk-confirm-title">
+            <div class="vtk-confirm-card">
+              <div class="vtk-confirm-title" id="vtk-confirm-title" data-i18n="vtk.confirmTitle">确认操作</div>
+              <div class="vtk-confirm-message" id="vtk-confirm-message"></div>
+              <div class="vtk-confirm-actions">
+                <button class="script-btn" id="vtk-confirm-cancel" type="button" data-i18n="vtk.cancel">取消</button>
+                <button class="script-btn primary danger" id="vtk-confirm-ok" type="button" data-i18n="vtk.confirm">确认</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal floating-modal" id="result-modal">
+        <div class="script-dialog result-dialog floating-dialog" id="result-dialog" role="dialog" aria-labelledby="result-title">
+          <div class="script-head">
+            <div>
+              <div class="script-title" id="result-title" data-i18n="pmResult.viewerTitle">执行结果</div>
+              <div class="script-kicker" id="result-kicker" data-i18n="pmResult.viewerKicker">PM EVALUATE RESULT</div>
+            </div>
+            <button class="icon-btn" id="result-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <pre class="result-json" id="result-json" tabindex="0"></pre>
+
+          <div class="script-actions">
+            <button class="script-btn primary" id="result-dismiss" type="button" data-i18n="pmResult.close">关闭</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal floating-modal" id="pm-model-modal">
+        <div class="script-dialog pm-model-dialog floating-dialog" id="pm-model-dialog" role="dialog" aria-labelledby="pm-model-title">
+          <div class="script-head">
+            <div>
+              <div class="script-title" id="pm-model-title" data-i18n="pmModel.title">添加 PM 模型</div>
+              <div class="script-kicker" id="pm-model-kicker" data-i18n="pmModel.kicker">PM CREATOR DEFINITIONS</div>
+            </div>
+            <button class="icon-btn" id="pm-model-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <div class="pm-model-body">
+            <div class="pm-model-tree-wrap">
+              <div class="pm-model-search">
+                <span class="icon pm-model-search-icon" data-icon="search" aria-hidden="true"></span>
+                <input
+                  class="pm-model-search-input"
+                  id="pm-model-search"
+                  type="search"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="搜索 PM 模型 / 关键字"
+                  aria-label="搜索 PM 模型"
+                  data-i18n-placeholder="pmModel.searchPlaceholder"
+                  data-i18n-aria="pmModel.searchAria"
+                />
+                <button class="icon-btn pm-model-search-clear" id="pm-model-search-clear" type="button" hidden aria-label="清除搜索" data-i18n-aria="pmModel.clearSearch" data-i18n-title="pmModel.clearSearch">
+                  <span class="icon" data-icon="close"></span>
+                </button>
+              </div>
+              <div class="pm-model-tree" id="pm-model-tree" role="tree" aria-label="PM 模型定义" data-i18n-aria="pmModel.treeAria"></div>
+            </div>
+            <div
+              class="pm-model-splitter"
+              id="pm-model-splitter"
+              role="separator"
+              aria-orientation="vertical"
+              aria-valuemin="160"
+              aria-label="调整模型树宽度"
+              data-i18n-aria="pmModel.resizeAria"
+              title="拖动调整模型树宽度"
+              data-i18n-title="pmModel.resizeAria"
+              tabindex="0"
+            ></div>
+            <div class="pm-model-info" id="pm-model-info"></div>
+          </div>
+
+          <div class="script-actions pm-model-actions">
+            <span class="pm-model-selection" id="pm-model-selection"></span>
+            <button class="script-btn" id="pm-model-cancel" type="button" data-i18n="pmModel.cancel">取消</button>
+            <button class="script-btn primary" id="pm-model-confirm" type="button" disabled data-i18n="pmModel.confirm">确定</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal floating-modal" id="pm-settings-modal">
+        <div class="script-dialog pm-settings-dialog floating-dialog" id="pm-settings-dialog" role="dialog" aria-labelledby="pm-settings-title">
+          <div class="script-head">
+            <div>
+              <div class="script-title" id="pm-settings-title" data-i18n="pmSettings.title">PM 节点设置</div>
+              <div class="script-kicker" id="pm-settings-kicker" data-i18n="pmSettings.kicker">PM NODE SETTINGS</div>
+            </div>
+            <button class="icon-btn" id="pm-settings-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <div class="pm-settings-toolbar">
+            <div class="pm-settings-segmented" role="tablist" aria-label="编辑视图" data-i18n-aria="pmSettings.viewAria">
+              <button class="pm-settings-view" type="button" role="tab" data-pm-settings-view="visual" aria-selected="true" data-i18n="pmSettings.visual">可视化</button>
+              <button class="pm-settings-view" type="button" role="tab" data-pm-settings-view="source" aria-selected="false" data-i18n="pmSettings.source">源码</button>
+            </div>
+            <span class="pm-settings-model" id="pm-settings-model"></span>
+            <span class="pm-settings-status" id="pm-settings-status" role="status"></span>
+          </div>
+
+          <div class="pm-settings-body">
+            <aside class="pm-vertex-panel pm-shape-panel" id="pm-shape-panel" hidden aria-labelledby="pm-shape-title">
+              <div class="pm-vertex-head">
+                <span class="pm-vertex-title" id="pm-shape-title" data-i18n="pmSettings.shapeTitle">形状列表</span>
+                <span class="pm-vertex-count" id="pm-shape-count"></span>
+              </div>
+              <div class="pm-vertex-sources" role="group" data-i18n-aria="pmSettings.shapeSourcesAria">
+                <button class="pm-vertex-source" type="button" data-pm-shape-source="geometry" data-i18n="pmSettings.shapeGeometry">几何树+</button>
+                <button class="pm-vertex-source" type="button" data-pm-shape-source="primitive" data-i18n="pmSettings.shapePrimitive">图元树+</button>
+                <button class="pm-vertex-source" type="button" data-pm-shape-source="pick" data-i18n="pmSettings.shapePick">拾取树+</button>
+              </div>
+              <div class="pm-vertex-list" id="pm-shape-list" role="listbox" aria-multiselectable="true" data-i18n-aria="pmSettings.shapeListAria"></div>
+              <div class="pm-vertex-actions">
+                <button class="pm-vertex-action" id="pm-shape-up" type="button" disabled data-i18n="pmSettings.shapeUp">上移</button>
+                <button class="pm-vertex-action" id="pm-shape-down" type="button" disabled data-i18n="pmSettings.shapeDown">下移</button>
+                <button class="pm-vertex-action" id="pm-shape-clear" type="button" disabled data-i18n="pmSettings.shapeClear">清空</button>
+                <button class="pm-vertex-action" id="pm-shape-delete" type="button" disabled data-i18n="pmSettings.shapeDelete">删除</button>
+              </div>
+              <p class="pm-vertex-hint" id="pm-shape-hint" data-i18n="pmSettings.shapeHint"></p>
+            </aside>
+            <aside class="pm-vertex-panel pm-reference-panel" id="pm-reference-panel" hidden aria-labelledby="pm-reference-title">
+              <div class="pm-vertex-head">
+                <span class="pm-vertex-title" id="pm-reference-title" data-i18n="pmSettings.referenceTitle">PM 节点引用</span>
+                <span class="pm-vertex-count" id="pm-reference-count"></span>
+              </div>
+              <div class="pm-vertex-sources" role="group" data-i18n-aria="pmSettings.referenceSourcesAria">
+                <button class="pm-vertex-source" type="button" data-pm-reference-source="tree" data-i18n="pmSettings.referenceTree">几何树+</button>
+              </div>
+              <div class="pm-vertex-list" id="pm-reference-list" role="listbox" aria-multiselectable="true" data-i18n-aria="pmSettings.referenceListAria"></div>
+              <div class="pm-vertex-actions">
+                <button class="pm-vertex-action" id="pm-reference-up" type="button" disabled data-i18n="pmSettings.referenceUp">上移</button>
+                <button class="pm-vertex-action" id="pm-reference-down" type="button" disabled data-i18n="pmSettings.referenceDown">下移</button>
+                <button class="pm-vertex-action" id="pm-reference-clear" type="button" disabled data-i18n="pmSettings.referenceClear">清空</button>
+                <button class="pm-vertex-action" id="pm-reference-delete" type="button" disabled data-i18n="pmSettings.referenceDelete">删除</button>
+              </div>
+              <p class="pm-vertex-hint" id="pm-reference-hint" data-i18n="pmSettings.referenceHint"></p>
+            </aside>
+            <aside class="pm-vertex-panel" id="pm-vertex-panel" hidden aria-labelledby="pm-vertex-title">
+              <div class="pm-vertex-head">
+                <span class="pm-vertex-title" id="pm-vertex-title" data-i18n="pmSettings.vertexTitle">顶点列表</span>
+                <span class="pm-vertex-count" id="pm-vertex-count"></span>
+              </div>
+              <div class="pm-vertex-sources" role="group" data-i18n-aria="pmSettings.vertexSourcesAria">
+                <button class="pm-vertex-source" type="button" data-pm-vertex-source="geometry" data-i18n="pmSettings.vertexGeometry">几何树+</button>
+                <button class="pm-vertex-source" type="button" data-pm-vertex-source="primitive" data-i18n="pmSettings.vertexPrimitive">图元树+</button>
+                <button class="pm-vertex-source" type="button" data-pm-vertex-source="pick" data-i18n="pmSettings.vertexPick">拾取树+</button>
+              </div>
+              <div class="pm-vertex-list" id="pm-vertex-list" role="listbox" aria-multiselectable="true" data-i18n-aria="pmSettings.vertexListAria"></div>
+              <div class="pm-vertex-actions">
+                <button class="pm-vertex-action" id="pm-vertex-up" type="button" disabled data-i18n="pmSettings.vertexUp">上移</button>
+                <button class="pm-vertex-action" id="pm-vertex-down" type="button" disabled data-i18n="pmSettings.vertexDown">下移</button>
+                <button class="pm-vertex-action" id="pm-vertex-clear" type="button" disabled data-i18n="pmSettings.vertexClear">清空</button>
+              </div>
+              <p class="pm-vertex-hint" id="pm-vertex-hint" data-i18n="pmSettings.vertexHint"></p>
+            </aside>
+            <div class="pm-settings-main">
+              <div class="pm-settings-editor" id="pm-settings-editor"></div>
+              <div class="pm-settings-loading" id="pm-settings-loading" hidden>
+                <span class="pm-model-spinner" aria-hidden="true"></span>
+                <span data-i18n="pmSettings.loadingEditor">正在加载 JSON 编辑器…</span>
+              </div>
+            </div>
+          </div>
+
+          <p class="pm-settings-error" id="pm-settings-error" role="alert" hidden></p>
+
+          <div class="script-actions pm-settings-actions">
+            <span class="pm-settings-hint" id="pm-settings-hint" data-i18n="pmSettings.hint">
+              编辑 editor_init 字段；确认后会将字段写入初始 FeatureCollection 并创建 PM 节点。
+            </span>
+            <button class="script-btn" id="pm-settings-cancel" type="button" data-i18n="pmSettings.cancel">取消</button>
+            <button class="script-btn primary" id="pm-settings-confirm" type="button" disabled data-i18n="pmSettings.confirm">创建 PM 节点</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal floating-modal" id="json-value-modal">
+        <div class="script-dialog pm-value-dialog floating-dialog" id="json-value-dialog" role="dialog" aria-labelledby="json-value-title">
+          <div class="script-head">
+            <div>
+              <div class="script-title" id="json-value-title">编辑 JSON</div>
+              <div class="script-kicker">JSON VALUE</div>
+            </div>
+            <button class="icon-btn" id="json-value-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+          <div class="pm-value-toolbar">
+            <span class="pm-value-path" id="json-value-path"></span>
+            <span class="pm-settings-status" id="json-value-status" role="status"></span>
+          </div>
+          <div class="pm-value-editor" id="json-value-editor"></div>
+          <div class="script-actions pm-settings-actions">
+            <span class="pm-settings-hint" data-i18n="pmQuickEdit.jsonHint">
+              编辑列表、字典或空值；应用后写回快捷编辑面板。
+            </span>
+            <button class="script-btn" id="json-value-cancel" type="button" data-i18n="pmQuickEdit.cancel">取消</button>
+            <button class="script-btn primary" id="json-value-confirm" type="button" disabled data-i18n="pmQuickEdit.jsonApply">应用</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="loading" id="loading">
+        <div class="loading-card">
+          <div class="loading-mark">
+            <span class="icon" data-icon="logo"></span>
+            <span class="loading-ring" aria-hidden="true"></span>
+          </div>
+          <div class="loading-name">mcl<span>-</span>web-client</div>
+          <div class="loading-status" id="loading-status" data-i18n="loading.kernel">正在加载几何内核</div>
+          <div class="loading-track" aria-hidden="true"><span></span></div>
+          <div class="loading-error" id="loading-error" hidden></div>
+          <button class="loading-reload" id="btn-reload" type="button" hidden data-i18n="loading.reload">重新加载</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="floating-modal" id="workspace-dialog-modal" hidden>
+      <div class="floating-dialog workspace-dialog" id="workspace-dialog" role="dialog" aria-modal="false">
+        <div class="workspace-dialog-head script-head">
+          <div class="workspace-dialog-heading">
+            <span class="workspace-dialog-kicker" id="workspace-dialog-kicker"></span>
+            <h3 id="workspace-dialog-title"></h3>
+          </div>
+          <button class="script-close" id="workspace-dialog-close" type="button" data-i18n-aria="workspace.dialogClose" aria-label="关闭">
+            <span class="icon" data-icon="close"></span>
+          </button>
+        </div>
+        <div class="workspace-dialog-body">
+          <div class="workspace-dialog-toolbar">
+            <button class="panel-action" id="btn-workspace-up" type="button" data-i18n-aria="workspace.dialogUp" aria-label="上一级">
+              <span class="icon" data-icon="chevronDown"></span>
+            </button>
+            <span class="workspace-dialog-path" id="workspace-dialog-path" aria-live="polite"></span>
+            <button class="panel-action" id="btn-workspace-refresh" type="button" data-i18n-aria="workspace.dialogRefresh" aria-label="刷新">
+              <span class="icon" data-icon="refresh"></span>
+            </button>
+          </div>
+          <div class="workspace-dialog-new-folder" id="workspace-dialog-new-folder">
+            <input class="settings-input" id="workspace-dialog-new-folder-name" type="text" autocomplete="off" spellcheck="false" placeholder="新建文件夹" />
+            <button class="panel-action" id="btn-workspace-new-folder" type="button" data-i18n="workspace.dialogNewFolder">新建文件夹</button>
+          </div>
+          <div class="workspace-dialog-list" id="workspace-dialog-list" role="listbox" aria-multiselectable="true"></div>
+          <p class="workspace-dialog-status" id="workspace-dialog-status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="workspace-dialog-footer">
+          <span class="workspace-dialog-selection" id="workspace-dialog-selection"></span>
+          <div class="workspace-dialog-actions">
+            <button class="script-btn" id="workspace-dialog-cancel" type="button" data-i18n="workspace.dialogCancel">取消</button>
+            <button class="script-btn primary" id="workspace-dialog-confirm" type="button"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="filebrowser-login" id="filebrowser-login" hidden>
+      <form class="filebrowser-login-card" id="filebrowser-login-form">
+        <div class="filebrowser-login-mark">
+          <span class="icon" data-icon="logo" aria-hidden="true"></span>
+        </div>
+        <h1 class="filebrowser-login-title" data-i18n="filebrowser.loginTitle">登录工作区</h1>
+        <p class="filebrowser-login-subtitle" data-i18n="filebrowser.loginSubtitle">
+          使用文件服务的账号登录，进入你自己的数据空间。
+        </p>
+        <label class="filebrowser-login-label" for="filebrowser-username" data-i18n="filebrowser.username">用户名</label>
+        <input class="filebrowser-login-input" id="filebrowser-username" name="username" type="text" autocomplete="username" spellcheck="false" required />
+        <label class="filebrowser-login-label" for="filebrowser-password" data-i18n="filebrowser.password">密码</label>
+        <input class="filebrowser-login-input" id="filebrowser-password" name="password" type="password" autocomplete="current-password" required />
+        <button class="filebrowser-login-submit" id="btn-filebrowser-login" type="submit" data-i18n="filebrowser.signIn">登录</button>
+        <p class="filebrowser-login-error" id="filebrowser-login-error" role="alert"></p>
+        <p class="filebrowser-login-note" data-i18n="filebrowser.loginNote">
+          账号、密码与权限由文件服务管理。
+        </p>
+      </form>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

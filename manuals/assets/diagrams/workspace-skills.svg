@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img" aria-label="工作区持久化与 PM 技能部署">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8fafc"/>
+      <stop offset="1" stop-color="#fff7ed"/>
+    </linearGradient>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#d97706"/>
+    </marker>
+    <marker id="arrowBlue" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#4f6ef7"/>
+    </marker>
+    <marker id="arrowTeal" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#0f9f8f"/>
+    </marker>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <rect width="1200" height="720" fill="url(#bg)"/>
+  <text x="56" y="52" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="26" font-weight="700" fill="#0f172a">工作区：节点持久化与助手技能部署</text>
+  <text x="56" y="80" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="14" fill="#64748b">工作区既是几何节点的交换目录，也是智能助手读取资料、保存产物和加载技能的运行目录。</text>
+
+  <!-- Lane 1 -->
+  <rect x="48" y="112" width="1104" height="220" rx="22" fill="#ffffff" stroke="#c7d2fe" filter="url(#shadow)"/>
+  <text x="76" y="146" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="18" font-weight="700" fill="#3730a3">A · 几何树保存与载入</text>
+  <rect x="76" y="172" width="210" height="122" rx="14" fill="#f8fafc" stroke="#dbe3ef"/>
+  <text x="96" y="202" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="14" font-weight="700" fill="#0f172a">几何树</text>
+  <text x="96" y="228" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">几何 / PM / 草图节点</text>
+  <text x="96" y="250" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">文件夹层级与显示属性</text>
+  <text x="96" y="272" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#64748b">参考模型节点不写入</text>
+
+  <rect x="352" y="172" width="230" height="122" rx="14" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="372" y="202" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="14" font-weight="700" fill="#3730a3">保存到工作区</text>
+  <text x="372" y="228" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">单个节点 → 一个 JSON 文件</text>
+  <text x="372" y="250" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">文件夹 → 目录 + folder.json</text>
+  <text x="372" y="272" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#64748b">重名自动加后缀</text>
+
+  <rect x="648" y="172" width="230" height="122" rx="14" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="668" y="202" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="14" font-weight="700" fill="#047857">从工作区载入</text>
+  <text x="668" y="228" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">多选文件 / 文件夹</text>
+  <text x="668" y="250" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">选中文件夹 → 挂载到该目录</text>
+  <text x="668" y="272" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#64748b">重建实体，PM 后台求值</text>
+
+  <rect x="944" y="172" width="184" height="122" rx="14" fill="#fffbeb" stroke="#fde68a"/>
+  <text x="964" y="202" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="14" font-weight="700" fill="#b45309">工作区根目录</text>
+  <text x="964" y="228" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">默认工作区或用户目录</text>
+  <text x="964" y="250" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">可由 File Browser 隔离</text>
+  <text x="964" y="272" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#64748b">保存即形成共享资料</text>
+
+  <g stroke="#4f6ef7" stroke-width="2.2" marker-end="url(#arrowBlue)">
+    <line x1="286" y1="233" x2="352" y2="233"/>
+    <line x1="582" y1="233" x2="648" y2="233"/>
+    <line x1="878" y1="233" x2="944" y2="233"/>
+  </g>
+
+  <!-- Lane 2 -->
+  <rect x="48" y="366" width="1104" height="268" rx="22" fill="#ffffff" stroke="#99f6e4" filter="url(#shadow)"/>
+  <text x="76" y="400" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="18" font-weight="700" fill="#065f46">B · PM 服务技能自动部署</text>
+  <rect x="76" y="426" width="200" height="160" rx="14" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="96" y="456" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="14" font-weight="700" fill="#047857">PM 服务</text>
+  <text x="96" y="482" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">POST /api/v1/pm/skills</text>
+  <text x="96" y="504" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">名称 · 版本 · 压缩格式</text>
+  <text x="96" y="526" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">base64 ZIP / TAR.GZ</text>
+  <text x="96" y="552" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#64748b">空列表 = 没有技能</text>
+
+  <rect x="334" y="426" width="224" height="160" rx="14" fill="#ffffff" stroke="#dbe3ef"/>
+  <text x="354" y="456" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="14" font-weight="700" fill="#0f172a">浏览器编排</text>
+  <text x="354" y="482" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">启动 / 登录 / 切换工作目录时触发</text>
+  <text x="354" y="504" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">汇总所有 PM 服务</text>
+  <text x="354" y="526" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">同名技能先到先得并记录告警</text>
+  <text x="354" y="552" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#64748b">后台执行，不阻塞建模</text>
+
+  <rect x="616" y="426" width="244" height="160" rx="14" fill="#ffffff" stroke="#dbe3ef"/>
+  <text x="636" y="456" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="14" font-weight="700" fill="#0f172a">助手桥接 · 安全解包</text>
+  <text x="636" y="482" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">校验顶层目录 = 技能名</text>
+  <text x="636" y="504" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">要求 version 文件并与接口一致</text>
+  <text x="636" y="526" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">拒绝 .. / 绝对路径 / 链接</text>
+  <text x="636" y="552" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#64748b">大小、文件数、位置限制</text>
+
+  <rect x="918" y="426" width="210" height="160" rx="14" fill="#fffbeb" stroke="#fde68a"/>
+  <text x="938" y="456" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="14" font-weight="700" fill="#b45309">.dsh / skills</text>
+  <text x="938" y="482" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">位于当前工作目录下</text>
+  <text x="938" y="504" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">同名技能比较 version</text>
+  <text x="938" y="526" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#475569">版本一致：跳过并保留修改</text>
+  <text x="938" y="552" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#64748b">版本不同：整体替换</text>
+
+  <g stroke="#0f9f8f" stroke-width="2.2" marker-end="url(#arrowTeal)">
+    <line x1="276" y1="506" x2="334" y2="506"/>
+    <line x1="558" y1="506" x2="616" y2="506"/>
+    <line x1="860" y1="506" x2="918" y2="506"/>
+  </g>
+
+  <text x="56" y="688" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif" font-size="12" fill="#94a3b8">安全提示：PM 技能包视为不可信输入；部署失败只影响该技能，不会破坏已安装版本。File Browser 模式还要求用户具备创建权限。</text>
+</svg>

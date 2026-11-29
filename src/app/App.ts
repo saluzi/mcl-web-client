@@ -1,0 +1,8495 @@
+import { CadClient } from '../cad/client';
+import { createWorkspaceStorage, type WorkspaceStorage } from './workspace-storage';
+import {
+  WORKSPACE_FOLDER_MANIFEST,
+  WORKSPACE_TREE_FORMAT,
+  WORKSPACE_TREE_VERSION,
+  parseWorkspaceFolderManifest,
+  parseWorkspaceNodeDocument,
+  toWorkspaceNodeDocument,
+  uniqueWorkspaceName,
+  type LoadedWorkspaceNode,
+  type WorkspaceFolderChild,
+  type WorkspaceFolderManifest,
+} from './workspace-tree';
+import {
+  createFilebrowserWorkspaceProvider,
+  fetchFilebrowserFileBlob,
+  fetchFilebrowserSession,
+  isFilebrowserEnabled,
+  loginFilebrowser,
+  logoutFilebrowser,
+  openFilebrowserUi,
+  uploadFilebrowserFile,
+  type FilebrowserSession,
+} from '../filebrowser/client';
+import {
+  PmFeatureError,
+  clonePmData,
+  createPmFeatureCollection,
+  featureAtPath,
+  featureSiblingList,
+  parsePmFeatureJson,
+  parsePmFeatureTree,
+  serializePmFeatureCollection,
+  type PmFeature,
+  type PmFeatureCollection,
+  type PmFeatureNode,
+  type PmFeatureTree,
+} from '../cad/feature-model';
+import type {
+  BuiltBody,
+  ExportFormat,
+  KernelMemoryStatus,
+  KernelSnapshot,
+} from '../cad/kernel';
+import {
+  DEFAULT_KERNEL_MEMORY_MB,
+  MAX_KERNEL_MEMORY_MB,
+  MIN_KERNEL_MEMORY_MB,
+  getKernelMemoryMb,
+  setKernelMemoryMb,
+} from '../cad/kernel-settings';
+import {
+  clearPmDefinitionsCache,
+  getCachedPmDefinitions,
+  getPmDefinitionsFetchCount as readPmDefinitionsFetchCount,
+  loadAggregatedPmDefinitions,
+  type PmCreatorEntry,
+  type PmCreatorGroup,
+  type PmDefinitionSet,
+  type PmModelSelection,
+} from '../cad/pm-definitions';
+import {
+  getDefaultPmService,
+  getPmServiceEndpoint,
+  getPmServices,
+  registerPmCreatorServices,
+  resolvePmServiceForScript,
+  subscribePmServices,
+  type PmService,
+  type PmServiceChange,
+} from '../cad/pm-services';
+import {
+  PmClientError,
+  SAMPLE_PM_SCRIPT,
+  DEFAULT_PM_TIMEOUT_S,
+  getDefaultPmServiceUrl,
+  getPmAutoExecute,
+  getPmBatchEvaluate,
+  getPmEndpoint,
+  getPmTimeoutSeconds,
+  isPmCancelledError,
+  runPmScript,
+  runPmScripts,
+  setPmAutoExecute,
+  type PmBatchResult,
+  setPmBatchEvaluate,
+  setPmTimeoutSeconds,
+  type PmPrimitive,
+} from '../cad/pm-client';
+import {
+  getPmInitFetchCount,
+  initPmCreator,
+  PM_INIT_PATH,
+  type PmInitResult,
+  type PmSettingsResult,
+} from '../cad/pm-init';
+import { buildAssistShapesIdList } from '../cad/assist-shapes';
+import {
+  buildLoaderParameters,
+  buildLoaderSettingsResult,
+  bytesToBase64,
+  fileExtensionOf,
+  loaderCustomParameters,
+  loaderExtensions,
+  loaderFileFilter,
+  loaderFilePathOf,
+  loaderForcesFileLink,
+  loaderNeedsEditor,
+  loaderNodeName,
+  loaderShapeFileName,
+  loaderShapeWriterFormat,
+  loaderSupportsShapeWriter,
+  readFileAsBase64,
+  type PmLoaderParameters,
+} from '../cad/pm-loader';
+import { uploadPmFile } from '../cad/pm-upload';
+import { decodeMcpCadFile, McpCadFileError } from '../cad/mcp-cad-file';
+import { PmServicesPanel } from '../ui/pm-services-panel';
+import {
+  WorkspaceDialog,
+  type WorkspaceDialogResult,
+} from '../ui/workspace-dialog';
+import {
+  REFERENCE_FILE_ACCEPT,
+  buildReferenceScript,
+  decodeReferenceData,
+  parseReferenceScript,
+  referenceFileExtension,
+  referenceFileStem,
+  referenceFormatForFile,
+  referenceMimeType,
+  tryParseReferenceScript,
+} from '../cad/reference-model';
+import { getPmServicePath } from '../cad/pm-http';
+import { normalizePmScriptSource } from '../cad/pm-lite';
+import {
+  PmTreeError,
+  decodePmTreeArchive,
+  encodePmTreeZip,
+  type PmTreeExportNode,
+  type PmTreeImportNode,
+} from '../cad/pm-tree';
+import {
+  SAMPLE_SCRIPT,
+  runModelingScript,
+  runModelingScriptAsync,
+  type ScriptPrimitive,
+} from '../cad/script';
+import {
+  buildPlanegcsOperatorDocument,
+  createFacePlane,
+  parseSketchScript,
+  serializeSketchDocument,
+  worldPointToPlane,
+  type SketchDocument,
+  type SketchPlane,
+} from '../cad/sketch';
+import type { BodyMesh, OccHandle, OccShapeKind, Vec3 } from '../cad/types';
+import {
+  initializeLanguage,
+  onLanguageChange,
+  t,
+  toggleLanguage,
+  type MessageKey,
+} from '../ui/i18n';
+import {
+  DockManager,
+  type DockPanelConfig,
+  type DockPanelHandle,
+  type DockSide,
+} from '../ui/docks';
+import { hydrateIcons, icon } from '../ui/icons';
+import {
+  getAssistantSettings as readAssistantSettings,
+  isAssistantFeatureAvailable,
+  setAssistantWorkspaceScope,
+  subscribeAssistantSettings,
+  type AssistantSettings,
+} from '../ui/assistant/settings';
+import { AssistantSettingsPanel } from '../ui/assistant/settings-panel';
+import {
+  WorkspacePanel,
+  type WorkspacePmArtifact,
+  type WorkspaceProvider,
+} from '../ui/assistant/workspace-panel';
+import {
+  deployAssistantSkills,
+  type AssistantSkillDeployCounts,
+  type AssistantSkillDeployResult,
+  type WorkspaceEntry,
+} from '../ui/assistant/client';
+import {
+  fetchPmSkillsFromService,
+  type PmSkillPackage,
+} from '../cad/pm-skills';
+import type {
+  AssistantPanelHandle,
+  AssistantRuntimeState,
+  AssistantUiEvent,
+} from '../ui/assistant/types';
+import { ConfirmDialog } from '../ui/confirm-dialog';
+import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
+import { FeatureTreeView } from '../ui/feature-tree';
+import { renderInspector, type InspectorNodeState } from '../ui/inspector';
+import { LogPanel, type LogEntry, type LogLevel } from '../ui/log-panel';
+import { MenuBar } from '../ui/menu';
+import { NameDialog } from '../ui/name-dialog';
+import { JsonValueDialog } from '../ui/json-value-dialog';
+import { PmModelDialog } from '../ui/pm-model-dialog';
+import {
+  PmQuickEditPanel,
+  type PmQuickEditTarget,
+} from '../ui/pm-quick-edit';
+import {
+  pmCreatorTypeFromScript,
+  pmIconNameForEntry,
+  renderPmIcon,
+  resolvePmIconName,
+  resolvePmIconService,
+  setPmIconDefinitions,
+  subscribePmIcons,
+} from '../ui/pm-icons';
+import {
+  getPmSettingsMode,
+  setPmSettingsMode,
+  type PmSettingsMode,
+} from '../ui/pm-settings-mode';
+import { PmSettingsDialog } from '../ui/pm-settings-dialog';
+import type { PmShapeItem, PmShapeRef } from '../ui/pm-shape-list';
+import type { PmReferenceSource } from '../ui/pm-reference-list';
+import type { PmVertexRef } from '../ui/pm-vertex-list';
+import { ResultViewer } from '../ui/result-viewer';
+import {
+  ResultViewerRegistry,
+  type ViewableResult,
+} from '../ui/result-viewer-registry';
+import {
+  getVtkViewerEnabled,
+  setVtkViewerEnabled,
+  VtkViewer,
+} from '../ui/vtk-viewer';
+import { modeMeta } from '../ui/labels';
+import { ScriptEditor } from '../ui/editor';
+import {
+  SketchEditor,
+  type SketchEditorFinish,
+  type SketchProjection,
+} from '../ui/sketch-editor';
+import { SketchPlaneDialog } from '../ui/sketch-plane-dialog';
+import { ThemeManager, type ThemeMode } from '../ui/theme';
+import type { SelectionOrigin, Viewer, RenderMode, ViewName } from '../viewer/Viewer';
+import { getBackfaceColored, setBackfaceColored } from '../viewer/viewer-settings';
+import { pickKey, type PickMode, type PickResult } from '../viewer/pick-types';
+import { Viewer as ViewerClass } from '../viewer/Viewer';
+import { CooperativeTask } from './cooperative-task';
+import {
+  TREE_STORAGE_KEY,
+  createStoredTreeState,
+  parseStoredTreeState,
+  storedTreeToSnapshot,
+} from './tree-storage';
+import { History, type HistoryState } from './history';
+import {
+  McpBridge,
+  type McpNodeResult,
+  type McpPmScriptResult,
+} from './mcp-bridge';
+import {
+  TreeModel,
+  type PmNode,
+  type ReferenceNode,
+  type ScriptNode,
+  type SketchNode,
+  type TreeSnapshot,
+  type TreeNode,
+} from './tree';
+
+const VIEW_KEYS: ViewName[] = ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom'];
+const RENDER_MODES: RenderMode[] = ['solid', 'wireframe', 'triangles'];
+const VIEW_CUBE_KEY = 'mcl_web_viewcube';
+
+const EXPORT_FORMATS: ExportFormat[] = ['step', 'brep', 'iges', 'stl'];
+
+const EXPORT_META: Record<
+  ExportFormat,
+  { labelKey: MessageKey; badge: string; extension: string; mime: string }
+> = {
+  step: {
+    labelKey: 'menu.export.step',
+    badge: 'STEP',
+    extension: 'step',
+    mime: 'application/step',
+  },
+  brep: {
+    labelKey: 'menu.export.brep',
+    badge: 'BREP',
+    extension: 'brep',
+    mime: 'application/octet-stream',
+  },
+  iges: {
+    labelKey: 'menu.export.iges',
+    badge: 'IGES',
+    extension: 'igs',
+    mime: 'model/iges',
+  },
+  stl: {
+    labelKey: 'menu.export.stl',
+    badge: 'STL',
+    extension: 'stl',
+    mime: 'model/stl',
+  },
+};
+
+/** Replace characters that browsers reject in a download file name. */
+function safeFileName(name: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'node';
+}
+
+const PICK_CATEGORIES = ['vertex', 'edge', 'wire', 'face', 'shell', 'body'] as const;
+type PickCategory = (typeof PICK_CATEGORIES)[number];
+
+const PICK_CATEGORY_KEY: Record<PickCategory, Parameters<typeof t>[0]> = {
+  vertex: 'pick.cat.vertex',
+  edge: 'pick.cat.edge',
+  wire: 'pick.cat.wire',
+  face: 'pick.cat.face',
+  shell: 'pick.cat.shell',
+  body: 'pick.cat.body',
+};
+
+interface PickEntry {
+  /** `pickKey` of the topology; unique per body element. */
+  id: string;
+  pick: PickResult;
+}
+
+/** One raw `primitives[]` object returned by the PM evaluate service. */
+type PmRawPrimitive = Record<string, unknown>;
+
+/**
+ * A row in the execution-results panel. Rows are captured when the user
+ * double-clicks a PM node, so later re-evaluations do not silently mutate an
+ * already open result list.
+ */
+interface PmResultItem {
+  id: string;
+  nodeId: string;
+  nodeName: string;
+  value: PmRawPrimitive;
+}
+
+/**
+ * Bottom-dock PM quick-add panels.
+ *
+ * Every level-1 `creator_name` group of `/api/v1/pm/definitions` becomes one
+ * tab; only the creator, operator and writer categories are shown, and only
+ * entries explicitly flagged with `show_in_toolbar: true`.
+ */
+type PmQuickCategory = Extract<PmCreatorGroup, 'creator' | 'operator'>;
+
+const PM_QUICK_CATEGORIES: PmQuickCategory[] = ['creator', 'operator'];
+
+const PM_QUICK_CATEGORY_KEYS: Record<PmQuickCategory, MessageKey> = {
+  creator: 'pmModel.group.creator',
+  operator: 'pmModel.group.operator',
+};
+
+const PM_QUICK_FALLBACK_ICONS: Record<PmQuickCategory, string> = {
+  creator: 'box',
+  operator: 'cubeOpen',
+};
+
+interface PmQuickSection {
+  group: PmQuickCategory;
+  entries: PmCreatorEntry[];
+}
+
+interface PmQuickGroup {
+  name: string;
+  home: string;
+  sections: PmQuickSection[];
+}
+
+interface EvaluatedNodeScript {
+  /** Geometry scripts only: shapes waiting for synchronous registration. */
+  primitives: ScriptPrimitive[];
+  /** PM scripts only: primitives with BREP that still need decoding. */
+  pmPrimitives: PmPrimitive[];
+  rawPmPrimitives: PmRawPrimitive[];
+}
+
+type PmEvaluationPhase = 'request' | 'decode' | 'commit';
+
+interface PmEvaluationProgress {
+  phase: PmEvaluationPhase;
+  current: number;
+  total: number;
+  name?: string;
+}
+
+interface PmEvaluationState extends PmEvaluationProgress {
+  task: CooperativeTask;
+  nodeName: string;
+  cancelling: boolean;
+}
+
+/**
+ * Full application state captured before a node mutation. Kernel bodies are
+ * shared by reference, so undo/redo restores geometry without re-evaluating a
+ * script (important for PM nodes, whose service returns random geometry).
+ */
+interface AppSnapshot {
+  tree: TreeSnapshot;
+  kernel: KernelSnapshot;
+  selectedNodeId: string | null;
+  selectedNodeIds: string[];
+  selectedPrimitiveId: string | null;
+  selectedPrimitiveIds: string[];
+  selectedPickId: string | null;
+  selectedPickIds: string[];
+  selectedPickCategory: PickCategory | null;
+  picks: PickEntry[];
+  viewerSelections: PickResult[];
+  folderCounter: number;
+  /** Latest raw PM result objects per node, shared immutably with snapshots. */
+  pmRawResults: Map<string, PmRawPrimitive[]>;
+}
+
+/** A colour picker or opacity slider drag is one history entry, not one per
+ * `input` event. */
+interface AppearanceSession {
+  nodeId: string;
+  beforeColor: string;
+  beforeOpacity: number;
+  snapshot: AppSnapshot;
+}
+
+/** One body captured for the runtime node clipboard (shape stays alive). */
+interface ClipboardBody {
+  shape: any;
+  name: string;
+}
+
+/** A deep copy of a tree subtree used by copy / cut / paste. */
+interface ClipboardNode {
+  kind: TreeNode['type'];
+  name: string;
+  visible: boolean;
+  expanded: boolean;
+  script: string;
+  color: string;
+  opacity: number;
+  bodies: ClipboardBody[];
+  /** PM nodes carry their cached execution results with the copied subtree. */
+  pmResults?: PmRawPrimitive[];
+  /** PM nodes keep their owning service through copy/cut/paste. */
+  serviceUrl?: string | null;
+  children: ClipboardNode[];
+}
+
+interface NodeClipboard {
+  items: ClipboardNode[];
+  mode: 'copy' | 'cut';
+}
+
+/** Read the document-level `name` from a PM JSON source, when present. */
+function pmSourceName(source: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(source);
+    if (parsed && typeof parsed === 'object' && 'name' in parsed) {
+      const name = (parsed as { name?: unknown }).name;
+      if (typeof name === 'string' && name.trim()) return name.trim();
+    }
+  } catch {
+    // The editor still submits malformed JSON so the PM service can explain it.
+  }
+  return null;
+}
+
+function readViewCubeVisible(): boolean {
+  try {
+    return localStorage.getItem(VIEW_CUBE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function requireElement<T extends Element>(selector: string): T {
+  const element = document.querySelector<T>(selector);
+  if (!element) throw new Error(`Missing element: ${selector}`);
+  return element;
+}
+
+const escapeHtml = (value: string): string =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+/** Display suffix for picks turned into advanced-settings shape rows. */
+const SHAPE_KIND_NAMES: Record<OccShapeKind, string> = {
+  vertex: 'Vertex',
+  edge: 'Edge',
+  wire: 'Wire',
+  face: 'Face',
+  shell: 'Shell',
+  solid: 'Solid',
+};
+
+/** Extension point for actions on a parametric-feature row. */
+export interface FeatureContextMenuItem {
+  id: string;
+  labelKey: MessageKey;
+  icon?: string;
+  badge?: string;
+  disabled?: (node: PmFeatureNode) => boolean;
+  separatorBefore?: boolean;
+  action: (node: PmFeatureNode) => void;
+}
+
+/** Result of the most recent PM service skill deployment. */
+export interface PmSkillsDeploymentState {
+  busy: boolean;
+  reason: string | null;
+  /** Selected workspace (empty = root) or the bridge's workspace name. */
+  workspace: string | null;
+  services: number;
+  skills: number;
+  counts: AssistantSkillDeployCounts | null;
+  results: AssistantSkillDeployResult[];
+  error: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+/** Extension point for actions on the 3D viewport's context menu. */
+export interface ViewerContextMenuItem {
+  id: string;
+  labelKey: MessageKey;
+  icon?: string;
+  disabled?: () => boolean;
+  separatorBefore?: boolean;
+  action: () => void;
+}
+
+export class App {
+  private readonly theme: ThemeManager;
+  private readonly viewer: Viewer;
+  private readonly client: CadClient;
+  private readonly docks: DockManager;
+  private readonly menubar: MenuBar;
+  private readonly editor = new ScriptEditor();
+  private readonly nameDialog = new NameDialog();
+  private readonly confirmDialog = new ConfirmDialog();
+  private readonly tree = new TreeModel();
+  private readonly bodies = new Map<string, BodyMesh>();
+  private readonly history = new History<AppSnapshot>(50);
+
+  private readonly canvas = requireElement<HTMLCanvasElement>('#viewport');
+  private readonly loading = requireElement<HTMLElement>('#loading');
+  private readonly loadingStatus = requireElement<HTMLElement>('#loading-status');
+  private readonly loadingError = requireElement<HTMLElement>('#loading-error');
+  private readonly reloadButton = requireElement<HTMLButtonElement>('#btn-reload');
+  private readonly inspector = requireElement<HTMLElement>('#inspector');
+  private readonly inspectorStatus = requireElement<HTMLElement>('#inspector-status');
+  private readonly statsBodies = requireElement<HTMLElement>('#stat-bodies');
+  private readonly statsFaces = requireElement<HTMLElement>('#stat-faces');
+  private readonly statsEdges = requireElement<HTMLElement>('#stat-edges');
+  private readonly statsVertices = requireElement<HTMLElement>('#stat-vertices');
+  private readonly emptyState = requireElement<HTMLElement>('#empty-state');
+  private readonly hintMode = requireElement<HTMLElement>('#hint-mode');
+  private readonly toastHost = requireElement<HTMLElement>('#toasts');
+  private readonly pmProgress = requireElement<HTMLElement>('#pm-progress');
+  private readonly pmProgressTitle = requireElement<HTMLElement>('#pm-progress-title');
+  private readonly pmProgressDetail = requireElement<HTMLElement>('#pm-progress-detail');
+  private readonly pmProgressBar = requireElement<HTMLElement>('#pm-progress-bar');
+  private readonly pmProgressCancel =
+    requireElement<HTMLButtonElement>('#pm-progress-cancel');
+  private readonly logPanel = new LogPanel(requireElement<HTMLElement>('#log-panel'), {
+    onCleared: (count) => this.showToast(t('toast.logsCleared', { count })),
+  });
+  private readonly treeHost = requireElement<HTMLElement>('#geometry-tree');
+  private readonly primitiveHost = requireElement<HTMLElement>('#primitive-list');
+  private readonly primitiveCount = requireElement<HTMLElement>('#primitive-count');
+  private readonly pickTreeHost = requireElement<HTMLElement>('#pick-tree');
+  private readonly featureTreeHost = requireElement<HTMLElement>('#feature-tree');
+  private readonly featureCount = requireElement<HTMLElement>('#feature-count');
+  private readonly featureView = new FeatureTreeView(this.featureTreeHost, {
+    onContextMenu: (node, event) => this.openFeatureContextMenu(node, event),
+  });
+  private readonly featureMenu = new ContextMenu();
+  private readonly pmNodeMenu = new ContextMenu();
+  private readonly pmResultMenu = new ContextMenu();
+  private readonly viewerMenu = new ContextMenu();
+  private readonly resultViewer = new ResultViewer();
+  private readonly pmModelDialog = new PmModelDialog();
+  private readonly pmSettingsDialog = new PmSettingsDialog();
+  private readonly pmServicesPanel: PmServicesPanel;
+  private readonly workspaceDialog = new WorkspaceDialog();
+  private readonly jsonValueDialog = new JsonValueDialog();
+  private readonly pmQuickEdit = new PmQuickEditPanel(
+    requireElement<HTMLElement>('#pm-quick-edit'),
+    {
+      onApply: (nodeId, document) => this.applyPmQuickEdit(nodeId, document),
+      openJsonValue: (request) => this.jsonValueDialog.open(request),
+      closeJsonValue: () => this.jsonValueDialog.close(),
+    },
+  );
+  private readonly vtkViewer = new VtkViewer();
+  private readonly resultViewers = new ResultViewerRegistry();
+  private readonly featureMenuItems: FeatureContextMenuItem[] = [];
+  private readonly viewerMenuItems: ViewerContextMenuItem[] = [];
+  private readonly pmResultHost = requireElement<HTMLElement>('#pm-result-list');
+  private readonly pmResultCount = requireElement<HTMLElement>('#pm-result-count');
+  private readonly clearPicksButton = requireElement<HTMLButtonElement>('#btn-clear-picks');
+  private readonly newGeometryButton = requireElement<HTMLButtonElement>('#btn-new-node');
+  private readonly newPmButton = requireElement<HTMLButtonElement>('#btn-new-pm');
+  private readonly newFolderButton = requireElement<HTMLButtonElement>('#btn-new-folder');
+  private readonly addPmButton = requireElement<HTMLButtonElement>('#btn-add-pm');
+  private readonly newSketchButton = requireElement<HTMLButtonElement>('#btn-new-sketch');
+  private readonly loadWorkspaceButton =
+    requireElement<HTMLButtonElement>('#btn-load-workspace');
+  private readonly dataManagerButton =
+    requireElement<HTMLButtonElement>('#btn-data-manager');
+  private readonly userManagerButton =
+    requireElement<HTMLButtonElement>('#btn-user-manager');
+  private readonly filebrowserUser =
+    requireElement<HTMLElement>('#filebrowser-user');
+  private readonly filebrowserUserName =
+    requireElement<HTMLElement>('#filebrowser-user-name');
+  private readonly filebrowserUserAdmin =
+    requireElement<HTMLElement>('#filebrowser-user-admin');
+  private readonly filebrowserLogoutButton =
+    requireElement<HTMLButtonElement>('#btn-filebrowser-logout');
+  private readonly filebrowserLogin =
+    requireElement<HTMLElement>('#filebrowser-login');
+  private readonly filebrowserLoginForm =
+    requireElement<HTMLFormElement>('#filebrowser-login-form');
+  private readonly filebrowserUsername =
+    requireElement<HTMLInputElement>('#filebrowser-username');
+  private readonly filebrowserPassword =
+    requireElement<HTMLInputElement>('#filebrowser-password');
+  private readonly filebrowserLoginButton =
+    requireElement<HTMLButtonElement>('#btn-filebrowser-login');
+  private readonly filebrowserLoginError =
+    requireElement<HTMLElement>('#filebrowser-login-error');
+  private readonly loaderImportButton =
+    requireElement<HTMLButtonElement>('#btn-import-loader');
+  private readonly loaderImportInput =
+    requireElement<HTMLInputElement>('#loader-import-file');
+  private readonly undoButton = requireElement<HTMLButtonElement>('#btn-undo');
+  private readonly redoButton = requireElement<HTMLButtonElement>('#btn-redo');
+  private readonly modeButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-mode]')];
+  private readonly pickTrigger = requireElement<HTMLButtonElement>('#btn-pick-mode');
+  private readonly pickMenu = requireElement<HTMLElement>('#pick-menu');
+  private readonly pickModeLabel = requireElement<HTMLElement>('#pick-mode-label');
+  private readonly pickModeIcon = requireElement<HTMLElement>('#pick-mode-icon');
+  private readonly viewButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-view]')];
+  private readonly renderButtons = [
+    ...document.querySelectorAll<HTMLButtonElement>('[data-render]'),
+  ];
+  private readonly themeButtons = [
+    ...document.querySelectorAll<HTMLButtonElement>('[data-theme-mode]'),
+  ];
+  private readonly fitButton = requireElement<HTMLButtonElement>('#btn-fit');
+  private readonly zoomWindowButton =
+    requireElement<HTMLButtonElement>('#btn-zoom-window');
+  private readonly gridButton = requireElement<HTMLButtonElement>('#btn-grid');
+  private readonly cubeButton = requireElement<HTMLButtonElement>('#btn-cube');
+  private readonly langButton = requireElement<HTMLButtonElement>('#btn-lang');
+  private readonly uploadInput = requireElement<HTMLInputElement>('#upload-source');
+  private readonly uploadReferenceInput =
+    requireElement<HTMLInputElement>('#upload-reference');
+  private readonly pmTreeInput = requireElement<HTMLInputElement>('#pm-tree-import');
+  private readonly pmTimeoutInput = requireElement<HTMLInputElement>('#pm-timeout-seconds');
+  private readonly pmTimeoutHint = requireElement<HTMLElement>('#pm-timeout-hint');
+  private readonly savePmTimeoutButton =
+    requireElement<HTMLButtonElement>('#btn-save-pm-timeout');
+  private readonly resetPmTimeoutButton =
+    requireElement<HTMLButtonElement>('#btn-reset-pm-timeout');
+  private readonly kernelMemoryInput =
+    requireElement<HTMLInputElement>('#kernel-memory-mb');
+  private readonly kernelMemoryHint =
+    requireElement<HTMLElement>('#kernel-memory-hint');
+  private readonly kernelMemoryStatus =
+    requireElement<HTMLElement>('#kernel-memory-status');
+  private readonly saveKernelMemoryButton =
+    requireElement<HTMLButtonElement>('#btn-save-kernel-memory');
+  private readonly resetKernelMemoryButton =
+    requireElement<HTMLButtonElement>('#btn-reset-kernel-memory');
+  private readonly pmAutoExecuteInput = requireElement<HTMLInputElement>('#pm-auto-execute');
+  private readonly pmBatchEvaluateInput =
+    requireElement<HTMLInputElement>('#pm-batch-evaluate');
+  private readonly vtkViewerInput =
+    requireElement<HTMLInputElement>('#vtk-viewer-enabled');
+  private readonly backfaceColorInput =
+    requireElement<HTMLInputElement>('#backface-color-enabled');
+  private readonly pmSettingsModeButtons = [
+    ...document.querySelectorAll<HTMLButtonElement>('[data-pm-settings-mode]'),
+  ];
+  private readonly pmSettingsModeHint =
+    requireElement<HTMLElement>('#pm-settings-mode-hint');
+  private readonly openPmServicesButton =
+    requireElement<HTMLButtonElement>('#btn-open-pm-services');
+  private readonly viewCubeContainer = requireElement<HTMLElement>('#view-cube');
+  private readonly axisGizmoContainer = requireElement<HTMLElement>('#axis-gizmo');
+  private readonly sketchFaceHint =
+    requireElement<HTMLElement>('#sketch-face-hint');
+
+  private filebrowserSession: FilebrowserSession | null = null;
+  private filebrowserLoginResolve: (() => void) | null = null;
+  private mode: PickMode = 'face';
+  private renderMode: RenderMode = 'solid';
+  private gridVisible = true;
+  private viewCubeVisible = readViewCubeVisible();
+  private hover: PickResult | null = null;
+  private activeView: ViewName | null = 'iso';
+  private ready = false;
+  private busy = false;
+  /** True while the sketch editor owns the viewport and its own undo stack. */
+  private sketching = false;
+  private sketchPlanePicking = false;
+  private sketchFaceRestoreMode: PickMode = 'face';
+  private sketchCameraPose: import('../viewer/Viewer').CameraPose | null = null;
+  private sketchTarget: { node: SketchNode | null; parentId: string | null } | null =
+    null;
+  /** PlanegcsScript PM node whose embedded sketch is being edited. */
+  private sketchPmTarget: PmNode | null = null;
+  private sketchCounter = 0;
+  private readonly sketchPlaneDialog = new SketchPlaneDialog();
+  private readonly sketchEditor = new SketchEditor({
+    layer: requireElement<HTMLElement>('#sketch-layer'),
+    canvas: requireElement<HTMLCanvasElement>('#sketch-canvas'),
+    toolbar: requireElement<HTMLElement>('#sketch-toolbar'),
+    onFinish: (result) => this.commitSketchEditorResult(result),
+    onCancel: () => {
+      this.logPanel.info('sketch', 'Sketch editing cancelled');
+    },
+    onClosed: () => this.onSketchEditorClosed(),
+    onLog: (level, message) => this.logPanel.add(level, 'sketch', message),
+  });
+
+  /** Primary selection (first selected); drives inspector, file menu and creation. */
+  private selectedNodeId: string | null = null;
+  /** Ordered multi-selection in the geometry tree. */
+  private selectedNodeIds: string[] = [];
+  private selectionAnchorId: string | null = null;
+  private selectedPrimitiveId: string | null = null;
+  /** Ordered multi-selection in the primitive list (first is primary). */
+  private selectedPrimitiveIds: string[] = [];
+  private selectedPickId: string | null = null;
+  /** Ordered multi-selection in the pick tree (first is primary). */
+  private selectedPickIds: string[] = [];
+  /** A selected pick-tree category stands in for all of its rows. */
+  private selectedPickCategory: PickCategory | null = null;
+  private nodeClipboard: NodeClipboard | null = null;
+  private picks: PickEntry[] = [];
+  private readonly expandedCategories = new Set<PickCategory>(PICK_CATEGORIES);
+  private folderCounter = 0;
+  /** Suppress persistence while startup restores the saved tree. */
+  private restoringTree = false;
+  private treePersistTimer: number | null = null;
+  private lastStoredTreeJson: string | null = null;
+  private treePersistFailed = false;
+  /** PM node ids whose bodies are rebuilt after the UI is already usable. */
+  private restorePmNodeIds: string[] = [];
+  private appearanceSession: AppearanceSession | null = null;
+  private featureTree: PmFeatureTree | null = null;
+  private featureTreeError: unknown = null;
+  private featureTreeKey: string | null = null;
+  /** PM node whose tree is open (opened by double-click / context "Open"). */
+  private featureNodeId: string | null = null;
+  private featureStartupSettled = false;
+  /** Raw `primitives[]` from each PM node's latest successful evaluation. */
+  private pmRawResults = new Map<string, PmRawPrimitive[]>();
+  private pmResultItems: PmResultItem[] = [];
+  private selectedPmResultIds: string[] = [];
+  private pmResultAnchorId: string | null = null;
+  /** Latest confirmed picker result (ready to POST to `/api/v1/pm/init`). */
+  private lastPmModelSelection: PmModelSelection | null = null;
+  /** True while the Add PM flow is fetching `/pm/init`. */
+  private pmInitBusy = false;
+  /** Loader creator chosen by the import flow, waiting for the file dialog. */
+  private pendingLoaderSelection: PmModelSelection | null = null;
+  /** True while the import flow reads files and creates loader nodes. */
+  private loaderImportBusy = false;
+  /** Reference node waiting for a replacement file, or null for a new import. */
+  private pendingReferenceNodeId: string | null = null;
+  /** True while a PM-tree archive is decoded and mounted. */
+  private pmTreeImportBusy = false;
+  /** Active cooperative PM evaluation; also blocks conflicting mutations. */
+  private pmEvaluation: PmEvaluationState | null = null;
+
+  /** Bottom-left quick-add tabs, rebuilt from the PM definitions catalogue. */
+  private pmQuickGroups: PmQuickGroup[] = [];
+  private pmQuickPanels: DockPanelHandle[] = [];
+  private pmQuickSignature = '';
+
+  /** Optional assistant integration (right chat tab + left settings tab). */
+  private assistantPanelTab: DockPanelHandle | null = null;
+  private assistantHost: HTMLElement | null = null;
+  private assistantMount: AssistantPanelHandle | null = null;
+  private assistantMountPromise: Promise<AssistantPanelHandle | null> | null = null;
+  private assistantSettingsTab: DockPanelHandle | null = null;
+  private assistantSettingsPanel: AssistantSettingsPanel | null = null;
+  private workspaceTab: DockPanelHandle | null = null;
+  private workspacePanel: WorkspacePanel | null = null;
+  private assistantState: AssistantRuntimeState | null = null;
+  private assistantLastConnection: string | null = null;
+  private assistantWidenedDock = false;
+  private assistantSetupDone = false;
+  private pmSkillDeployTimer: ReturnType<typeof setTimeout> | null = null;
+  private pmSkillDeployRunning = false;
+  private pmSkillDeployPending = false;
+  private pmSkillDeployKey: string | null = null;
+  private pmSkillDeployPromise: Promise<void> | null = null;
+  private pmSkillDeployment: PmSkillsDeploymentState = {
+    busy: false,
+    reason: null,
+    workspace: null,
+    services: 0,
+    skills: 0,
+    counts: null,
+    results: [],
+    error: null,
+    startedAt: null,
+    finishedAt: null,
+  };
+
+  /** Browser half of the HTTP MCP endpoint served by the Vite/preview server. */
+  private mcpBridge: McpBridge | null = null;
+
+  constructor() {
+    initializeLanguage();
+    hydrateIcons();
+    this.logPanel.refreshLanguage();
+    this.docks = new DockManager();
+    this.logPanel.setBadgeSink((badge) => this.docks.setPanelBadge('logs', badge));
+    this.pmServicesPanel = new PmServicesPanel({
+      onChanged: (change) => this.onPmServicesChanged(change),
+    });
+    subscribePmServices(() => this.pmServicesPanel.refresh());
+    this.installLogCapture();
+    // Persist synchronously on navigation so a reload cannot lose the last
+    // debounced tree change.
+    window.addEventListener('pagehide', () => this.persistTreeState());
+    this.logPanel.info('app', 'Application starting');
+    if (!isFilebrowserEnabled()) this.setupAssistant();
+    this.menubar = new MenuBar(requireElement<HTMLElement>('#menubar'));
+    this.setupFileMenu();
+    this.syncVtkViewerBinding();
+    subscribePmIcons(() => {
+      this.renderTree();
+      this.renderInspector();
+      this.renderPmQuickPanels();
+    });
+
+    this.theme = new ThemeManager();
+    this.viewer = new ViewerClass(
+      this.canvas,
+      requireElement<HTMLCanvasElement>('#gizmo-canvas'),
+      requireElement<HTMLCanvasElement>('#axis-canvas'),
+      {
+        onHover: this.onHover,
+        onSelect: this.onSelect,
+        onViewChange: this.onViewChange,
+        onContextMenu: this.onViewerContextMenu,
+        onZoomWindowChange: this.onZoomWindowChange,
+      },
+    );
+    this.viewer.setTheme(this.theme.resolved);
+    this.viewer.setBackfaceColored(getBackfaceColored());
+    this.theme.subscribe((theme) => {
+      this.viewer.setTheme(theme);
+      this.updateThemeUI();
+      this.pmSettingsDialog.refreshTheme(theme);
+      this.jsonValueDialog.refreshTheme(theme);
+      this.editor.refreshTheme(theme);
+      this.sketchEditor.refreshTheme();
+    });
+
+    this.client = new CadClient();
+
+    this.bindEvents();
+    this.renderSettings();
+    this.updateHistoryUI();
+    this.updateModeUI();
+    this.updateViewUI();
+    this.updateRenderUI();
+    this.updateGridUI();
+    this.updateGizmoUI();
+    this.updateThemeUI();
+    this.updateHint();
+    this.updateStats();
+    this.renderPanels();
+    this.updateEmptyState();
+
+    onLanguageChange(this.onLanguageChanged);
+
+    // Definitions are session-stable: fetch them once at startup so the model
+    // picker can open instantly later without contacting the service again.
+    // File Browser mode waits for the login gate before touching any service.
+    if (!isFilebrowserEnabled()) void this.prefetchPmDefinitions();
+    void this.init();
+    this.setupMcpBridge();
+  }
+
+  /** Live OCCT kernel: `app.kernel.occ` is the Embind module itself. */
+  get kernel() {
+    return this.client.kernel;
+  }
+
+  get occ(): any {
+    return this.client.occ;
+  }
+
+  /** Geometry tree model (folders + script nodes). */
+  getTreeModel(): TreeModel {
+    return this.tree;
+  }
+
+  /** Browser side of the MCP channel (`/mcp` on the application origin). */
+  getMcpBridge(): McpBridge | null {
+    return this.mcpBridge;
+  }
+
+  /** Resizable dock manager for the left, right and bottom sidebars. */
+  getDocks(): DockManager {
+    return this.docks;
+  }
+
+  /**
+   * Register a new panel at runtime on the left, right or bottom dock.
+   * `body` can be filled with any DOM content; resized dock sizes persist.
+   */
+  registerDockPanel(config: DockPanelConfig): DockPanelHandle {
+    return this.docks.registerPanel(config);
+  }
+
+  // ---------- HTTP MCP endpoint (agent -> CAD) ----------
+
+  /**
+   * Subscribe to commands from the server-side MCP endpoint. This channel is
+   * independent of the assistant: the MCP service only needs this tab open.
+   */
+  private setupMcpBridge(): void {
+    if (this.mcpBridge) return;
+    this.mcpBridge = new McpBridge({
+      runPmScript: (script, options) => this.runPmScriptFromMcp(script, options),
+      loadReferenceFile: (name, content) =>
+        this.loadReferenceFileFromMcp(name, content),
+      runOcctScript: (name, script) =>
+        this.runGeometryScriptFromMcp('run_occt_script', name, script),
+      runSmlibScript: (name, script) =>
+        this.runGeometryScriptFromMcp('run_smlib_script', name, script),
+      onLog: (message, level = 'info') => this.logPanel.add(level, 'mcp', message),
+    });
+    this.mcpBridge.connect();
+  }
+
+  /**
+   * Create a PM node from an MCP `run_pm_script` call. The payload is the
+   * document content (never a path); after a local JSON-object check it goes
+   * through `commitScriptNode`, so evaluation, history, selection and error
+   * handling stay identical to the editor and workspace-import paths.
+   */
+  private async runPmScriptFromMcp(
+    script: string,
+    options: { highlight?: boolean } = {},
+  ): Promise<McpPmScriptResult> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(script);
+    } catch {
+      throw new Error('The "script" argument is not valid JSON.');
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('The "script" argument must be a JSON object.');
+    }
+    if (!this.ready) {
+      throw new Error('The CAD application is still loading; retry in a moment.');
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen) {
+      throw new Error(
+        'The CAD application is busy (an editor is open or a PM evaluation is running); retry when it is idle.',
+      );
+    }
+    const normalized = normalizePmScriptSource(script);
+    if (normalized.converted) {
+      this.logPanel.info('mcp', 'Converted a lite PM document into a FeatureCollection');
+    }
+    const document = normalized.document ?? (parsed as Record<string, unknown>);
+    const rawName = document.name;
+    const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : t('mcp.nodeName');
+    await this.commitScriptNode(null, 'pm', name, normalized.source, null);
+    const selected = this.getSelectedNode();
+    const nodeId = selected && selected.type !== 'folder' ? selected.id : '';
+    const bodyCount = selected && selected.type !== 'folder' ? selected.bodyIds.length : 0;
+    if (options.highlight === true && nodeId) {
+      this.isolateScriptNode(nodeId);
+      this.logPanel.info(
+        'mcp',
+        `Highlighted PM node "${name}"; all other script nodes were hidden`,
+      );
+    }
+    this.logPanel.info('mcp', `Created PM node "${name}" (${bodyCount} bodies) from run_pm_script`);
+    return { nodeId, name, bodyCount };
+  }
+
+  /**
+   * Make one script node the only visible model. Folders stay visible, but
+   * every other script node is hidden; the target's ancestors are opened so
+   * the new node cannot disappear inside a previously hidden folder.
+   */
+  private assertMcpCanMutate(): void {
+    if (!this.ready) {
+      throw new Error('The CAD application is still loading; retry in a moment.');
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen) {
+      throw new Error(
+        'The CAD application is busy (an editor is open or an evaluation is running); retry when it is idle.',
+      );
+    }
+  }
+
+  private mcpSelectedNodeResult(name: string, format?: string): McpNodeResult {
+    const selected = this.getSelectedNode();
+    const nodeId = selected && selected.type !== 'folder' ? selected.id : '';
+    const bodyCount =
+      selected && selected.type !== 'folder' ? selected.bodyIds.length : 0;
+    return {
+      nodeId,
+      name,
+      bodyCount,
+      ...(format ? { format } : {}),
+    };
+  }
+
+  /**
+   * Create a reference-model node from `load_ref_cad_file`. The server sends
+   * the file content unchanged; this browser method decides whether it is raw
+   * text or base64 and lets the normal reference-node path decode it through
+   * OCCT.
+   */
+  private async loadReferenceFileFromMcp(
+    name: string,
+    content: string,
+  ): Promise<McpNodeResult> {
+    this.assertMcpCanMutate();
+    let decoded: ReturnType<typeof decodeMcpCadFile>;
+    try {
+      decoded = decodeMcpCadFile(name, content);
+    } catch (error) {
+      if (error instanceof McpCadFileError) throw error;
+      throw new Error(
+        `The CAD file payload could not be decoded: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    const source = buildReferenceScript(decoded.fileName, decoded.format, decoded.bytes);
+    await this.commitScriptNode(null, 'reference', decoded.nodeName, source, null);
+    const result = this.mcpSelectedNodeResult(decoded.nodeName, decoded.format);
+    this.logPanel.info(
+      'mcp',
+      `Created reference node "${decoded.nodeName}" (${result.bodyCount} bodies, ${decoded.format}) from load_ref_cad_file`,
+    );
+    return result;
+  }
+
+  /**
+   * Create a geometry node from an OCCT or SMLib script tool. Both script
+   * forms share the normal geometry evaluation path; SMLib is detected inside
+   * the script and loaded lazily by the runtime.
+   */
+  private async runGeometryScriptFromMcp(
+    tool: 'run_occt_script' | 'run_smlib_script',
+    name: string,
+    script: string,
+  ): Promise<McpNodeResult> {
+    this.assertMcpCanMutate();
+    const nodeName = typeof name === 'string' ? name.trim() : '';
+    if (!nodeName) throw new Error('The model name is empty.');
+    if (typeof script !== 'string' || !script.trim()) {
+      throw new Error('The script content is empty.');
+    }
+    await this.commitScriptNode(null, 'geometry', nodeName, script, null);
+    const result = this.mcpSelectedNodeResult(nodeName);
+    this.logPanel.info(
+      'mcp',
+      `Created geometry node "${nodeName}" (${result.bodyCount} bodies) from ${tool}`,
+    );
+    return result;
+  }
+
+  private isolateScriptNode(nodeId: string): void {
+    const target = this.tree.get(nodeId);
+    if (!target) return;
+    let ancestorId = target.parentId;
+    while (ancestorId) {
+      const ancestor = this.tree.get(ancestorId);
+      if (ancestor?.type === 'folder') ancestor.visible = true;
+      ancestorId = ancestor?.parentId ?? null;
+    }
+    const visit = (id: string): void => {
+      const node = this.tree.get(id);
+      if (!node) return;
+      if (node.type === 'folder') {
+        for (const child of this.tree.children(node.id)) visit(child.id);
+        return;
+      }
+      node.visible = node.id === nodeId;
+    };
+    for (const root of this.tree.roots()) visit(root.id);
+    this.refreshBodyAppearance();
+    this.renderTree();
+    this.renderPrimitiveList();
+    this.renderInspector();
+    this.updateInspectorStatus();
+  }
+
+  // ---------- optional assistant (right chat tab + left settings tab) ----------
+
+  /**
+   * Register the assistant UI when it was compiled in. The chat tab is only
+   * present while the local setting is on; its React chunk is fetched on the
+   * first activation, so a deployment without a bridge pays nothing.
+   */
+  private setupAssistant(): void {
+    if (this.assistantSetupDone) return;
+    const assistant = isAssistantFeatureAvailable();
+    if (!assistant && !isFilebrowserEnabled()) return;
+    this.assistantSetupDone = true;
+    this.registerAssistantWorkspacePanel();
+    if (!assistant) return;
+    this.registerAssistantSettingsPanel();
+    this.docks.onPanelActivate(({ panelId }) => {
+      if (panelId === 'assistant') void this.mountAssistant();
+    });
+    subscribeAssistantSettings(() => {
+      this.syncAssistantPanels();
+      // A File Browser user change or a new assistant working directory moves
+      // DSH's cwd, so `.dsh/skills` must be populated there too.
+      this.schedulePmSkillDeployment('workspace');
+    });
+    this.syncAssistantPanels();
+  }
+
+  /**
+ * Left-dock tab mirroring the bridge's working directory. It stays available
+ * even when the chat switch is off: the workspace exists on the server side
+ * regardless of the local UI preference.
+ */
+private registerAssistantWorkspacePanel(): void {
+    if (this.workspaceTab) return;
+    const section = document.createElement('section');
+    section.className = 'dock-panel';
+    const body = document.createElement('div');
+    body.className = 'dock-panel-body workspace-body';
+    section.append(body);
+
+    this.workspaceTab = this.docks.registerPanel({
+      id: 'workspace',
+      side: 'left',
+      titleKey: 'workspace.heading',
+      tabLabelKey: 'dock.tab.workspace',
+      element: section,
+      // The workspace tab sits before the settings tab; AI settings stays last.
+      before: 'settings',
+    });
+    this.workspacePanel = new WorkspacePanel({
+      onLog: (message, level = 'info') => this.logPanel.add(level, 'workspace', message),
+      onToast: (message, kind) => this.showToast(message, kind),
+      onLoadPmSource: (artifact) => this.loadWorkspacePmArtifact(artifact),
+      ...(isFilebrowserEnabled()
+        ? {
+            provider: this.filebrowserWorkspaceProvider(),
+            hintKey: 'workspace.filebrowserHint' as const,
+          }
+        : {}),
+    });
+    this.workspacePanel.mount(body);
+  }
+
+  /**
+   * Workspace source for File Browser mode. It reads the signed-in user's
+   * scope through the broker, so the left tree shows exactly the same data as
+   * the native File Browser UI.
+   */
+  private filebrowserWorkspaceProvider(): WorkspaceProvider {
+    return {
+      serviceKey: () =>
+        `filebrowser:${this.filebrowserSession?.user?.username ?? ''}:${
+          this.filebrowserSession?.user?.scope ?? ''
+        }`,
+      list: async (directory) => {
+        if (!this.filebrowserSession?.authenticated) {
+          return {
+            workspace: null,
+            path: directory,
+            entries: [],
+            truncated: false,
+          };
+        }
+        return createFilebrowserWorkspaceProvider(this.filebrowserSession).list(directory);
+      },
+      readFile: async (path) => {
+        if (!this.filebrowserSession?.authenticated) {
+          throw new Error(t('filebrowser.notAuthenticated'));
+        }
+        return fetchFilebrowserFileBlob(path);
+      },
+      uploadFile: async (file) => {
+        if (!this.filebrowserSession?.authenticated) {
+          throw new Error(t('filebrowser.notAuthenticated'));
+        }
+        return uploadFilebrowserFile(file, 'uploads');
+      },
+    };
+  }
+
+  /**
+   * Create a PM node from a workspace JSON artifact. The workspace panel
+   * owns discovery and the `features` marker check; this method only reuses
+   * the normal PM creation path, so evaluation, history and error handling
+   * stay identical to the other entry points.
+   */
+  private async loadWorkspacePmArtifact(
+    artifact: WorkspacePmArtifact,
+  ): Promise<boolean> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) {
+      this.logPanel.debug(
+        'workspace',
+        `PM artifact "${artifact.path}" deferred until the application is idle`,
+      );
+      return false;
+    }
+    try {
+      const normalized = normalizePmScriptSource(artifact.source);
+      if (normalized.converted) {
+        this.logPanel.info(
+          'workspace',
+          `Converted lite PM JSON "${artifact.path}" into a FeatureCollection`,
+        );
+      }
+      await this.commitScriptNode(null, 'pm', artifact.name, normalized.source, null);
+      this.logPanel.info(
+        'workspace',
+        `Created PM node "${artifact.name}" from ${artifact.path}`,
+      );
+      return true;
+    } catch (error) {
+      if (isPmCancelledError(error)) return false;
+      // The panel owns user feedback and remembers the failure, so a broken
+      // artifact is not fetched and evaluated again on every scan.
+      throw error;
+    }
+  }
+
+  /** Open the workspace tab (used by the assistant settings page). */
+  openWorkspacePanel(): void {
+    if (!this.workspaceTab) return;
+    this.docks.setOpen('left', true);
+    this.workspaceTab.activate({ focus: true });
+  }
+
+  private registerAssistantSettingsPanel(): void {
+    if (this.assistantSettingsTab) return;
+    const section = document.createElement('section');
+    section.className = 'dock-panel';
+    const body = document.createElement('div');
+    body.className = 'dock-panel-body settings-body';
+    section.append(body);
+
+    this.assistantSettingsTab = this.docks.registerPanel({
+      id: 'assistant-settings',
+      side: 'left',
+      titleKey: 'settings.assistantHeading',
+      tabLabelKey: 'dock.tab.assistantSettings',
+      element: section,
+    });
+    this.assistantSettingsPanel = new AssistantSettingsPanel({
+      openAssistant: () => this.openAssistantPanel(),
+      onScanNow: () => {
+        void this.workspacePanel?.scanNow();
+      },
+      onToast: (message, kind) => this.showToast(message, kind),
+      onLog: (message, level = 'info') => this.logPanel.add(level, 'assistant', message),
+    });
+    this.assistantSettingsPanel.mount(body);
+  }
+
+  private registerAssistantChatPanel(): void {
+    if (!isAssistantFeatureAvailable() || this.assistantPanelTab) return;
+    const section = document.createElement('section');
+    section.className = 'dock-panel';
+    const body = document.createElement('div');
+    body.className = 'dock-panel-body dock-panel-body-flush';
+    section.append(body);
+
+    this.assistantPanelTab = this.docks.registerPanel({
+      id: 'assistant',
+      side: 'right',
+      titleKey: 'assistant.title',
+      tabLabelKey: 'dock.tab.assistant',
+      element: section,
+    });
+    this.assistantHost = body;
+    if (this.docks.getActivePanel('right')?.id === 'assistant') {
+      void this.mountAssistant();
+    }
+  }
+
+  private unregisterAssistantChatPanel(): void {
+    this.assistantMount?.unmount();
+    this.assistantMount = null;
+    this.assistantMountPromise = null;
+    this.assistantPanelTab?.remove();
+    this.assistantPanelTab = null;
+    this.assistantHost = null;
+    this.assistantState = null;
+  }
+
+  /** Keep the chat tab in sync with the enable switch in the settings page. */
+  private syncAssistantPanels(): void {
+    if (!isAssistantFeatureAvailable()) return;
+    if (readAssistantSettings().enabled) this.registerAssistantChatPanel();
+    else this.unregisterAssistantChatPanel();
+  }
+
+  // ---------- PM service skills ----------
+
+  /** Identity of the target DSH workspace; changing it requires a redeploy. */
+  private pmSkillWorkspaceKey(): string {
+    const settings = readAssistantSettings();
+    const scope = this.filebrowserSession?.user?.scope ?? '';
+    return `${scope}\u0000${settings.serviceUrl}\u0000${settings.workspace}`;
+  }
+
+  /**
+   * Coalesce startup / workspace-switch / service-list changes into one
+   * background deployment. The work is independent of the CAD kernel, so it
+   * never delays the first usable frame.
+   */
+  private schedulePmSkillDeployment(reason: string, force = false): void {
+    if (!isAssistantFeatureAvailable()) return;
+    const key = this.pmSkillWorkspaceKey();
+    if (!force && key === this.pmSkillDeployKey) return;
+    this.pmSkillDeployKey = key;
+    this.pmSkillDeployPending = true;
+    if (this.pmSkillDeployTimer !== null) {
+      globalThis.clearTimeout(this.pmSkillDeployTimer);
+    }
+    this.pmSkillDeployTimer = globalThis.setTimeout(() => {
+      this.pmSkillDeployTimer = null;
+      void this.runPmSkillDeployment(reason);
+    }, 350);
+  }
+
+  private runPmSkillDeployment(reason: string): Promise<void> {
+    if (this.pmSkillDeployRunning) {
+      this.pmSkillDeployPending = true;
+      return this.pmSkillDeployPromise ?? Promise.resolve();
+    }
+    if (this.pmSkillDeployTimer !== null) {
+      globalThis.clearTimeout(this.pmSkillDeployTimer);
+      this.pmSkillDeployTimer = null;
+    }
+    this.pmSkillDeployRunning = true;
+    this.pmSkillDeployPending = false;
+    const promise = this.executePmSkillDeployment(reason).finally(() => {
+      this.pmSkillDeployRunning = false;
+      this.pmSkillDeployPromise = null;
+      if (
+        this.pmSkillDeployPending ||
+        this.pmSkillWorkspaceKey() !== this.pmSkillDeployKey
+      ) {
+        this.schedulePmSkillDeployment('workspace', true);
+      }
+    });
+    this.pmSkillDeployPromise = promise;
+    return promise;
+  }
+
+  private async executePmSkillDeployment(reason: string): Promise<void> {
+    const startedAt = Date.now();
+    const settings = readAssistantSettings();
+    const services = getPmServices();
+    this.pmSkillDeployment = {
+      busy: true,
+      reason,
+      workspace: settings.workspace || '',
+      services: services.length,
+      skills: 0,
+      counts: null,
+      results: [],
+      error: null,
+      startedAt,
+      finishedAt: null,
+    };
+    try {
+      const fetched = await Promise.all(
+        services.map((service) => fetchPmSkillsFromService(service.url)),
+      );
+      const byName = new Map<string, PmSkillPackage>();
+      for (const result of fetched) {
+        if (result.unsupported) {
+          this.logPanel.debug(
+            'skills',
+            `PM service ${result.serviceUrl} does not publish skills (endpoint absent)`,
+          );
+        } else if (result.error) {
+          this.logPanel.warn(
+            'skills',
+            `PM skills unavailable from ${result.serviceUrl}: ${result.error}`,
+          );
+        }
+        for (const skill of result.skills) {
+          if (byName.has(skill.name)) {
+            this.logPanel.warn(
+              'skills',
+              `Duplicate PM skill "${skill.name}" from ${result.serviceUrl}; keeping the first copy`,
+            );
+            continue;
+          }
+          byName.set(skill.name, skill);
+        }
+      }
+      const skills = [...byName.values()];
+      this.pmSkillDeployment.skills = skills.length;
+      if (skills.length === 0) {
+        this.logPanel.debug(
+          'skills',
+          `No PM service skills to deploy for workspace "${
+            settings.workspace || 'root'
+          }"`,
+        );
+        return;
+      }
+      const deployed = await deployAssistantSkills(settings, skills);
+      this.pmSkillDeployment.counts = deployed.counts;
+      this.pmSkillDeployment.results = deployed.results;
+      this.pmSkillDeployment.workspace =
+        settings.workspace || deployed.workspace?.relativePath || '';
+      const changed =
+        deployed.counts.installed + deployed.counts.updated + deployed.counts.failed;
+      const message =
+        `PM skills in ${deployed.directory}: ${deployed.counts.installed} installed, ` +
+        `${deployed.counts.updated} updated, ${deployed.counts.unchanged} unchanged, ` +
+        `${deployed.counts.failed} failed`;
+      if (changed > 0) this.logPanel.info('skills', message);
+      else this.logPanel.debug('skills', message);
+      for (const result of deployed.results) {
+        if (result.status === 'failed') {
+          this.logPanel.warn(
+            'skills',
+            `Skill "${result.name ?? '?'}" failed to deploy: ${result.error ?? 'unknown error'}`,
+          );
+        }
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.pmSkillDeployment.error = detail;
+      this.logPanel.warn('skills', `PM skill deployment failed: ${detail}`);
+    } finally {
+      this.pmSkillDeployment.busy = false;
+      this.pmSkillDeployment.finishedAt = Date.now();
+    }
+  }
+
+  /** Run a deployment now (used by tests and future manual refresh actions). */
+  async deployPmSkillsNow(reason = 'manual'): Promise<void> {
+    if (!isAssistantFeatureAvailable()) return;
+    if (this.pmSkillDeployTimer !== null) {
+      globalThis.clearTimeout(this.pmSkillDeployTimer);
+      this.pmSkillDeployTimer = null;
+    }
+    this.pmSkillDeployPending = false;
+    if (this.pmSkillDeployRunning) await this.pmSkillDeployPromise;
+    await this.runPmSkillDeployment(reason);
+  }
+
+  /** Latest PM skill deployment state (including per-skill results). */
+  getPmSkillDeployment(): PmSkillsDeploymentState {
+    return {
+      ...this.pmSkillDeployment,
+      counts: this.pmSkillDeployment.counts
+        ? { ...this.pmSkillDeployment.counts }
+        : null,
+      results: this.pmSkillDeployment.results.map((result) => ({ ...result })),
+    };
+  }
+
+  /** Open the left-dock AI settings tab (used by the chat header gear). */
+  openAssistantSettings(): void {
+    if (!this.assistantSettingsTab) return;
+    this.docks.setOpen('left', true);
+    this.docks.activatePanel('assistant-settings', { focus: true });
+  }
+
+  /** Switch to the chat tab and load its chunk on first use. */
+  openAssistantPanel(): void {
+    if (!isAssistantFeatureAvailable()) return;
+    if (!readAssistantSettings().enabled) {
+      this.openAssistantSettings();
+      this.showToast(t('assistant.disabledTitle'), 'error');
+      return;
+    }
+    this.registerAssistantChatPanel();
+    this.docks.setOpen('right', true);
+    this.assistantPanelTab?.activate({ focus: true });
+    void this.mountAssistant();
+  }
+
+  private mountAssistant(): Promise<AssistantPanelHandle | null> {
+    if (this.assistantMount) return Promise.resolve(this.assistantMount);
+    if (this.assistantMountPromise) return this.assistantMountPromise;
+    const host = this.assistantHost;
+    if (!host) return Promise.resolve(null);
+
+    if (!this.assistantWidenedDock) {
+      this.assistantWidenedDock = true;
+      const width = this.docks.getSize('right');
+      if (width > 0 && width < 380) this.docks.setSize('right', 380);
+    }
+
+    this.assistantMountPromise = import('../ui/assistant/mount')
+      .then(({ mountAssistantPanel }) => {
+        if (this.assistantHost !== host) return null;
+        const handle = mountAssistantPanel(
+          host,
+          {
+            onEvent: (event) => this.onAssistantEvent(event),
+            onStateChange: (state) => {
+              this.assistantState = state;
+            },
+            onNewSession: () => {
+              this.logPanel.info('assistant', 'Started a new assistant conversation');
+            },
+          },
+          () => this.openAssistantSettings(),
+        );
+        this.assistantMount = handle;
+        handle.mount();
+        return handle;
+      })
+      .catch((error: unknown) => {
+        const message = this.client.describeError(error);
+        this.logPanel.error('assistant', `Could not load the assistant panel: ${message}`);
+        this.showToast(t('assistant.errorTitle'), 'error');
+        return null;
+      })
+      .finally(() => {
+        this.assistantMountPromise = null;
+      });
+    return this.assistantMountPromise;
+  }
+
+  private onAssistantEvent(event: AssistantUiEvent): void {
+    if (event.type === 'status') {
+      const signature = `${event.connection}|${event.model ?? ''}|${event.provider ?? ''}|${
+        event.mock ? 'mock' : 'live'
+      }`;
+      if (signature === this.assistantLastConnection) return;
+      this.assistantLastConnection = signature;
+      if (event.connection === 'online') {
+        this.logPanel.info(
+          'assistant',
+          `Bridge online: ${event.model ?? 'unknown model'}${
+            event.provider ? ` (${event.provider})` : ''
+          }${event.mock ? ' [mock]' : ''}`,
+        );
+      } else if (event.connection === 'offline') {
+        this.logPanel.warn(
+          'assistant',
+          `Bridge offline: ${event.detail || 'unreachable'}`,
+        );
+      }
+    } else if (event.type === 'error') {
+      this.logPanel.error('assistant', event.message);
+    } else {
+      this.logPanel.debug('assistant', `Assistant session ${event.sessionId}`);
+    }
+  }
+
+  /** Lazy assistant panel, or null before its tab was opened. */
+  getAssistantPanel(): AssistantPanelHandle | null {
+    return this.assistantMount;
+  }
+
+  /** Latest runtime snapshot of the assistant panel (counts, connection). */
+  getAssistantRuntimeState(): AssistantRuntimeState | null {
+    return this.assistantState ?? this.assistantMount?.getRuntimeState() ?? null;
+  }
+
+  /** Left-dock assistant settings page (plain DOM). */
+  getAssistantSettingsPanel(): AssistantSettingsPanel | null {
+    return this.assistantSettingsPanel;
+  }
+
+  /** Left-dock workspace file panel (plain DOM). */
+  getWorkspacePanel(): WorkspacePanel | null {
+    return this.workspacePanel;
+  }
+
+  /** Effective local assistant settings (URL, token, switches, session). */
+  getAssistantSettings(): AssistantSettings {
+    return readAssistantSettings();
+  }
+
+  /** True when this build ships the assistant integration. */
+  isAssistantAvailable(): boolean {
+    return isAssistantFeatureAvailable();
+  }
+
+  /** Bottom-dock activity log (structured entries, filters, clear). */
+  getLogPanel(): LogPanel {
+    return this.logPanel;
+  }
+
+  /** Snapshot of the activity log, oldest entry first. */
+  getLogs(): LogEntry[] {
+    return this.logPanel.getEntries();
+  }
+
+  /** Append a custom entry to the activity log from runtime extensions. */
+  log(level: LogLevel, source: string, message: string): LogEntry {
+    return this.logPanel.add(level, source, message);
+  }
+
+  /**
+   * Toolbar menubar. Future features can add their own menu or append items
+   * to the built-in File menu via `addMenu` / `addItem`.
+   */
+  getMenuBar(): MenuBar {
+    return this.menubar;
+  }
+
+  /** Script editor modal (JS textarea or the PM visual JSON editor). */
+  getScriptEditor(): ScriptEditor {
+    return this.editor;
+  }
+
+  /** Current PM service settings (stored locally, not on the server). */
+  getPmSettings(): {
+    serviceUrl: string;
+    endpoint: string;
+    defaultServiceUrl: string;
+    services: Array<{ url: string; name: string; default: boolean }>;
+    timeoutSeconds: number;
+    defaultTimeoutSeconds: number;
+    autoExecute: boolean;
+    batchEvaluate: boolean;
+    vtkViewer: boolean;
+    backfaceColored: boolean;
+    settingsDialog: PmSettingsMode;
+  } {
+    const defaultService = getDefaultPmService();
+    return {
+      serviceUrl: defaultService?.url ?? '',
+      endpoint: defaultService ? getPmEndpoint(defaultService.url) : '',
+      defaultServiceUrl: getDefaultPmServiceUrl(),
+      services: getPmServices().map((service) => ({
+        url: service.url,
+        name: service.name,
+        default: service.url === defaultService?.url,
+      })),
+      timeoutSeconds: getPmTimeoutSeconds(),
+      defaultTimeoutSeconds: DEFAULT_PM_TIMEOUT_S,
+      autoExecute: getPmAutoExecute(),
+      batchEvaluate: getPmBatchEvaluate(),
+      vtkViewer: getVtkViewerEnabled(),
+      backfaceColored: getBackfaceColored(),
+      settingsDialog: getPmSettingsMode(),
+    };
+  }
+
+  /** Geometry-kernel heap configuration and the size actually loaded. */
+  getKernelMemorySettings(): {
+    memoryMb: number;
+    defaultMemoryMb: number;
+    minMemoryMb: number;
+    maxMemoryMb: number;
+    appliedMemoryMb: number;
+    initialMemoryMb: number;
+    heapBytes: number;
+    preallocationFailed: boolean;
+    message: string | null;
+  } {
+    const status: KernelMemoryStatus = this.client.getKernelMemoryStatus();
+    return {
+      memoryMb: getKernelMemoryMb(),
+      defaultMemoryMb: DEFAULT_KERNEL_MEMORY_MB,
+      minMemoryMb: MIN_KERNEL_MEMORY_MB,
+      maxMemoryMb: MAX_KERNEL_MEMORY_MB,
+      appliedMemoryMb: status.actualMb,
+      initialMemoryMb: status.initialMb,
+      heapBytes: status.heapBytes,
+      preallocationFailed: status.preallocationFailed,
+      message: status.message,
+    };
+  }
+
+  /** Configured PM services, in registry order. */
+  getPmServices(): PmService[] {
+    return getPmServices();
+  }
+
+  /** Left-dock PM service management panel. */
+  getPmServicesPanel(): PmServicesPanel {
+    return this.pmServicesPanel;
+  }
+
+  /** Workspace navigation dialog used by the geometry-tree save/load actions. */
+  getWorkspaceDialog(): WorkspaceDialog {
+    return this.workspaceDialog;
+  }
+
+  /** Cached PM creator definitions (null until the startup fetch resolves). */
+  getPmDefinitions(): PmDefinitionSet | null {
+    return getCachedPmDefinitions();
+  }
+
+  /** How many `/api/v1/pm/definitions` requests this page has issued. */
+  getPmDefinitionsRequestCount(): number {
+    return readPmDefinitionsFetchCount();
+  }
+
+  /** Non-modal PM model picker (opened by the Add PM button in the tree). */
+  getPmModelDialog(): PmModelDialog {
+    return this.pmModelDialog;
+  }
+
+  /** Last confirmed picker result, shaped as the `/api/v1/pm/init` input. */
+  getLastPmModelSelection(): PmModelSelection | null {
+    return this.lastPmModelSelection;
+  }
+
+  /** How many `/api/v1/pm/init` requests this page has issued. */
+  getPmInitRequestCount(): number {
+    return getPmInitFetchCount();
+  }
+
+  /** Basic PM node settings dialog opened by the Add PM flow. */
+  getPmSettingsDialog(): PmSettingsDialog {
+    return this.pmSettingsDialog;
+  }
+
+  /** Right-dock quick editor for the selected PM node. */
+  getPmQuickEdit(): PmQuickEditPanel {
+    return this.pmQuickEdit;
+  }
+
+  /** Reusable floating JSON editor used for list/dictionary values. */
+  getJsonValueDialog(): JsonValueDialog {
+    return this.jsonValueDialog;
+  }
+
+  /** Interactive sketch editor (also used by the smoke tests). */
+  getSketchEditor(): SketchEditor {
+    return this.sketchEditor;
+  }
+
+  getSketchPlaneDialog(): SketchPlaneDialog {
+    return this.sketchPlaneDialog;
+  }
+
+  /** Open the non-modal sketch plane chooser (tests / extensions). */
+  async openSketchPlanePicker(): Promise<void> {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.editor.isOpen || this.sketchEditor.isOpen() || this.isMutationBlocked()) {
+      return;
+    }
+    if (this.sketchPlaneDialog.isOpen) return;
+
+    this.sketchPlanePicking = true;
+    this.sketchFaceRestoreMode = this.mode;
+    this.setMode('face');
+    this.sketchFaceHint.hidden = false;
+
+    // Start from an already-selected face so the pick tree can drive the
+    // choice before the dialog even opens.
+    const initialPicks = this.selectedPickIds
+      .map((id) => this.picks.find((entry) => entry.id === id)?.pick)
+      .filter((pick): pick is PickResult => Boolean(pick));
+    const pending = this.sketchPlaneDialog.open('XY');
+    if (initialPicks.length > 0) this.observeSketchPlaneSelection(initialPicks);
+
+    const choice = await pending;
+    this.sketchPlanePicking = false;
+    this.sketchFaceHint.hidden = true;
+    this.setMode(this.sketchFaceRestoreMode);
+    if (!choice) return;
+    this.openSketchEditor(choice.plane, { mode: 'create' });
+  }
+
+  /** The shared yes/no dialog (loader storage mode and future flows). */
+  getConfirmDialog(): ConfirmDialog {
+    return this.confirmDialog;
+  }
+
+  /** Current cooperative PM evaluation progress, or null when idle. */
+  getPmEvaluationState(): {
+    active: boolean;
+    phase: PmEvaluationPhase;
+    current: number;
+    total: number;
+    nodeName: string;
+    cancelling: boolean;
+  } | null {
+    const state = this.pmEvaluation;
+    if (!state) return null;
+    return {
+      active: true,
+      phase: state.phase,
+      current: state.current,
+      total: state.total,
+      nodeName: state.nodeName,
+      cancelling: state.cancelling,
+    };
+  }
+
+  /** Cancel the running PM evaluation; pending bodies are discarded. */
+  cancelPmEvaluation(): void {
+    const state = this.pmEvaluation;
+    if (!state || state.cancelling) return;
+    state.cancelling = true;
+    state.task.cancel();
+    this.updatePmProgressUI();
+    this.logPanel.info('pm', `Cancelling evaluation of "${state.nodeName}"`);
+  }
+
+  /**
+   * Mutations that would invalidate an in-flight evaluation are blocked while
+   * a PM evaluation runs. Camera navigation, picking, tab switching, copying
+   * and exports stay available.
+   */
+  private isMutationBlocked(): boolean {
+    return this.busy || this.pmEvaluation !== null || this.sketching;
+  }
+
+  private beginPmEvaluation(nodeName: string): PmEvaluationState {
+    const state: PmEvaluationState = {
+      task: new CooperativeTask(),
+      nodeName,
+      phase: 'request',
+      current: 0,
+      total: 0,
+      cancelling: false,
+    };
+    this.pmEvaluation = state;
+    this.updatePmProgressUI();
+    this.updateHistoryUI();
+    return state;
+  }
+
+  private endPmEvaluation(state: PmEvaluationState): void {
+    if (this.pmEvaluation !== state) return;
+    this.pmEvaluation = null;
+    this.updatePmProgressUI();
+    this.updateHistoryUI();
+  }
+
+  private updatePmEvaluationProgress(progress: PmEvaluationProgress): void {
+    const state = this.pmEvaluation;
+    if (!state) return;
+    state.phase = progress.phase;
+    state.current = progress.current;
+    state.total = progress.total;
+    state.name = progress.name;
+    this.updatePmProgressUI();
+  }
+
+  private updatePmProgressUI(): void {
+    const state = this.pmEvaluation;
+    if (!state) {
+      this.pmProgress.hidden = true;
+      this.pmProgressBar.style.width = '0%';
+      this.pmProgressCancel.disabled = false;
+      delete document.documentElement.dataset.pmProgress;
+      return;
+    }
+
+    this.pmProgress.hidden = false;
+    document.documentElement.dataset.pmProgress = 'open';
+    this.pmProgressTitle.textContent = t('pmProgress.evaluating', {
+      name: state.nodeName,
+    });
+    this.pmProgressCancel.disabled = state.cancelling;
+    if (state.cancelling) {
+      this.pmProgressDetail.textContent = t('pmProgress.cancelling');
+    } else if (state.phase === 'request') {
+      this.pmProgressDetail.textContent = t('pmProgress.request');
+    } else if (state.phase === 'decode') {
+      this.pmProgressDetail.textContent = t('pmProgress.decode', {
+        current: state.current,
+        total: state.total,
+        name: state.name ?? '',
+      });
+    } else {
+      this.pmProgressDetail.textContent = t('pmProgress.commit', {
+        current: state.current,
+        total: state.total,
+      });
+    }
+
+    const ratio =
+      state.total > 0 ? Math.min(1, Math.max(0, state.current / state.total)) : 0;
+    const percent =
+      state.phase === 'request' ? 6 : state.phase === 'decode' ? 6 + ratio * 80 : 86 + ratio * 14;
+    this.pmProgressBar.style.width = `${percent.toFixed(1)}%`;
+  }
+
+  /** Open the PM model picker programmatically. */
+  openPmModelPicker(): void {
+    if (
+      this.pmInitBusy ||
+      this.loaderImportBusy ||
+      this.pmSettingsDialog.isOpen ||
+      this.pmModelDialog.isOpen ||
+      this.isMutationBlocked()
+    ) {
+      return;
+    }
+    this.pmModelDialog.open({
+      loadDefinitions: this.loadPmDefinitionsForUi,
+      onConfirm: (selection) => this.onPmModelSelected(selection),
+    });
+  }
+
+  /**
+   * Open the file-import flow.
+   *
+   * It reuses the model picker with `groupFilter: 'loader'`, so only loader
+   * creators are listed. Confirming one opens the native file dialog right
+   * away, filtered by the definition's `file_load_filter`; every chosen file
+   * becomes its own loader PM node.
+   */
+  openLoaderImportPicker(): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (
+      this.loaderImportBusy ||
+      this.pmInitBusy ||
+      this.pmSettingsDialog.isOpen ||
+      this.pmModelDialog.isOpen ||
+      this.confirmDialog.isOpen ||
+      this.editor.isOpen ||
+      this.isMutationBlocked()
+    ) {
+      this.showToast(t('toast.loaderBusy'), 'error');
+      return;
+    }
+    this.pmModelDialog.open({
+      loadDefinitions: this.loadPmDefinitionsForUi,
+      groupFilter: 'loader',
+      onConfirm: (selection) => this.onLoaderModelSelected(selection),
+    });
+  }
+
+  /**
+   * Remember the chosen loader and open its file dialog.
+   *
+   * This runs synchronously inside the picker's click handler: browsers only
+   * honour `input.click()` while the user activation that started the flow is
+   * still live.
+   */
+  private onLoaderModelSelected(selection: PmModelSelection): void {
+    this.lastPmModelSelection = selection;
+    this.pendingLoaderSelection = selection;
+    const filter = loaderFileFilter(selection.creator_define);
+    this.logPanel.info(
+      'import',
+      `Loader model selected: ${selection.creator_key} (files: ${filter || 'any'})`,
+    );
+    this.loaderImportInput.value = '';
+    if (filter) this.loaderImportInput.accept = filter;
+    else this.loaderImportInput.removeAttribute('accept');
+    this.loaderImportInput.multiple = true;
+    this.loaderImportInput.click();
+  }
+
+  private onLoaderImportChange = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const files = input.files ? Array.from(input.files) : [];
+    const selection = this.pendingLoaderSelection;
+    input.value = '';
+    this.pendingLoaderSelection = null;
+    if (!selection || files.length === 0) return;
+    void this.importLoaderFiles(selection, files);
+  };
+
+  /**
+   * Create one loader PM node per uploaded file.
+   *
+   * Files are first filtered by the definition's `file_load_filter`. The user
+   * then chooses how the files are stored: base64-embedded in the PM script
+   * (the previous behaviour) or uploaded to the PM service with only the
+   * server-side path recorded in `base64_str` (`only_store_file_link: true`).
+   * Definitions can force the link mode through `only_store_file_link`.
+   *
+   * `/pm/init` is requested once for the batch: its FeatureCollection is the
+   * template for every node, with the mandatory loader parameters written onto
+   * the root feature's `geometry.parameters`. When the definition sets
+   * `need_editor_to_config`, the PM settings dialog opens once for the batch so
+   * the definition-specific parameters can be edited; every file then reuses
+   * that document. Each node goes through `commitScriptNode`, so evaluation,
+   * selection and undo behave exactly like a manually configured PM node; one
+   * failing file does not abort the rest.
+   */
+  private async importLoaderFiles(
+    selection: PmModelSelection,
+    files: File[],
+  ): Promise<void> {
+    if (
+      this.loaderImportBusy ||
+      !this.ready ||
+      this.isMutationBlocked() ||
+      this.editor.isOpen ||
+      this.pmSettingsDialog.isOpen
+    ) {
+      this.showToast(t('toast.loaderBusy'), 'error');
+      return;
+    }
+
+    const define = selection.creator_define;
+    const allowed = loaderExtensions(define);
+    const allowedLower = allowed.map((extension) => extension.toLowerCase());
+    const accepted = files.filter((file) => {
+      if (allowedLower.length === 0) return true;
+      if (allowedLower.includes(fileExtensionOf(file.name).toLowerCase())) return true;
+      this.logPanel.warn(
+        'import',
+        `Loader import of "${file.name}" skipped: expected ${allowed.join(' / ')}`,
+      );
+      this.showToast(
+        t('toast.loaderUnsupported', {
+          file: file.name,
+          extensions: allowed.join(' / '),
+        }),
+        'error',
+      );
+      return false;
+    });
+    if (accepted.length === 0) return;
+    this.archiveFilebrowserUploads(accepted);
+
+    const linkMode = await this.askLoaderLinkMode(selection);
+    if (linkMode === null) {
+      this.logPanel.info(
+        'import',
+        `Loader import for ${selection.creator_key} cancelled before choosing a storage mode`,
+      );
+      return;
+    }
+
+    // The node lands next to whatever is selected when the import starts.
+    const parentId = this.tree.creationParent(this.selectedNodeId);
+    this.loaderImportBusy = true;
+    this.updateLoaderImportUI();
+    try {
+      let init: PmInitResult;
+      try {
+        init = await initPmCreator(selection);
+        this.logPanel.info(
+          'pm',
+          `PM init returned ${Object.keys(init.editorInit).length} editor_init fields for ${selection.creator_key} via ${
+            selection.serviceName || selection.serviceUrl || 'the default PM service'
+          }`,
+        );
+      } catch (error) {
+        const message = this.pmErrorMessage(
+          error,
+          selection.serviceUrl
+            ? getPmServiceEndpoint(selection.serviceUrl, PM_INIT_PATH)
+            : getPmServicePath(PM_INIT_PATH),
+        );
+        this.logPanel.fail('pm', error, `PM init failed for ${selection.creator_key}`);
+        this.showToast(t('toast.loaderInitFailed', { message }), 'error');
+        return;
+      }
+
+      // Read or upload every file first, so the configuration dialog (when
+      // needed) sees the whole batch and a failed file never opens it.
+      let failed = 0;
+      const prepared: Array<{ file: File; parameters: PmLoaderParameters }> = [];
+      for (const file of accepted) {
+        try {
+          let content: string;
+          if (linkMode) {
+            const uploaded = await uploadPmFile(file, {
+              serviceUrl: selection.serviceUrl,
+            });
+            content = uploaded.path;
+            this.logPanel.info(
+              'import',
+              `Uploaded "${file.name}" to the PM service as "${
+                uploaded.relativePath ?? uploaded.name
+              }" (${
+                selection.serviceName || selection.serviceUrl || 'default service'
+              })`,
+            );
+          } else {
+            content = await readFileAsBase64(file);
+          }
+          prepared.push({
+            file,
+            parameters: buildLoaderParameters(
+              define,
+              {
+                fileName: file.name,
+                filePath: loaderFilePathOf(file),
+                base64: content,
+              },
+              { storeFileLink: linkMode },
+            ),
+          });
+        } catch (error) {
+          failed += 1;
+          this.logPanel.fail(
+            'import',
+            error,
+            `Loader upload/read of "${file.name}" failed`,
+          );
+          this.showToast(
+            t('toast.loaderUploadFailed', {
+              file: file.name,
+              message: this.client.describeError(error),
+            }),
+            'error',
+          );
+        }
+      }
+
+      let baseFeatureCollection: PmFeatureCollection | undefined;
+      if (prepared.length > 0 && loaderNeedsEditor(define)) {
+        const edited = await this.openLoaderConfigEditor(selection, init);
+        if (!edited) {
+          this.logPanel.info(
+            'import',
+            `Loader parameter configuration for ${selection.creator_key} cancelled; no nodes created`,
+          );
+          this.showToast(t('toast.loaderConfigCancelled'), 'info');
+          return;
+        }
+        baseFeatureCollection = edited;
+        const custom = loaderCustomParameters(edited);
+        this.logPanel.info(
+          'import',
+          `Loader parameters confirmed: ${Object.keys(custom).join(', ') || 'none'}`,
+        );
+      }
+
+      let success = 0;
+      for (const { file, parameters } of prepared) {
+        if (!this.ready || this.editor.isOpen) {
+          failed += 1;
+          continue;
+        }
+        try {
+          const result = buildLoaderSettingsResult(
+            init,
+            parameters,
+            loaderNodeName(file.name),
+            baseFeatureCollection,
+          );
+          await this.commitScriptNode(
+            null,
+            'pm',
+            result.name,
+            result.script,
+            parentId,
+            undefined,
+            { pmServiceUrl: selection.serviceUrl ?? null },
+          );
+          success += 1;
+          this.logPanel.info(
+            'import',
+            linkMode
+              ? `Loader node "${result.name}" created from "${file.name}" (server-side file link)`
+              : `Loader node "${result.name}" created from "${file.name}" (${parameters.base64_str.length} base64 chars)`,
+          );
+          if (accepted.length === 1) {
+            this.showToast(
+              t('toast.loaderImported', { name: result.name, file: file.name }),
+            );
+          }
+        } catch (error) {
+          if (isPmCancelledError(error)) {
+            this.logPanel.info(
+              'import',
+              `Loader import of "${file.name}" cancelled; file skipped`,
+            );
+          } else {
+            this.logPanel.fail('import', error, `Loader import of "${file.name}" failed`);
+            this.showToast(
+              t('toast.loaderFailed', {
+                file: file.name,
+                message: this.client.describeError(error),
+              }),
+              'error',
+            );
+          }
+          failed += 1;
+        }
+      }
+
+      if (accepted.length > 1) {
+        this.logPanel.info(
+          'import',
+          `Loader batch import finished: ${success} succeeded, ${failed} failed`,
+        );
+        this.showToast(
+          t('toast.loaderBatch', { success, failed }),
+          failed > 0 ? 'error' : 'info',
+        );
+      }
+    } finally {
+      this.loaderImportBusy = false;
+      this.updateLoaderImportUI();
+    }
+  }
+
+  /**
+   * Ask whether the files should be uploaded and referenced by path.
+   *
+   * Resolves true for a link-only import, false for embedded base64 and null
+   * when the dialog is dismissed (the import is then abandoned). Definitions
+   * with `only_store_file_link: true` skip the question.
+   */
+  private askLoaderLinkMode(selection: PmModelSelection): Promise<boolean | null> {
+    if (loaderForcesFileLink(selection.creator_define)) {
+      this.logPanel.info(
+        'import',
+        `Loader ${selection.creator_key} requires server-side file links`,
+      );
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (value: boolean | null): void => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      this.confirmDialog.open({
+        titleKey: 'loader.linkTitle',
+        kickerKey: 'loader.linkKicker',
+        messageKey: 'loader.linkMessage',
+        confirmKey: 'loader.linkConfirm',
+        cancelKey: 'loader.linkCancel',
+        onConfirm: () => settle(true),
+        onCancel: () => settle(false),
+        onDismiss: () => settle(null),
+      });
+    });
+  }
+
+  /**
+   * Open the PM settings dialog once for a batch when the loader definition
+   * asks for parameter configuration. Resolves with the edited
+   * FeatureCollection, or null when the user cancels.
+   */
+  private async openLoaderConfigEditor(
+    selection: PmModelSelection,
+    init: PmInitResult,
+  ): Promise<PmFeatureCollection | null> {
+    const result = await new Promise<PmFeatureCollection | null>((resolve) => {
+      let settled = false;
+      const settle = (value: PmFeatureCollection | null): void => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      this.pmSettingsDialog.open({
+        selection,
+        init,
+        variant: 'basic',
+        labels: {
+          titleKey: 'loader.configTitle',
+          kickerKey: 'loader.configKicker',
+          hintKey: 'loader.configHint',
+          confirmKey: 'loader.configConfirm',
+        },
+        onConfirm: (settings) => settle(settings.fc),
+        onCancel: () => settle(null),
+      });
+    });
+    // The dialog closes right after `onConfirm` resolves; let that happen
+    // before the batch starts creating nodes.
+    if (this.pmSettingsDialog.isOpen) {
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 0);
+      });
+    }
+    return result;
+  }
+
+  private updateLoaderImportUI(): void {
+    this.loaderImportButton.disabled = !this.ready || this.loaderImportBusy;
+  }
+
+  /**
+   * Parsed FeatureCollection for the open PM model tree (null when no PM node
+   * has been opened or its script cannot be parsed). Every node in `roots`
+   * keeps only its own feature JSON in `feature`; nested children are in
+   * `children`.
+   */
+  getFeatureTree(): PmFeatureTree | null {
+    return this.featureTree;
+  }
+
+  /** Feature row currently selected in the parametric model panel. */
+  getSelectedFeature(): PmFeatureNode | null {
+    return this.featureView.getSelectedNode();
+  }
+
+  /**
+   * Rows currently loaded in the PM execution-results panel. Each `value` is
+   * one verbatim `primitives[]` object from the evaluate response.
+   */
+  getPmResultItems(): Array<{
+    id: string;
+    nodeId: string;
+    nodeName: string;
+    value: Record<string, unknown>;
+  }> {
+    return this.pmResultItems.map((item) => ({ ...item }));
+  }
+
+  /** Ordered multi-selection in the PM execution-results panel. */
+  getSelectedPmResultIds(): string[] {
+    return [...this.selectedPmResultIds];
+  }
+
+  /** Viewer binding registry keyed by `(domain_id, domain_type)`. */
+  getResultViewerRegistry(): ResultViewerRegistry {
+    return this.resultViewers;
+  }
+
+  /** Global VTK result viewer (one instance, datasets accumulate). */
+  getVtkViewer(): VtkViewer {
+    return this.vtkViewer;
+  }
+
+  /**
+   * Add an action to the parametric-feature context menu. Use it for future
+   * feature operations; the built-in copy/expand/collapse items stay first.
+   */
+  registerFeatureContextMenuItem(item: FeatureContextMenuItem): void {
+    const index = this.featureMenuItems.findIndex((candidate) => candidate.id === item.id);
+    if (index >= 0) this.featureMenuItems[index] = item;
+    else this.featureMenuItems.push(item);
+  }
+
+  /**
+   * Add an action to the 3D viewport context menu. The returned function
+   * unregisters it again, which makes runtime extension reversible.
+   */
+  registerViewerContextMenuItem(item: ViewerContextMenuItem): () => void {
+    const index = this.viewerMenuItems.findIndex((candidate) => candidate.id === item.id);
+    if (index >= 0) this.viewerMenuItems[index] = item;
+    else this.viewerMenuItems.push(item);
+    return () => {
+      const current = this.viewerMenuItems.findIndex(
+        (candidate) => candidate.id === item.id,
+      );
+      if (current >= 0) this.viewerMenuItems.splice(current, 1);
+    };
+  }
+
+  getBodies(): BodyMesh[] {
+    return [...this.bodies.values()];
+  }
+
+  getPickedObjects(): PickResult[] {
+    return this.picks.map((entry) => entry.pick);
+  }
+
+  getSelectedNode(): TreeNode | null {
+    return this.tree.get(this.selectedNodeId);
+  }
+
+  /** Ordered multi-selection in the geometry tree (first is primary). */
+  getSelectedNodes(): TreeNode[] {
+    return this.selectedNodeIds
+      .map((id) => this.tree.get(id))
+      .filter((node): node is TreeNode => Boolean(node));
+  }
+
+  /**
+   * Undo the last geometry-tree mutation: node create/edit/delete, folder
+   * creation, node or primitive visibility, and colour changes.
+   */
+  undo(): void {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return;
+    this.flushAppearanceSession();
+    const previous = this.history.undo(this.captureSnapshot());
+    if (!previous) {
+      this.updateHistoryUI();
+      return;
+    }
+    this.restoreSnapshot(previous);
+    this.logPanel.debug('history', 'Undo applied');
+    this.showToast(t('toast.undo'));
+  }
+
+  /** Re-apply a mutation that was undone. */
+  redo(): void {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return;
+    this.flushAppearanceSession();
+    const next = this.history.redo(this.captureSnapshot());
+    if (!next) {
+      this.updateHistoryUI();
+      return;
+    }
+    this.restoreSnapshot(next);
+    this.logPanel.debug('history', 'Redo applied');
+    this.showToast(t('toast.redo'));
+  }
+
+  /** Current undo/redo availability and stack depths. */
+  getHistoryState(): HistoryState {
+    return this.history.state;
+  }
+
+  /** Native TopoDS solid/face/edge/vertex arrays owned by one body. */
+  getOccObjects(bodyId: string) {
+    return this.client.getOccObjects(bodyId);
+  }
+
+  /** Resolve a pick result to the actual Embind TopoDS object. */
+  getOccHandle(pick: PickResult | null): OccHandle | null {
+    if (!pick) return null;
+    const kind: OccShapeKind = pick.mode === 'body' ? 'solid' : pick.mode;
+    let index = 0;
+    if (pick.mode === 'face') index = pick.faceIndex;
+    else if (pick.mode === 'edge') index = pick.edgeIndex;
+    else if (pick.mode === 'wire') index = pick.wireIndex;
+    else if (pick.mode === 'shell') index = pick.shellIndex;
+    else if (pick.mode === 'vertex') index = pick.vertexIndex;
+    return this.client.getOccHandle(pick.bodyId, kind, index);
+  }
+
+  /** Native OCCT handle for the currently inspected pick (or null). */
+  getOccSelection(): OccHandle | null {
+    return this.getOccHandle(this.inspectedPick());
+  }
+
+  /** Native OCCT handle for the current hover target (or null). */
+  getOccHover(): OccHandle | null {
+    return this.getOccHandle(this.hover);
+  }
+
+  // ---------- file menu ----------
+
+  private setupFileMenu(): void {
+    this.menubar.addMenu({
+      id: 'file',
+      labelKey: 'menu.file',
+      tipKey: 'menu.fileTip',
+    });
+    this.menubar.addItem('file', {
+      id: 'upload-source',
+      labelKey: 'menu.upload',
+      icon: 'upload',
+      badge: 'JS / JSON',
+      disabled: true,
+      action: () => this.pickSourceFile(),
+    });
+    this.menubar.addItem('file', {
+      id: 'upload-reference',
+      labelKey: 'menu.uploadReference',
+      icon: 'file',
+      badge: 'BREP / STEP / IGES / STL',
+      disabled: true,
+      action: () => this.pickReferenceFile(),
+    });
+    this.menubar.addItem('file', {
+      id: 'download-source',
+      labelKey: 'menu.downloadSource',
+      icon: 'download',
+      badge: 'JS / JSON',
+      disabled: true,
+      action: () => this.downloadSource(),
+    });
+    this.menubar.addSeparator('file');
+    this.menubar.addSection('file', 'menu.exportSection');
+    for (const format of EXPORT_FORMATS) {
+      this.menubar.addItem('file', {
+        id: `export-${format}`,
+        labelKey: EXPORT_META[format].labelKey,
+        badge: EXPORT_META[format].badge,
+        disabled: true,
+        action: () => this.exportSelectedNode(format),
+      });
+    }
+    this.menubar.addSeparator('file');
+    this.menubar.addSection('file', 'menu.pmTreeSection');
+    this.menubar.addItem('file', {
+      id: 'import-pm-tree',
+      labelKey: 'menu.importPmTree',
+      icon: 'upload',
+      badge: 'ZIP / TAR.GZ',
+      disabled: true,
+      action: () => this.pickPmTreeFile(),
+    });
+    this.menubar.addItem('file', {
+      id: 'export-pm-folder',
+      labelKey: 'menu.exportPmFolder',
+      icon: 'download',
+      badge: 'ZIP',
+      disabled: true,
+      action: () => this.exportSelectedPmTreeFolder(),
+    });
+    this.menubar.addItem('file', {
+      id: 'export-pm-all',
+      labelKey: 'menu.exportPmAll',
+      icon: 'download',
+      badge: 'ZIP',
+      disabled: true,
+      action: () => this.exportAllPmTree(),
+    });
+    this.updateFileMenu();
+  }
+
+  private updateFileMenu(): void {
+    const node = this.tree.getScriptNode(this.selectedNodeId);
+    const selected = this.selectedNodeIds.length === 1
+      ? this.tree.get(this.selectedNodeId)
+      : null;
+    const folderSelected = selected?.type === 'folder';
+    const exportable = this.ready && !this.busy;
+    this.menubar.setItemEnabled(
+      'upload-source',
+      exportable && !this.pmEvaluation && !this.pmTreeImportBusy,
+    );
+    this.menubar.setItemEnabled(
+      'upload-reference',
+      exportable && !this.pmEvaluation && !this.pmTreeImportBusy,
+    );
+    this.menubar.setItemEnabled('download-source', Boolean(node));
+    const reference = node?.type === 'reference'
+      ? tryParseReferenceScript(node.script)
+      : null;
+    this.menubar.setItemBadge(
+      'download-source',
+      node
+        ? node.type === 'geometry'
+          ? 'JS'
+          : node.type === 'reference'
+            ? (reference?.format.toUpperCase() ?? 'CAD')
+            : 'JSON'
+        : 'JS / JSON',
+    );
+    for (const format of EXPORT_FORMATS) {
+      this.menubar.setItemEnabled(
+        `export-${format}`,
+        exportable && Boolean(node && node.bodyIds.length > 0),
+      );
+    }
+    this.menubar.setItemEnabled(
+      'import-pm-tree',
+      this.ready &&
+        !this.pmEvaluation &&
+        !this.pmTreeImportBusy &&
+        !this.loaderImportBusy &&
+        !this.isMutationBlocked() &&
+        !this.editor.isOpen,
+    );
+    this.menubar.setItemEnabled(
+      'export-pm-folder',
+      this.ready && !this.pmTreeImportBusy && folderSelected,
+    );
+    this.menubar.setItemEnabled(
+      'export-pm-all',
+      this.ready && !this.pmTreeImportBusy,
+    );
+  }
+
+  /** Open the hidden file picker used by "Upload source…". */
+  private pickSourceFile(): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    this.uploadInput.value = '';
+    this.uploadInput.click();
+  }
+
+  private onUploadSourceChange = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const files = input.files ? Array.from(input.files) : [];
+    input.value = '';
+    if (files.length > 0) {
+      this.archiveFilebrowserUploads(files);
+      void this.uploadSourceFiles(files);
+    }
+  };
+
+  /**
+   * Open the hidden CAD-file picker. With a reference node it replaces that
+   * node's file; without one it creates new reference node(s).
+   */
+  private pickReferenceFile(replaceNode: ReferenceNode | null = null): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    this.pendingReferenceNodeId = replaceNode?.id ?? null;
+    this.uploadReferenceInput.multiple = replaceNode === null;
+    this.uploadReferenceInput.accept = REFERENCE_FILE_ACCEPT;
+    this.uploadReferenceInput.value = '';
+    this.uploadReferenceInput.click();
+  }
+
+  private onReferenceFileChange = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const files = input.files ? Array.from(input.files) : [];
+    const replaceId = this.pendingReferenceNodeId;
+    this.pendingReferenceNodeId = null;
+    input.value = '';
+    if (files.length === 0) return;
+    this.archiveFilebrowserUploads(files);
+    if (replaceId) {
+      const node = this.tree.getScriptNode(replaceId);
+      if (node?.type === 'reference') {
+        void this.replaceReferenceNode(node, files[0]);
+      }
+      return;
+    }
+    void this.uploadReferenceFiles(files);
+  };
+
+  private async uploadReferenceFiles(files: File[]): Promise<void> {
+    if (files.length <= 1) {
+      const file = files[0];
+      if (file) await this.uploadReferenceFile(file);
+      return;
+    }
+    let success = 0;
+    let failed = 0;
+    for (const file of files) {
+      if (await this.uploadReferenceFile(file, false)) success += 1;
+      else failed += 1;
+    }
+    this.logPanel.info(
+      'reference',
+      `Reference-model batch finished: ${success} succeeded, ${failed} failed`,
+    );
+    this.showToast(
+      t('toast.uploadBatch', { success, failed }),
+      failed > 0 ? 'error' : 'info',
+    );
+  }
+
+  /**
+   * Read an uploaded CAD file and create a reference node. The file stays in
+   * the browser: its bytes are base64-encoded into the node script, and the
+   * normal `commitScriptNode` path decodes it through the OCCT kernel.
+   */
+  private async uploadReferenceFile(
+    file: File,
+    reportError = true,
+  ): Promise<boolean> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return false;
+    const format = referenceFormatForFile(file.name);
+    if (!format) {
+      this.logPanel.warn(
+        'reference',
+        `Reference upload of "${file.name}" skipped: unsupported file type`,
+      );
+      if (reportError) this.showToast(t('toast.referenceUnsupported'), 'error');
+      return false;
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const source = buildReferenceScript(file.name, format, bytes);
+      const name = referenceFileStem(file.name) || t('tree.reference');
+      await this.commitScriptNode(
+        null,
+        'reference',
+        name,
+        source,
+        this.tree.creationParent(this.selectedNodeId),
+      );
+      return true;
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail('reference', error, `Reference upload of "${file.name}" failed`);
+      if (reportError) this.showToast(t('toast.uploadFailed', { message }), 'error');
+      return false;
+    }
+  }
+
+  /** Replace an existing reference node's file while keeping its tree position. */
+  private async replaceReferenceNode(node: ReferenceNode, file: File): Promise<void> {
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    const format = referenceFormatForFile(file.name);
+    if (!format) {
+      this.showToast(t('toast.referenceUnsupported'), 'error');
+      return;
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const source = buildReferenceScript(file.name, format, bytes);
+      const name = referenceFileStem(file.name) || node.name;
+      await this.commitScriptNode(node, 'reference', name, source, node.parentId);
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail(
+        'reference',
+        error,
+        `Replacing the file of reference node "${node.name}" failed`,
+      );
+      this.showToast(t('toast.uploadFailed', { message }), 'error');
+    }
+  }
+
+  // ---------- PM tree import / export ----------
+
+  private pickPmTreeFile(): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (
+      this.pmTreeImportBusy ||
+      this.isMutationBlocked() ||
+      this.editor.isOpen ||
+      this.confirmDialog.isOpen
+    ) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    this.pmTreeInput.value = '';
+    this.pmTreeInput.click();
+  }
+
+  private onPmTreeImportChange = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0] ?? null;
+    input.value = '';
+    if (file) void this.importPmTreeArchive(file);
+  };
+
+  /** Normalise/validate PM scripts before any tree node is created. */
+  private prepareImportedPmTree(node: PmTreeImportNode): PmTreeImportNode {
+    if (node.kind === 'folder') {
+      return {
+        ...node,
+        children: node.children.map((child) => this.prepareImportedPmTree(child)),
+      };
+    }
+    if (typeof node.script !== 'string') {
+      throw new PmTreeError('pm', `PM node "${node.name}" has no script file`);
+    }
+    const normalized = normalizePmScriptSource(node.script);
+    if (!normalized.document) {
+      throw new PmTreeError('pm', `PM node "${node.name}" is not a valid JSON document`);
+    }
+    // Validate the FeatureCollection contract before touching the live tree.
+    parsePmFeatureTree(normalized.source, `import:${node.path}`, node.name);
+    return { ...node, script: normalized.source, children: [] };
+  }
+
+  private async importPmTreeArchive(file: File): Promise<void> {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (
+      this.pmTreeImportBusy ||
+      this.isMutationBlocked() ||
+      this.editor.isOpen ||
+      this.confirmDialog.isOpen
+    ) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    this.pmTreeImportBusy = true;
+    this.updateFileMenu();
+    this.showToast(t('toast.pmTreeImporting', { file: file.name }));
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const decoded = decodePmTreeArchive(bytes, file.name);
+      const root = this.prepareImportedPmTree(decoded.root);
+      if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) {
+        throw new Error(t('toast.quickAddBusy'));
+      }
+
+      const before = this.captureSnapshot();
+      const rootFolder = this.tree.createFolder(root.name || decoded.rootName, null);
+      rootFolder.expanded = true;
+      const pmIds: string[] = [];
+      let folderCount = 1;
+      let pmCount = 0;
+      const visit = (node: PmTreeImportNode, parentId: string): void => {
+        if (node.kind === 'folder') {
+          const folder = this.tree.createFolder(node.name, parentId);
+          folder.expanded = true;
+          folderCount += 1;
+          for (const child of node.children) visit(child, folder.id);
+          return;
+        }
+        const script = node.script ?? '';
+        const pm = this.tree.createPm(
+          node.name,
+          parentId,
+          script,
+          [],
+          undefined,
+          resolvePmServiceForScript(script)?.url ?? null,
+        );
+        pmIds.push(pm.id);
+        pmCount += 1;
+      };
+      for (const child of root.children) visit(child, rootFolder.id);
+
+      this.tree.expandAncestors(rootFolder.id);
+      this.applyNodeSelection([rootFolder.id]);
+      this.clearSubSelections();
+      this.syncScene(false);
+      this.renderPanels();
+      this.updateEmptyState();
+      this.commitHistory(before);
+      this.logPanel.info(
+        'import',
+        `Imported PM tree "${rootFolder.name}" from ${file.name}: ${folderCount} folder(s), ${pmCount} PM node(s)`,
+      );
+      this.showToast(
+        t('toast.pmTreeImported', {
+          folders: folderCount,
+          pmNodes: pmCount,
+        }),
+      );
+      if (pmIds.length > 0) void this.rebuildPmBodies(pmIds, 'import');
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail('import', error, `PM tree import of "${file.name}" failed`);
+      this.showToast(t('toast.pmTreeImportFailed', { message }), 'error');
+    } finally {
+      this.pmTreeImportBusy = false;
+      this.updateFileMenu();
+    }
+  }
+
+  /** Build the PM-only export shape; folders are retained, other nodes ignored. */
+  private pmTreeExportNode(node: TreeNode): PmTreeExportNode | null {
+    if (node.type === 'folder') {
+      return {
+        kind: 'folder',
+        name: node.name,
+        children: this.tree
+          .children(node.id)
+          .map((child) => this.pmTreeExportNode(child))
+          .filter((child): child is PmTreeExportNode => child !== null),
+      };
+    }
+    if (node.type !== 'pm') return null;
+    return {
+      kind: 'pm',
+      name: node.name,
+      script: node.script,
+      children: [],
+    };
+  }
+
+  private exportSelectedPmTreeFolder(): void {
+    const selected = this.selectedNodeIds.length === 1
+      ? this.tree.get(this.selectedNodeId)
+      : null;
+    if (!selected || selected.type !== 'folder') {
+      this.showToast(t('toast.pmTreeSelectFolder'), 'error');
+      return;
+    }
+    const root = this.pmTreeExportNode(selected);
+    if (root) this.writePmTreeArchive(root);
+  }
+
+  private exportAllPmTree(): void {
+    const root: PmTreeExportNode = {
+      kind: 'folder',
+      name: 'root',
+      children: this.tree
+        .roots()
+        .map((node) => this.pmTreeExportNode(node))
+        .filter((node): node is PmTreeExportNode => node !== null),
+    };
+    this.writePmTreeArchive(root);
+  }
+
+  private writePmTreeArchive(root: PmTreeExportNode): void {
+    if (this.pmTreeImportBusy) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    try {
+      const result = encodePmTreeZip(root);
+      this.downloadBlob(result.archive, result.fileName, 'application/zip');
+      this.logPanel.info(
+        'export',
+        `Exported PM tree "${root.name}" as ${result.fileName} (${result.files.length} files)`,
+      );
+      this.showToast(t('toast.pmTreeExported', { file: result.fileName }));
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail('export', error, `PM tree export of "${root.name}" failed`);
+      this.showToast(t('toast.pmTreeExportFailed', { message }), 'error');
+    }
+  }
+
+  /**
+   * Import one or more source files. A single file keeps the original
+   * per-file toast. A multi-file batch of PM JSON scripts can use one
+   * `/evaluate` request when the setting is on; mixed JS/JSON uploads keep
+   * the sequential path so geometry scripts and PM nodes retain their order.
+   */
+  private async uploadSourceFiles(files: File[]): Promise<void> {
+    if (files.length <= 1) {
+      const file = files[0];
+      if (file) await this.uploadSourceFile(file);
+      return;
+    }
+    const allPmJson = files.every(
+      (file) => file.name.toLowerCase().match(/\.([^.]+)$/)?.[1] === 'json',
+    );
+    if (allPmJson && getPmBatchEvaluate()) {
+      await this.uploadPmSourceFilesBatch(files);
+      return;
+    }
+    let success = 0;
+    let failed = 0;
+    for (const file of files) {
+      if (await this.uploadSourceFile(file, false)) success += 1;
+      else failed += 1;
+    }
+    this.logPanel.info(
+      'import',
+      `Batch import finished: ${success} succeeded, ${failed} failed`,
+    );
+    this.showToast(
+      t('toast.uploadBatch', { success, failed }),
+      failed > 0 ? 'error' : 'info',
+    );
+  }
+
+  /**
+   * Evaluate all PM JSON scripts in one request, then create the nodes in the
+   * original file order. Each node still gets its own history entry and
+   * error isolation; only the network/evaluation call is shared.
+   */
+  private async uploadPmSourceFilesBatch(files: File[]): Promise<void> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return;
+    const parentId = this.tree.creationParent(this.selectedNodeId);
+    const prepared: Array<{
+      file: File;
+      name: string;
+      source: string;
+      serviceUrl: string | null;
+    }> = [];
+    try {
+      for (const file of files) {
+        const raw = await file.text();
+        const normalized = normalizePmScriptSource(raw);
+        if (normalized.converted) {
+          this.logPanel.info(
+            'import',
+            `Converted lite PM JSON "${file.name}" into a FeatureCollection`,
+          );
+        }
+        prepared.push({
+          file,
+          name: file.name.replace(/\.[^.]+$/, '').trim() || t('tree.pm'),
+          source: normalized.source,
+          serviceUrl: resolvePmServiceForScript(normalized.source)?.url ?? null,
+        });
+      }
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail('import', error, 'Batch PM source read failed');
+      this.showToast(t('toast.uploadFailed', { message }), 'error');
+      return;
+    }
+
+    const results: PmBatchResult[] = new Array(prepared.length);
+    this.busy = true;
+    this.updateHistoryUI();
+    try {
+      const groups = new Map<string, number[]>();
+      prepared.forEach((item, index) => {
+        const key = item.serviceUrl ?? '';
+        const list = groups.get(key) ?? [];
+        list.push(index);
+        groups.set(key, list);
+      });
+      let firstError: unknown = null;
+      for (const [serviceUrl, indexes] of groups) {
+        if (!serviceUrl) {
+          for (const index of indexes) {
+            results[index] = {
+              ok: false,
+              error: new PmClientError(
+                'service',
+                'No PM service is configured for this file',
+              ),
+            };
+          }
+          continue;
+        }
+        try {
+          const part = await runPmScripts(
+            indexes.map((index) => prepared[index].source),
+            { serviceUrl },
+          );
+          indexes.forEach((entryIndex, localIndex) => {
+            const result = part[localIndex];
+            if (result) results[entryIndex] = result;
+          });
+        } catch (error) {
+          firstError ??= error;
+          const detail = this.pmErrorMessage(
+            error,
+            getPmServiceEndpoint(serviceUrl, '/api/v1/pm/evaluate'),
+          );
+          for (const index of indexes) {
+            results[index] = {
+              ok: false,
+              error:
+                error instanceof PmClientError
+                  ? error
+                  : new PmClientError('network', detail),
+            };
+          }
+        }
+      }
+      if (results.every((result) => result?.ok === false) && firstError) {
+        this.logPanel.fail(
+          'import',
+          firstError,
+          `Batch PM evaluation failed for ${prepared.length} file(s)`,
+        );
+        this.showToast(
+          t('toast.uploadBatch', { success: 0, failed: prepared.length }),
+          'error',
+        );
+        return;
+      }
+    } finally {
+      this.busy = false;
+      this.updateHistoryUI();
+    }
+
+    let success = 0;
+    let failed = 0;
+    for (let index = 0; index < prepared.length; index += 1) {
+      const item = prepared[index];
+      const result = results[index];
+      if (!result?.ok) {
+        failed += 1;
+        this.logPanel.fail(
+          'import',
+          result?.error ?? new Error('No batch result'),
+          `Import of "${item.file.name}" failed`,
+        );
+        continue;
+      }
+      try {
+        await this.commitScriptNode(
+          null,
+          'pm',
+          item.name,
+          item.source,
+          parentId,
+          {
+            primitives: [],
+            pmPrimitives: result.result.primitives,
+            rawPmPrimitives: result.result.rawPrimitives,
+          },
+          { pmServiceUrl: item.serviceUrl },
+        );
+        success += 1;
+      } catch (error) {
+        failed += 1;
+        this.logPanel.fail(
+          'import',
+          error,
+          `Import of "${item.file.name}" failed`,
+        );
+      }
+    }
+    this.logPanel.info(
+      'import',
+      `Batch import finished: ${success} succeeded, ${failed} failed`,
+    );
+    this.showToast(
+      t('toast.uploadBatch', { success, failed }),
+      failed > 0 ? 'error' : 'info',
+    );
+  }
+
+  /**
+   * Build a node directly from an uploaded source file. `.js` files become
+   * geometry nodes and `.json` files become PM nodes; the existing
+   * `commitScriptNode` path keeps validation, undo/redo and error handling.
+   * Returns whether the file produced a node.
+   */
+  private async uploadSourceFile(file: File, reportError = true): Promise<boolean> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return false;
+    const extension = file.name.toLowerCase().match(/\.([^.]+)$/)?.[1] ?? '';
+    if (extension !== 'js' && extension !== 'json') {
+      this.logPanel.warn('import', `Import of "${file.name}" skipped: unsupported file type`);
+      if (reportError) this.showToast(t('toast.uploadUnsupported'), 'error');
+      return false;
+    }
+    const type: ScriptNode['type'] = extension === 'json' ? 'pm' : 'geometry';
+    const name =
+      file.name.replace(/\.[^.]+$/, '').trim() || t(type === 'pm' ? 'tree.pm' : 'tree.geometry');
+    try {
+      const raw = await file.text();
+      let source = raw;
+      if (type === 'pm') {
+        const normalized = normalizePmScriptSource(raw);
+        source = normalized.source;
+        if (normalized.converted) {
+          this.logPanel.info(
+            'import',
+            `Converted lite PM JSON "${file.name}" into a FeatureCollection`,
+          );
+        }
+      }
+      await this.commitScriptNode(
+        null,
+        type,
+        name,
+        source,
+        this.tree.creationParent(this.selectedNodeId),
+      );
+      return true;
+    } catch (error) {
+      if (isPmCancelledError(error)) return false;
+      const message = this.client.describeError(error);
+      this.logPanel.fail('import', error, `Import of "${file.name}" failed`);
+      if (reportError) this.showToast(t('toast.uploadFailed', { message }), 'error');
+      return false;
+    }
+  }
+
+  private downloadSource(): void {
+    const node = this.tree.getScriptNode(this.selectedNodeId);
+    if (!node) {
+      this.showToast(t('toast.noExportNode'), 'error');
+      return;
+    }
+    if (node.type === 'reference') {
+      this.downloadReferenceModel(node);
+      return;
+    }
+    const extension = node.type === 'geometry' ? 'js' : 'json';
+    const file = `${safeFileName(node.name)}.${extension}`;
+    this.downloadBlob(
+      node.script,
+      file,
+      extension === 'json' ? 'application/json' : 'text/javascript',
+    );
+    this.logPanel.info('export', `Downloaded source of "${node.name}" as ${file}`);
+    this.showToast(t('toast.sourceDownloaded', { file }));
+  }
+
+  /** Download a reference node's original uploaded CAD file. */
+  private downloadReferenceModel(node: ReferenceNode): void {
+    try {
+      const reference = parseReferenceScript(node.script);
+      const bytes = decodeReferenceData(reference);
+      const file =
+        reference.fileName.trim() ||
+        `${safeFileName(node.name)}.${referenceFileExtension(reference.format)}`;
+      this.downloadBlob(bytes, file, referenceMimeType(reference.format));
+      this.logPanel.info(
+        'export',
+        `Downloaded reference model "${node.name}" as ${file} (${bytes.length} bytes)`,
+      );
+      this.showToast(t('toast.sourceDownloaded', { file }));
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail(
+        'export',
+        error,
+        `Reference model download of "${node.name}" failed`,
+      );
+      this.showToast(t('toast.exportFailed', { message }), 'error');
+    }
+  }
+
+  private exportSelectedNode(format: ExportFormat): void {
+    const node = this.tree.getScriptNode(this.selectedNodeId);
+    if (!node) {
+      this.showToast(t('toast.noExportNode'), 'error');
+      return;
+    }
+    if (node.bodyIds.length === 0) {
+      this.showToast(t('toast.nothingToExport'), 'error');
+      return;
+    }
+    const meta = EXPORT_META[format];
+    try {
+      const data = this.client.exportBodies(node.bodyIds, format);
+      const file = `${safeFileName(node.name)}.${meta.extension}`;
+      this.downloadBlob(data, file, meta.mime);
+      this.logPanel.info(
+        'export',
+        `Exported "${node.name}" to ${file.toUpperCase()} (${data.length} bytes)`,
+      );
+      this.showToast(t('toast.exported', { file }));
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail('export', error, `${meta.badge} export of "${node.name}" failed`);
+      this.showToast(t('toast.exportFailed', { message }), 'error');
+    }
+  }
+
+  private downloadBlob(content: Uint8Array | string, fileName: string, type: string): void {
+    const part: BlobPart =
+      typeof content === 'string' ? content : content.slice().buffer;
+    const blob = new Blob([part], { type });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = fileName;
+    anchor.rel = 'noopener';
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // ---------- settings ----------
+
+  /**
+   * Refresh the settings tab from the stored configuration. Kept separate
+   * from the language rebuild so switching languages cannot overwrite a URL
+   * the user is currently typing.
+   */
+  private renderSettings(): void {
+    const settings = this.getPmSettings();
+    this.pmTimeoutInput.value = String(settings.timeoutSeconds);
+    this.pmTimeoutInput.placeholder = String(settings.defaultTimeoutSeconds);
+    this.kernelMemoryInput.value = String(getKernelMemoryMb());
+    this.kernelMemoryInput.placeholder = String(DEFAULT_KERNEL_MEMORY_MB);
+    this.pmAutoExecuteInput.checked = settings.autoExecute;
+    this.pmBatchEvaluateInput.checked = settings.batchEvaluate;
+    this.vtkViewerInput.checked = settings.vtkViewer;
+    this.backfaceColorInput.checked = settings.backfaceColored;
+    this.renderPmSettingsMode();
+    this.updatePmTimeoutHint();
+    this.updateKernelMemoryHint();
+    this.updateKernelMemoryStatus();
+  }
+
+  private renderPmSettingsMode(): void {
+    const mode = getPmSettingsMode();
+    for (const button of this.pmSettingsModeButtons) {
+      const active = button.dataset.pmSettingsMode === mode;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-checked', String(active));
+      button.tabIndex = active ? 0 : -1;
+    }
+    this.pmSettingsModeHint.textContent = t('settings.currentPmSettingsMode', {
+      mode: t(
+        mode === 'advanced'
+          ? 'settings.pmSettingsModeAdvanced'
+          : 'settings.pmSettingsModeBasic',
+      ),
+    });
+  }
+
+  private savePmSettingsMode(mode: PmSettingsMode): void {
+    if (getPmSettingsMode() === mode) return;
+    setPmSettingsMode(mode);
+    this.renderPmSettingsMode();
+    this.logPanel.info('settings', `PM settings dialog set to ${mode}`);
+  }
+
+  private updatePmTimeoutHint(): void {
+    this.pmTimeoutHint.textContent = t('settings.currentTimeout', {
+      seconds: getPmTimeoutSeconds(),
+      defaultSeconds: DEFAULT_PM_TIMEOUT_S,
+    });
+  }
+
+  private updateKernelMemoryHint(): void {
+    this.kernelMemoryHint.textContent = t('settings.currentKernelMemory', {
+      mb: getKernelMemoryMb(),
+      defaultMb: DEFAULT_KERNEL_MEMORY_MB,
+    });
+  }
+
+  private updateKernelMemoryStatus(): void {
+    const status = this.client.getKernelMemoryStatus();
+    this.kernelMemoryStatus.textContent = status.actualMb
+      ? t('settings.kernelMemoryStatus', {
+          actual: status.actualMb,
+          initial: status.initialMb,
+          target: getKernelMemoryMb(),
+        })
+      : t('settings.kernelMemoryStatusLoading');
+  }
+
+  private saveKernelMemory(): void {
+    try {
+      const mb = setKernelMemoryMb(this.kernelMemoryInput.value);
+      this.kernelMemoryInput.value = String(mb);
+      this.updateKernelMemoryHint();
+      this.updateKernelMemoryStatus();
+      this.logPanel.info('settings', `Geometry-kernel memory set to ${mb} MB`);
+      this.showToast(t('toast.kernelMemorySaved', { mb }));
+    } catch (error) {
+      this.kernelMemoryInput.value = String(getKernelMemoryMb());
+      this.updateKernelMemoryHint();
+      this.logPanel.fail('settings', error, 'Geometry-kernel memory rejected');
+      const message = this.client.describeError(error);
+      this.showToast(t('toast.kernelMemoryInvalid', { message }), 'error');
+    }
+  }
+
+  private resetKernelMemory(): void {
+    this.kernelMemoryInput.value = String(setKernelMemoryMb(null));
+    this.updateKernelMemoryHint();
+    this.updateKernelMemoryStatus();
+    this.logPanel.info(
+      'settings',
+      `Geometry-kernel memory reset to ${DEFAULT_KERNEL_MEMORY_MB} MB`,
+    );
+    this.showToast(t('toast.kernelMemoryReset'));
+  }
+
+  private reportKernelMemoryStatus(): void {
+    const status = this.client.getKernelMemoryStatus();
+    this.updateKernelMemoryStatus();
+    if (status.preallocationFailed) {
+      this.logPanel.warn(
+        'kernel',
+        `Kernel heap pre-allocation to ${status.targetMb} MB failed: ${
+          status.message ?? 'unknown error'
+        }; effective heap ${status.actualMb} MB`,
+      );
+      this.showToast(
+        t('toast.kernelMemoryPreallocationFailed', {
+          actual: status.actualMb,
+          message: status.message ?? '',
+        }),
+        'error',
+      );
+      return;
+    }
+    this.logPanel.info(
+      'kernel',
+      `Kernel heap ${status.initialMb} MB initial, ${status.actualMb} MB effective (target ${status.targetMb} MB)`,
+    );
+  }
+
+  private savePmTimeout(): void {
+    try {
+      const seconds = setPmTimeoutSeconds(this.pmTimeoutInput.value);
+      this.pmTimeoutInput.value = String(seconds);
+      this.updatePmTimeoutHint();
+      this.logPanel.info('settings', `PM response timeout set to ${seconds} s`);
+      this.showToast(t('toast.pmTimeoutSaved', { seconds }));
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.pmTimeoutInput.value = String(getPmTimeoutSeconds());
+      this.updatePmTimeoutHint();
+      this.logPanel.fail('settings', error, 'PM response timeout rejected');
+      this.showToast(t('toast.pmTimeoutInvalid', { message }), 'error');
+    }
+  }
+
+  private resetPmTimeout(): void {
+    this.pmTimeoutInput.value = String(setPmTimeoutSeconds(null));
+    this.updatePmTimeoutHint();
+    this.logPanel.info(
+      'settings',
+      `PM response timeout reset to ${getPmTimeoutSeconds()} s`,
+    );
+    this.showToast(t('toast.pmTimeoutReset'));
+  }
+
+  private savePmAutoExecute(): void {
+    const enabled = this.pmAutoExecuteInput.checked;
+    setPmAutoExecute(enabled);
+    this.logPanel.info('settings', `PM auto-execute ${enabled ? 'enabled' : 'disabled'}`);
+    this.showToast(t(enabled ? 'toast.pmAutoExecuteOn' : 'toast.pmAutoExecuteOff'));
+  }
+
+  private savePmBatchEvaluate(): void {
+    const enabled = this.pmBatchEvaluateInput.checked;
+    setPmBatchEvaluate(enabled);
+    this.logPanel.info(
+      'settings',
+      `PM batch evaluation ${enabled ? 'enabled' : 'disabled'}`,
+    );
+    this.showToast(
+      t(enabled ? 'toast.pmBatchEvaluateOn' : 'toast.pmBatchEvaluateOff'),
+    );
+  }
+
+  /**
+   * Enabling/disabling the VTK viewer only changes the result-viewer registry:
+   * with the binding removed, VTK results resolve as unbound and open in the
+   * generic JSON viewer instead.
+   */
+  private saveVtkViewerEnabled(): void {
+    const enabled = this.vtkViewerInput.checked;
+    setVtkViewerEnabled(enabled);
+    this.syncVtkViewerBinding();
+    if (!enabled) this.vtkViewer.close();
+    this.logPanel.info('settings', `Data viewer ${enabled ? 'enabled' : 'disabled'}`);
+    this.showToast(t(enabled ? 'toast.vtkViewerOn' : 'toast.vtkViewerOff'));
+  }
+
+  private saveBackfaceColor(): void {
+    const enabled = this.backfaceColorInput.checked;
+    setBackfaceColored(enabled);
+    this.viewer.setBackfaceColored(enabled);
+    this.logPanel.info(
+      'settings',
+      `Back-face colour ${enabled ? 'enabled' : 'disabled'}`,
+    );
+    this.showToast(t(enabled ? 'toast.backfaceColorOn' : 'toast.backfaceColorOff'));
+  }
+
+  /**
+   * Forward uncaught errors to the activity log. Caught failures are logged at
+   * their source so the panel keeps both the reporter and the stack trace.
+   */
+  private installLogCapture(): void {
+    window.addEventListener('error', (event) => {
+      this.logPanel.fail('window', event.error ?? event.message, 'Uncaught error');
+    });
+    window.addEventListener('unhandledrejection', (event) => {
+      this.logPanel.fail('window', event.reason, 'Unhandled promise rejection');
+    });
+  }
+
+  /** Current File Browser session (null when the integration is disabled). */
+  getFilebrowserSession(): FilebrowserSession | null {
+    return this.filebrowserSession;
+  }
+
+  /** True when this build was started with the File Browser integration. */
+  isFilebrowserEnabled(): boolean {
+    return isFilebrowserEnabled();
+  }
+
+  /**
+   * File Browser mode opens a login page before the CAD kernel. The check and
+   * the overlay are deliberately outside the kernel lifecycle so an
+   * unauthenticated request never downloads the OCCT bundle.
+   */
+  private async ensureFilebrowserLogin(): Promise<void> {
+    try {
+      this.filebrowserSession = await fetchFilebrowserSession();
+    } catch (error) {
+      this.filebrowserSession = null;
+      this.filebrowserLoginError.textContent = t('filebrowser.sessionFailed', {
+        message: this.client.describeError(error),
+      });
+    }
+    if (this.filebrowserSession?.authenticated) {
+      this.applyFilebrowserSession();
+      return;
+    }
+    this.filebrowserLogin.hidden = false;
+    this.filebrowserUsername.focus();
+    await new Promise<void>((resolve) => {
+      this.filebrowserLoginResolve = resolve;
+    });
+    this.applyFilebrowserSession();
+  }
+
+  private async submitFilebrowserLogin(): Promise<void> {
+    const username = this.filebrowserUsername.value.trim();
+    const password = this.filebrowserPassword.value;
+    if (!username || !password) {
+      this.filebrowserLoginError.textContent = t('filebrowser.credentialsRequired');
+      return;
+    }
+    this.filebrowserLoginButton.disabled = true;
+    this.filebrowserLoginError.textContent = '';
+    try {
+      this.filebrowserSession = await loginFilebrowser(username, password);
+      if (!this.filebrowserSession.authenticated) {
+        throw new Error(t('filebrowser.loginFailed'));
+      }
+      this.filebrowserLogin.hidden = true;
+      this.filebrowserPassword.value = '';
+      this.logPanel.info(
+        'auth',
+        `Signed in as ${this.filebrowserSession.user?.username ?? username}${
+          this.filebrowserSession.user?.admin ? ' (administrator)' : ''
+        }`,
+      );
+      const resolve = this.filebrowserLoginResolve;
+      this.filebrowserLoginResolve = null;
+      resolve?.();
+    } catch (error) {
+      this.filebrowserLoginError.textContent = t('filebrowser.loginFailedWith', {
+        message: this.client.describeError(error),
+      });
+    } finally {
+      this.filebrowserLoginButton.disabled = false;
+    }
+  }
+
+  private applyFilebrowserSession(): void {
+    const enabled = isFilebrowserEnabled();
+    const user = this.filebrowserSession?.user;
+    const authenticated = Boolean(
+      enabled && this.filebrowserSession?.authenticated && user,
+    );
+    this.dataManagerButton.hidden = !authenticated;
+    this.userManagerButton.hidden = !(authenticated && user?.admin);
+    this.filebrowserUser.hidden = !authenticated;
+    this.filebrowserUserName.textContent = user?.username ?? '';
+    this.filebrowserUserAdmin.hidden = !user?.admin;
+    document.documentElement.dataset.filebrowser = authenticated ? 'on' : 'off';
+    if (isFilebrowserEnabled()) {
+      setAssistantWorkspaceScope(authenticated ? user?.username ?? '' : '');
+    }
+    if (authenticated) {
+      this.workspacePanel?.refresh();
+    }
+  }
+
+  /**
+   * In File Browser mode every data file chosen through the CAD UI is also
+   * archived in the signed-in user's `uploads/` directory. The normal import
+   * path is unchanged; an archive failure is logged and does not abort it.
+   */
+  private archiveFilebrowserUploads(files: readonly File[]): void {
+    if (
+      !isFilebrowserEnabled() ||
+      !this.filebrowserSession?.authenticated ||
+      files.length === 0
+    ) {
+      return;
+    }
+    for (const file of files) {
+      void uploadFilebrowserFile(file, 'uploads')
+        .then((uploaded) => {
+          this.logPanel.info(
+            'import',
+            `Archived "${file.name}" in the user workspace as "${uploaded.path}"`,
+          );
+        })
+        .catch((error: unknown) => {
+          this.logPanel.warn(
+            'import',
+            `Could not archive "${file.name}" in the user workspace: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        });
+    }
+  }
+
+  private async signOutFilebrowser(): Promise<void> {
+    try {
+      await logoutFilebrowser();
+    } catch {
+      // Clearing the page state is still the right outcome.
+    }
+    this.filebrowserSession = null;
+    this.applyFilebrowserSession();
+    window.location.reload();
+  }
+
+  private async init(): Promise<void> {
+    const started = performance.now();
+    try {
+      if (isFilebrowserEnabled()) {
+        this.loadingStatus.textContent = t('filebrowser.checkingSession');
+        await this.ensureFilebrowserLogin();
+        this.setupAssistant();
+        this.prefetchPmDefinitions();
+      }
+      // Populate the assistant workspace's `.dsh/skills` on every page start;
+      // this is background work and never blocks the CAD kernel.
+      this.schedulePmSkillDeployment('startup');
+      this.loadingStatus.textContent = t('loading.kernel');
+      this.logPanel.info('kernel', 'Loading geometry kernel');
+      await this.client.init();
+      this.logPanel.info(
+        'kernel',
+        `Geometry kernel ready in ${Math.round(performance.now() - started)} ms`,
+      );
+      this.loadingStatus.textContent = t('loading.scene');
+      await this.restoreTreeFromStorage();
+      this.ready = true;
+      this.setCreateEnabled(true);
+      this.hideLoading();
+      this.reportKernelMemoryStatus();
+      this.renderPanels();
+      this.updateEmptyState();
+      requestAnimationFrame(() => this.viewer.fit(true));
+      // PM nodes need the service; restore their bodies without blocking the
+      // first usable frame. A failed request leaves the node/script in place.
+      if (this.restorePmNodeIds.length > 0) void this.restorePmBodies();
+    } catch (error) {
+      this.showLoadingError(error);
+    }
+  }
+
+  /**
+   * Restore the browser-persisted geometry tree. Geometry, reference-model and
+   * sketch bodies are rebuilt synchronously; PM node ids are collected for
+   * background evaluation after the app becomes interactive.
+   */
+  private async restoreTreeFromStorage(): Promise<boolean> {
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(TREE_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+    const state = parseStoredTreeState(raw);
+    if (!state) {
+      if (raw) this.logPanel.warn('storage', 'Ignoring an invalid saved geometry tree');
+      return false;
+    }
+
+    this.restoringTree = true;
+    try {
+      this.tree.restore(storedTreeToSnapshot(state));
+      this.folderCounter = state.folderCounter;
+      this.restorePmNodeIds = [];
+      let nodeCount = 0;
+      let bodyCount = 0;
+      let failed = 0;
+
+      const visit = async (nodes: TreeNode[]): Promise<void> => {
+        for (const node of nodes) {
+          if (node.type === 'folder') {
+            await visit(this.tree.children(node.id));
+            continue;
+          }
+          nodeCount += 1;
+          if (node.type === 'pm') {
+            this.restorePmNodeIds.push(node.id);
+            continue;
+          }
+          try {
+            const evaluated = await this.evaluateNodeScript(
+              node.type,
+              node.script,
+              undefined,
+              undefined,
+              node.name,
+            );
+            const bodyIds = await this.registerEvaluatedBodies(node.type, evaluated);
+            node.bodyIds = bodyIds;
+            node.primitiveVisible = Object.fromEntries(bodyIds.map((id) => [id, true]));
+            bodyCount += bodyIds.length;
+          } catch (error) {
+            failed += 1;
+            const detail = this.client.describeError(error);
+            this.logPanel.warn(
+              'storage',
+              `Saved ${node.type} node "${node.name}" could not rebuild its bodies: ${detail}`,
+            );
+          }
+        }
+      };
+      await visit(this.tree.roots());
+
+      this.syncScene(false);
+      this.applyNodeSelection(state.selectedNodeIds);
+      if (this.selectedNodeId) this.tree.expandAncestors(this.selectedNodeId);
+      this.logPanel.info(
+        'storage',
+        `Restored ${nodeCount} saved node(s), ${bodyCount} geometry bod${
+          bodyCount === 1 ? 'y' : 'ies'
+        }${this.restorePmNodeIds.length ? `; ${this.restorePmNodeIds.length} PM node(s) queued` : ''}${
+          failed ? `; ${failed} node(s) kept without bodies` : ''
+        }`,
+      );
+      return true;
+    } finally {
+      this.restoringTree = false;
+    }
+  }
+
+  /** Rebuild saved PM bodies through the normal evaluation path, one at a time. */
+  private async restorePmBodies(): Promise<void> {
+    const ids = [...this.restorePmNodeIds];
+    this.restorePmNodeIds = [];
+    await this.rebuildPmBodies(ids, 'restore');
+  }
+
+  /**
+   * Rebuild PM bodies in the background, one node at a time. User edits made
+   * while a request is in flight invalidate that result and leave the node
+   * untouched. Imported and restored nodes share this path.
+   */
+  private async rebuildPmBodies(
+    ids: string[],
+    source: 'restore' | 'import',
+  ): Promise<void> {
+    const imported = source === 'import';
+    if (imported && getPmBatchEvaluate()) {
+      const batchIds = ids.filter((id) => {
+        const node = this.tree.getScriptNode(id);
+        return node?.type === 'pm';
+      });
+      if (batchIds.length > 1) {
+        await this.rebuildPmBodiesBatch(batchIds);
+        return;
+      }
+    }
+    for (const id of ids) {
+      if (!this.ready) return;
+      const node = this.tree.getScriptNode(id);
+      if (!node || node.type !== 'pm') continue;
+      const script = node.script;
+      const service = resolvePmServiceForScript(script, node.serviceUrl);
+      if (service) node.serviceUrl = service.url;
+      try {
+        const evaluated = await this.evaluateNodeScript(
+          'pm',
+          script,
+          undefined,
+          undefined,
+          node.name,
+          service?.url ?? null,
+        );
+        if (this.tree.get(node.id) !== node || node.script !== script) continue;
+        const bodyIds = await this.registerEvaluatedBodies('pm', evaluated);
+        if (this.tree.get(node.id) !== node || node.script !== script) {
+          for (const bodyId of bodyIds) this.client.remove(bodyId);
+          continue;
+        }
+        const previous = [...node.bodyIds];
+        node.bodyIds = bodyIds;
+        node.primitiveVisible = Object.fromEntries(bodyIds.map((bodyId) => [bodyId, true]));
+        for (const bodyId of previous) this.client.remove(bodyId);
+        this.rememberPmResults(node.id, evaluated.rawPmPrimitives);
+        this.syncScene(false);
+        this.renderPanels();
+        this.logPanel.info(
+          'pm',
+          imported
+            ? `Built ${bodyIds.length} bodies for imported PM node "${node.name}"`
+            : `Restored ${bodyIds.length} saved bodies for PM node "${node.name}"`,
+        );
+      } catch (error) {
+        if (this.tree.get(node.id) !== node) continue;
+        const detail = this.client.describeError(error);
+        this.logPanel.warn(
+          'pm',
+          imported
+            ? `Imported PM node "${node.name}" kept without bodies: ${detail}`
+            : `Saved PM node "${node.name}" kept without bodies: ${detail}`,
+        );
+      }
+    }
+    this.updateEmptyState();
+    if (this.bodies.size > 0) requestAnimationFrame(() => this.viewer.fit(true));
+  }
+
+  /**
+   * Rebuild imported PM nodes with one batch evaluation request. Node edits
+   * and deletions made while the request is in flight invalidate just that
+   * node; body updates do not create additional history entries (the tree
+   * import already owns the single import history entry).
+   */
+  private async rebuildPmBodiesBatch(ids: string[]): Promise<void> {
+    const entries: Array<{
+      id: string;
+      name: string;
+      script: string;
+      serviceUrl: string | null;
+    }> = [];
+    for (const id of ids) {
+      const node = this.tree.getScriptNode(id);
+      if (node?.type === 'pm') {
+        const service = resolvePmServiceForScript(node.script, node.serviceUrl);
+        if (service && node.serviceUrl !== service.url) node.serviceUrl = service.url;
+        entries.push({
+          id: node.id,
+          name: node.name,
+          script: node.script,
+          serviceUrl: service?.url ?? null,
+        });
+      }
+    }
+    if (entries.length === 0) return;
+
+    // Batch per service: one request can only go to one base URL.
+    const groups = new Map<string, number[]>();
+    entries.forEach((entry, index) => {
+      const key = entry.serviceUrl ?? '';
+      const list = groups.get(key) ?? [];
+      list.push(index);
+      groups.set(key, list);
+    });
+
+    const results: PmBatchResult[] = new Array(entries.length);
+    for (const [serviceUrl, indexes] of groups) {
+      if (!serviceUrl) {
+        for (const index of indexes) {
+          results[index] = {
+            ok: false,
+            error: new PmClientError(
+              'service',
+              'No PM service is configured for this node',
+            ),
+          };
+        }
+        continue;
+      }
+      try {
+        const part = await runPmScripts(
+          indexes.map((index) => entries[index].script),
+          { serviceUrl },
+        );
+        indexes.forEach((entryIndex, localIndex) => {
+          const result = part[localIndex];
+          if (result) results[entryIndex] = result;
+        });
+      } catch (error) {
+        const detail = this.pmErrorMessage(
+          error,
+          getPmServiceEndpoint(serviceUrl, '/api/v1/pm/evaluate'),
+        );
+        this.logPanel.warn(
+          'pm',
+          `Batch evaluation of ${indexes.length} imported PM node(s) at ${serviceUrl} failed: ${detail}`,
+        );
+        for (const index of indexes) {
+          results[index] = {
+            ok: false,
+            error:
+              error instanceof PmClientError
+                ? error
+                : new PmClientError('network', detail),
+          };
+        }
+      }
+    }
+
+    for (let index = 0; index < entries.length; index += 1) {
+      if (!this.ready) return;
+      const entry = entries[index];
+      const result = results[index];
+      const node = this.tree.getScriptNode(entry.id);
+      if (!node || node.type !== 'pm' || node.script !== entry.script) continue;
+      if (!result?.ok) {
+        const detail = result
+          ? this.pmErrorMessage(result.error)
+          : 'No batch result';
+        this.logPanel.warn(
+          'pm',
+          `Imported PM node "${entry.name}" kept without bodies: ${detail}`,
+        );
+        continue;
+      }
+      try {
+        const evaluated: EvaluatedNodeScript = {
+          primitives: [],
+          pmPrimitives: result.result.primitives,
+          rawPmPrimitives: result.result.rawPrimitives,
+        };
+        const bodyIds = await this.registerEvaluatedBodies('pm', evaluated);
+        if (this.tree.get(node.id) !== node || node.script !== entry.script) {
+          for (const bodyId of bodyIds) this.client.remove(bodyId);
+          continue;
+        }
+        const previous = [...node.bodyIds];
+        node.bodyIds = bodyIds;
+        node.primitiveVisible = Object.fromEntries(
+          bodyIds.map((bodyId) => [bodyId, true]),
+        );
+        for (const bodyId of previous) this.client.remove(bodyId);
+        this.rememberPmResults(node.id, evaluated.rawPmPrimitives);
+        this.syncScene(false);
+        this.renderPanels();
+        this.logPanel.info(
+          'pm',
+          `Built ${bodyIds.length} bodies for imported PM node "${node.name}"`,
+        );
+      } catch (error) {
+        if (this.tree.get(node.id) !== node) continue;
+        const detail = this.client.describeError(error);
+        this.logPanel.warn(
+          'pm',
+          `Imported PM node "${entry.name}" kept without bodies: ${detail}`,
+        );
+      }
+    }
+    this.updateEmptyState();
+    if (this.bodies.size > 0) requestAnimationFrame(() => this.viewer.fit(true));
+  }
+
+  /** Debounced localStorage write; pagehide flushes a pending change. */
+  private scheduleTreePersist(): void {
+    if (!this.ready || this.restoringTree) return;
+    if (this.treePersistTimer !== null) window.clearTimeout(this.treePersistTimer);
+    this.treePersistTimer = window.setTimeout(() => {
+      this.treePersistTimer = null;
+      this.persistTreeState();
+    }, 120);
+  }
+
+  private persistTreeState(): void {
+    if (!this.ready || this.restoringTree) return;
+    if (this.treePersistTimer !== null) {
+      window.clearTimeout(this.treePersistTimer);
+      this.treePersistTimer = null;
+    }
+    let raw: string;
+    try {
+      raw = JSON.stringify(
+        createStoredTreeState(this.tree.snapshot(), {
+          folderCounter: this.folderCounter,
+          selectedNodeIds: this.selectedNodeIds,
+        }),
+      );
+    } catch (error) {
+      if (!this.treePersistFailed) {
+        const detail = this.client.describeError(error);
+        this.logPanel.warn('storage', `Geometry tree could not be serialized: ${detail}`);
+        this.treePersistFailed = true;
+      }
+      return;
+    }
+    if (raw === this.lastStoredTreeJson) return;
+    try {
+      localStorage.setItem(TREE_STORAGE_KEY, raw);
+      this.lastStoredTreeJson = raw;
+      this.treePersistFailed = false;
+    } catch (error) {
+      if (!this.treePersistFailed) {
+        const detail = this.client.describeError(error);
+        this.logPanel.warn(
+          'storage',
+          `Geometry tree could not be saved (storage may be full): ${detail}`,
+        );
+        this.treePersistFailed = true;
+      }
+    }
+  }
+
+  /**
+   * Test/utility helper: create the legacy sample node without auto-running it.
+   * Startup no longer calls this; the scene begins empty unless a saved tree is
+   * restored from localStorage.
+   */
+  createSampleNode(): void {
+    const primitives = runModelingScript(SAMPLE_SCRIPT, this.client.occ);
+    const bodyIds: string[] = [];
+    for (const primitive of primitives) {
+      bodyIds.push(this.client.createBody(primitive.shape, primitive.name).info.id);
+    }
+    const node = this.tree.createGeometry(
+      t('sample.nodeName'),
+      null,
+      SAMPLE_SCRIPT,
+      bodyIds,
+    );
+    this.applyNodeSelection([node.id]);
+    this.syncScene(true);
+    this.logPanel.info(
+      'app',
+      `Sample node "${node.name}" created (${bodyIds.length} bodies)`,
+    );
+    this.renderPanels();
+    this.updateEmptyState();
+  }
+
+  private bindEvents(): void {
+    this.newGeometryButton.addEventListener('click', () => this.openCreateEditor());
+    this.newPmButton.addEventListener('click', () => this.openCreatePmEditor());
+    this.newFolderButton.addEventListener('click', () => this.openCreateFolderDialog());
+    this.addPmButton.addEventListener('click', () => this.openPmModelPicker());
+    this.newSketchButton.addEventListener('click', () => void this.openSketchPlanePicker());
+    this.loadWorkspaceButton.addEventListener('click', () => this.openLoadFromWorkspace());
+    this.loaderImportButton.addEventListener('click', () => this.openLoaderImportPicker());
+    this.loaderImportInput.addEventListener('change', this.onLoaderImportChange);
+    this.dataManagerButton.addEventListener('click', () => {
+      if (isFilebrowserEnabled() && this.filebrowserSession?.authenticated) {
+        openFilebrowserUi('files');
+      }
+    });
+    this.userManagerButton.addEventListener('click', () => {
+      if (
+        isFilebrowserEnabled() &&
+        this.filebrowserSession?.authenticated &&
+        this.filebrowserSession.user?.admin
+      ) {
+        openFilebrowserUi('users');
+      }
+    });
+    this.filebrowserLogoutButton.addEventListener('click', () => {
+      void this.signOutFilebrowser();
+    });
+    this.filebrowserLoginForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.submitFilebrowserLogin();
+    });
+    this.pmTreeInput.addEventListener('change', this.onPmTreeImportChange);
+    this.pmProgressCancel.addEventListener('click', () => this.cancelPmEvaluation());
+    this.undoButton.addEventListener('click', () => this.undo());
+    this.redoButton.addEventListener('click', () => this.redo());
+
+    this.treeHost.addEventListener('click', this.onTreeClick);
+    this.treeHost.addEventListener('dblclick', this.onTreeDoubleClick);
+    this.treeHost.addEventListener('contextmenu', this.onTreeContextMenu);
+    this.treeHost.addEventListener('input', this.onTreeColorInput);
+    this.treeHost.addEventListener('input', this.onTreeOpacityInput);
+    this.treeHost.addEventListener('change', this.onTreeColorCommit);
+    this.treeHost.addEventListener('change', this.onTreeOpacityCommit);
+    this.primitiveHost.addEventListener('click', this.onPrimitiveClick);
+    this.pickTreeHost.addEventListener('click', this.onPickTreeClick);
+    this.pmResultHost.addEventListener('click', this.onPmResultClick);
+    this.pmResultHost.addEventListener('contextmenu', this.onPmResultContextMenu);
+    this.clearPicksButton.addEventListener('click', () => this.clearPicks());
+
+    for (const button of this.modeButtons) {
+      button.addEventListener('click', () => {
+        const mode = button.dataset.mode as PickMode | undefined;
+        if (mode) this.setMode(mode);
+      });
+    }
+
+    // The pick modes live in one dropdown button to keep the toolbar compact.
+    this.pickTrigger.addEventListener('click', () => this.togglePickMenu());
+    this.pickTrigger.addEventListener('keydown', this.onPickTriggerKeyDown);
+    this.pickMenu.addEventListener('click', this.onPickMenuItemClick);
+    this.pickMenu.addEventListener('keydown', this.onPickMenuKeyDown);
+    document.addEventListener('pointerdown', this.onDocumentPointerDown);
+
+    for (const button of this.viewButtons) {
+      button.addEventListener('click', () => {
+        const view = button.dataset.view as ViewName | undefined;
+        if (view && VIEW_KEYS.includes(view)) this.viewer.setView(view);
+      });
+    }
+
+    this.fitButton.addEventListener('click', () => this.viewer.fit(true));
+    this.zoomWindowButton.addEventListener('click', () => {
+      this.viewer.setZoomWindowMode(!this.viewer.isZoomWindowMode());
+    });
+
+    for (const button of this.renderButtons) {
+      button.addEventListener('click', () => {
+        const mode = button.dataset.render as RenderMode | undefined;
+        if (mode && RENDER_MODES.includes(mode)) this.setRenderMode(mode);
+      });
+    }
+
+    this.gridButton.addEventListener('click', () => this.setGridVisible(!this.gridVisible));
+    this.cubeButton.addEventListener('click', () =>
+      this.setViewCubeVisible(!this.viewCubeVisible),
+    );
+    this.langButton.addEventListener('click', () => toggleLanguage());
+    this.uploadInput.addEventListener('change', this.onUploadSourceChange);
+    this.uploadReferenceInput.addEventListener(
+      'change',
+      this.onReferenceFileChange,
+    );
+
+    this.openPmServicesButton.addEventListener('click', () => {
+      this.docks.setOpen('left', true);
+      this.docks.activatePanel('pm-services');
+    });
+    this.savePmTimeoutButton.addEventListener('click', () => this.savePmTimeout());
+    this.resetPmTimeoutButton.addEventListener('click', () => this.resetPmTimeout());
+    this.saveKernelMemoryButton.addEventListener('click', () => this.saveKernelMemory());
+    this.resetKernelMemoryButton.addEventListener('click', () => this.resetKernelMemory());
+    this.pmAutoExecuteInput.addEventListener('change', () => this.savePmAutoExecute());
+    this.pmBatchEvaluateInput.addEventListener('change', () =>
+      this.savePmBatchEvaluate(),
+    );
+    this.vtkViewerInput.addEventListener('change', () => this.saveVtkViewerEnabled());
+    this.backfaceColorInput.addEventListener('change', () => this.saveBackfaceColor());
+    for (const button of this.pmSettingsModeButtons) {
+      button.addEventListener('click', () => {
+        const mode = button.dataset.pmSettingsMode;
+        if (button.disabled) return;
+        if (mode === 'basic' || mode === 'advanced') this.savePmSettingsMode(mode);
+      });
+    }
+    this.pmTimeoutInput.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      this.savePmTimeout();
+    });
+
+    for (const button of this.themeButtons) {
+      button.addEventListener('click', () => {
+        const mode = button.dataset.themeMode as ThemeMode | undefined;
+        if (mode) this.theme.setMode(mode);
+      });
+    }
+
+    this.reloadButton.addEventListener('click', () => window.location.reload());
+
+    window.addEventListener('keydown', this.onKeyDown);
+  }
+
+  // ---------- history ----------
+
+  /**
+   * Capture everything a node mutation can touch. The snapshot is cheap: the
+   * tree is cloned, while kernel bodies are shared by reference.
+   */
+  private captureSnapshot(): AppSnapshot {
+    return {
+      tree: this.tree.snapshot(),
+      kernel: this.client.snapshotBodies(),
+      selectedNodeId: this.selectedNodeId,
+      selectedNodeIds: [...this.selectedNodeIds],
+      selectedPrimitiveId: this.selectedPrimitiveId,
+      selectedPrimitiveIds: [...this.selectedPrimitiveIds],
+      selectedPickId: this.selectedPickId,
+      selectedPickIds: [...this.selectedPickIds],
+      selectedPickCategory: this.selectedPickCategory,
+      picks: this.picks.map((entry) => ({ id: entry.id, pick: entry.pick })),
+      viewerSelections: this.viewer.getSelections(),
+      folderCounter: this.folderCounter,
+      pmRawResults: new Map(this.pmRawResults),
+    };
+  }
+
+  private commitHistory(before: AppSnapshot): void {
+    this.history.push(before);
+    this.updateHistoryUI();
+  }
+
+  /** Restore a snapshot and rebuild the scene from the restored kernel bodies. */
+  private restoreSnapshot(snapshot: AppSnapshot): void {
+    this.appearanceSession = null;
+    this.tree.restore(snapshot.tree);
+    this.client.restoreBodies(snapshot.kernel);
+    const restoredSelection = snapshot.selectedNodeIds.filter((id) =>
+      Boolean(this.tree.get(id)),
+    );
+    this.selectedNodeIds = restoredSelection;
+    this.selectedNodeId = restoredSelection[0] ?? null;
+    this.selectionAnchorId = this.selectedNodeId;
+    this.selectedPrimitiveId = snapshot.selectedPrimitiveId;
+    this.selectedPrimitiveIds = [...snapshot.selectedPrimitiveIds];
+    this.selectedPickId = snapshot.selectedPickId;
+    this.selectedPickIds = [...snapshot.selectedPickIds];
+    this.selectedPickCategory = snapshot.selectedPickCategory;
+    this.folderCounter = snapshot.folderCounter;
+    this.pmRawResults = new Map(snapshot.pmRawResults);
+    this.picks = snapshot.picks.map((entry) => ({ id: entry.id, pick: entry.pick }));
+    this.hover = null;
+    this.viewer.clearHoverVisual();
+
+    this.syncScene(false);
+
+    const bodyIds = new Set(this.bodies.keys());
+    this.viewer.setSelections(
+      snapshot.viewerSelections.filter((pick) => bodyIds.has(pick.bodyId)),
+    );
+    this.updateInspectorStatus();
+    this.updateHistoryUI();
+  }
+
+  /**
+   * A colour input or opacity slider emits many `input` events per drag. The
+   * first one opens a session; the matching `change` event commits a single
+   * history entry.
+   */
+  private beginAppearanceSession(node: ScriptNode): void {
+    if (this.appearanceSession?.nodeId === node.id) return;
+    this.flushAppearanceSession();
+    this.appearanceSession = {
+      nodeId: node.id,
+      beforeColor: node.color,
+      beforeOpacity: node.opacity,
+      snapshot: this.captureSnapshot(),
+    };
+  }
+
+  private flushAppearanceSession(): void {
+    const session = this.appearanceSession;
+    if (!session) return;
+    this.appearanceSession = null;
+    const node = this.tree.getScriptNode(session.nodeId);
+    if (
+      !node ||
+      (node.color === session.beforeColor && node.opacity === session.beforeOpacity)
+    ) {
+      return;
+    }
+    this.commitHistory(session.snapshot);
+  }
+
+  private updateHistoryUI(): void {
+    this.undoButton.disabled = this.isMutationBlocked() || !this.history.canUndo;
+    this.redoButton.disabled = this.isMutationBlocked() || !this.history.canRedo;
+    this.updateFileMenu();
+  }
+
+  // ---------- nodes ----------
+
+  private openCreateEditor(): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.editor.isOpen || this.isMutationBlocked()) return;
+    const parentId = this.tree.creationParent(this.selectedNodeId);
+    this.editor.open({
+      mode: 'create',
+      format: 'js',
+      name: '',
+      source: SAMPLE_SCRIPT,
+      onConfirm: ({ name, source }) =>
+        this.commitScriptNode(null, 'geometry', name, source, parentId),
+    });
+  }
+
+  private openCreatePmEditor(): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.editor.isOpen || this.isMutationBlocked()) return;
+    const parentId = this.tree.creationParent(this.selectedNodeId);
+    this.editor.open({
+      mode: 'create',
+      format: 'json',
+      name: '',
+      source: SAMPLE_PM_SCRIPT,
+      resolveName: pmSourceName,
+      onConfirm: ({ name, source }) =>
+        this.commitScriptNode(null, 'pm', name, source, parentId),
+    });
+  }
+
+  private openEditEditor(node: ScriptNode): void {
+    if (this.editor.isOpen || this.isMutationBlocked()) return;
+    if (node.type === 'reference') {
+      this.pickReferenceFile(node);
+      return;
+    }
+    const json = node.type === 'pm' || node.type === 'sketch';
+    this.editor.open({
+      mode: 'edit',
+      format: json ? 'json' : 'js',
+      jsonKind: node.type === 'sketch' ? 'sketch' : 'pm',
+      name: node.name,
+      source: node.script,
+      onConfirm: ({ name, source }) =>
+        this.commitScriptNode(node, node.type, name, source, node.parentId),
+    });
+  }
+
+  // ---------- sketches ----------
+
+  /**
+   * A face was selected in the viewport or the pick tree while the plane
+   * chooser is open: turn it into the candidate sketch plane. The dialog stays
+   * open so the user can try another face; the previous choice is kept when a
+   * non-planar surface is clicked.
+   */
+  private observeSketchPlaneSelection(selections: readonly PickResult[]): void {
+    if (!this.sketchPlanePicking || !this.sketchPlaneDialog.isOpen) return;
+    const face = [...selections].reverse().find((pick) => pick.mode === 'face');
+    if (!face || face.mode !== 'face') return;
+    const info = face.info;
+    if (info.surface !== 'plane' || !info.normal) {
+      this.sketchPlaneDialog.setFaceError(t('sketchPlane.faceInvalid'));
+      this.showToast(t('toast.sketchFaceInvalid'), 'error');
+      this.logPanel.warn(
+        'sketch',
+        `Face ${face.faceIndex + 1} of ${face.bodyId} is not planar and cannot be a sketch plane`,
+      );
+      return;
+    }
+    const plane = createFacePlane(info.center, info.normal);
+    const bodyName = this.bodies.get(face.bodyId)?.info.name ?? face.bodyId;
+    this.sketchPlaneDialog.setFacePlane(
+      plane,
+      `${bodyName} · #${face.faceIndex + 1}`,
+    );
+    this.logPanel.info(
+      'sketch',
+      `Sketch plane set from face #${face.faceIndex + 1} of "${bodyName}"`,
+    );
+  }
+
+  /** Pick a face from the current pick-tree selection while the dialog is open. */
+  private observeSketchPlanePicks(): void {
+    if (!this.sketchPlanePicking) return;
+    const picks = this.selectedPickIds
+      .map((id) => this.picks.find((entry) => entry.id === id)?.pick)
+      .filter((pick): pick is PickResult => Boolean(pick));
+    if (picks.length > 0) this.observeSketchPlaneSelection(picks);
+  }
+
+  private openSketchEditor(
+    plane: SketchPlane,
+    options: {
+      mode: 'create' | 'edit';
+      node?: SketchNode;
+      pmNode?: PmNode;
+      document?: SketchDocument;
+    },
+  ): void {
+    if (!this.ready || this.editor.isOpen) return;
+    const parentId =
+      options.node?.parentId ??
+      options.pmNode?.parentId ??
+      this.tree.creationParent(this.selectedNodeId);
+    this.sketchTarget = { node: options.node ?? null, parentId };
+    this.sketchPmTarget = options.pmNode ?? null;
+    this.sketching = true;
+    this.sketchCameraPose = this.viewer.getCameraPose();
+    this.viewer.setViewDirection(plane.normal, plane.yAxis);
+    this.updateHistoryUI();
+    this.sketchEditor.open({
+      plane,
+      name: options.pmNode?.name ?? options.node?.name ?? t('sketch.defaultName', {
+        n: this.nextSketchNumber(),
+      }),
+      document: options.document,
+      mode: options.mode,
+      projection: this.collectSketchProjection(
+        plane,
+        options.node?.id ?? options.pmNode?.id ?? null,
+      ),
+    });
+    this.logPanel.info(
+      'sketch',
+      `${options.mode === 'create' ? 'Creating' : 'Editing'} sketch on the ${plane.type.toUpperCase()} plane`,
+    );
+  }
+
+  /** Open the sketch embedded in a PlanegcsScript PM node. */
+  private openPlanegcsSketch(pmNode: PmNode): void {
+    if (!this.ready || this.editor.isOpen || this.isMutationBlocked()) return;
+    let document: SketchDocument;
+    try {
+      const featureTree = parsePmFeatureTree(pmNode.script, pmNode.id, pmNode.name);
+      const root = featureTree.roots[0];
+      if (!root || root.creatorType !== 'PlanegcsScript') {
+        throw new Error('The PM node root is not a PlanegcsScript operator');
+      }
+      const source = root.feature.geometry.parameters?.script;
+      if (typeof source !== 'string' || !source.trim()) {
+        throw new Error('The PlanegcsScript node has no embedded sketch script');
+      }
+      document = parseSketchScript(source);
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.showToast(t('tree.sketchError', { message }), 'error');
+      this.logPanel.fail(
+        'sketch',
+        error,
+        `Embedded sketch of PM node "${pmNode.name}" could not be opened`,
+      );
+      return;
+    }
+    this.openSketchEditor(document.plane, {
+      mode: 'edit',
+      document,
+      pmNode,
+    });
+  }
+
+  /**
+   * Project the visible model edges and vertices onto the sketch plane so the
+   * sketcher can draw against them. The source bodies are never modified; the
+   * editor can turn selected reference edges into fixed construction geometry
+   * when they should participate in constraints.
+   */
+  private collectSketchProjection(
+    plane: SketchPlane,
+    excludeNodeId: string | null,
+  ): SketchProjection {
+    const lines: SketchProjection['lines'] = [];
+    const points: SketchProjection['points'] = [];
+    const MAX_SEGMENTS = 30000;
+    let segments = 0;
+    let truncated = false;
+    const visit = (nodeId: string): void => {
+      const node = this.tree.get(nodeId);
+      if (!node) return;
+      if (node.type === 'folder') {
+        for (const child of this.tree.children(node.id)) visit(child.id);
+        return;
+      }
+      if (node.id === excludeNodeId || !this.tree.effectivelyVisible(node)) return;
+      for (const bodyId of node.bodyIds) {
+        if (node.primitiveVisible[bodyId] === false) continue;
+        const body = this.bodies.get(bodyId);
+        if (!body) continue;
+        for (const edge of body.edges) {
+          const count = Math.floor(edge.points.length / 3);
+          if (count < 2) continue;
+          if (segments >= MAX_SEGMENTS) {
+            truncated = true;
+            continue;
+          }
+          const projected = new Float32Array(count * 2);
+          for (let index = 0; index < count; index += 1) {
+            const point: [number, number, number] = [
+              edge.points[index * 3],
+              edge.points[index * 3 + 1],
+              edge.points[index * 3 + 2],
+            ];
+            const local = worldPointToPlane(plane, point);
+            projected[index * 2] = local.x;
+            projected[index * 2 + 1] = local.y;
+          }
+          lines.push({
+            id: `ref-${lines.length}`,
+            points: projected,
+            bodyId,
+          });
+          segments += count - 1;
+        }
+        for (const vertex of body.vertices) {
+          const local = worldPointToPlane(plane, vertex.point);
+          points.push({ x: local.x, y: local.y, bodyId });
+        }
+      }
+    };
+    for (const root of this.tree.roots()) visit(root.id);
+    return { lines, points, truncated };
+  }
+
+  private nextSketchNumber(): number {
+    this.sketchCounter += 1;
+    return this.sketchCounter;
+  }
+
+  private openSketchNodeById(id: string): void {
+    const node = this.tree.getScriptNode(id);
+    if (!node || node.type !== 'sketch') return;
+    if (this.editor.isOpen || this.sketchEditor.isOpen() || this.isMutationBlocked()) {
+      return;
+    }
+    let document: SketchDocument;
+    try {
+      document = parseSketchScript(node.script);
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.showToast(t('tree.sketchError', { message }), 'error');
+      this.logPanel.fail('sketch', error, `Sketch node "${node.name}" could not be opened`);
+      return;
+    }
+    this.openSketchEditor(document.plane, { mode: 'edit', node, document });
+  }
+
+  /** The sketch editor's Finish action: commit through the normal node path. */
+  private async commitSketchEditorResult(result: SketchEditorFinish): Promise<void> {
+    const pmTarget = this.sketchPmTarget;
+    if (pmTarget) {
+      const current = this.tree.getScriptNode(pmTarget.id);
+      if (!current || current.type !== 'pm') {
+        throw new PmFeatureError('collection', t('tree.sketchError', {
+          message: 'PM node no longer exists',
+        }));
+      }
+      const featureTree = parsePmFeatureTree(current.script, current.id, current.name);
+      const document = featureTree.document;
+      const root = document.features[0];
+      if (!root || root.geometry.creator_type !== 'PlanegcsScript') {
+        throw new PmFeatureError('feature', t('tree.sketchError', {
+          message: 'The PM node root is not a PlanegcsScript operator',
+        }));
+      }
+      const parameters = root.geometry.parameters ?? {};
+      parameters.script = serializeSketchDocument(result.document);
+      root.geometry.parameters = parameters;
+      // The editor is still open; lift the mutation guard for the sync itself.
+      this.sketching = false;
+      try {
+        await this.applyFeatureDocument(
+          current,
+          document,
+          null,
+          'toast.pmSketchUpdated',
+        );
+      } catch (error) {
+        this.sketching = true;
+        throw error;
+      }
+      this.logPanel.info(
+        'sketch',
+        `Synced embedded sketch into PlanegcsScript PM node "${current.name}"`,
+      );
+      return;
+    }
+
+    const target = this.sketchTarget;
+    const node = target?.node ?? null;
+    const parentId = node?.parentId ?? target?.parentId ?? null;
+    const script = serializeSketchDocument(result.document);
+    // The editor is still open; lift the mutation guard for the commit itself.
+    this.sketching = false;
+    try {
+      await this.commitScriptNode(node, 'sketch', result.name, script, parentId);
+    } catch (error) {
+      this.sketching = true;
+      throw error;
+    }
+  }
+
+  private onSketchEditorClosed(): void {
+    this.sketching = false;
+    this.sketchTarget = null;
+    this.sketchPmTarget = null;
+    if (this.sketchCameraPose) {
+      this.viewer.setCameraPose(this.sketchCameraPose);
+      this.sketchCameraPose = null;
+    }
+    this.updateHistoryUI();
+    this.renderPanels();
+  }
+
+  /** Create the PlanegcsScript PM operator node that consumes this sketch. */
+  private async generatePmFromSketch(node: SketchNode): Promise<void> {
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    let document: SketchDocument;
+    try {
+      document = parseSketchScript(node.script);
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.showToast(t('tree.sketchError', { message }), 'error');
+      return;
+    }
+    const name = `${node.name} PM`;
+    try {
+      const script = buildPlanegcsOperatorDocument(name, document);
+      await this.commitScriptNode(null, 'pm', name, script, node.parentId);
+      this.showToast(t('toast.sketchPmCreated', { name }));
+      this.logPanel.info(
+        'sketch',
+        `Generated a PM node "${name}" from sketch "${node.name}"`,
+      );
+    } catch (error) {
+      const message = this.pmErrorMessage(error);
+      this.showToast(t('toast.sketchPmFailed', { message }), 'error');
+      this.logPanel.fail('sketch', error, `PM node generation for sketch "${node.name}" failed`);
+    }
+  }
+
+  /**
+   * Create or update a script node. JS scripts execute synchronously; PM
+   * scripts call the remote service and then decode every BREP document
+   * cooperatively, so the page keeps painting and only conflicting mutations
+   * are blocked. New bodies are published atomically at the end, so a failure
+   * or cancellation leaves the previous node and bodies untouched.
+   */
+  private async commitScriptNode(
+    node: ScriptNode | null,
+    type: ScriptNode['type'],
+    name: string,
+    source: string,
+    parentId: string | null,
+    prepared?: EvaluatedNodeScript,
+    options: { pmServiceUrl?: string | null } = {},
+  ): Promise<void> {
+    if (this.isMutationBlocked()) {
+      throw new Error(t(this.pmEvaluation ? 'toast.pmBusy' : 'toast.notReady'));
+    }
+
+    const pmService =
+      type === 'pm'
+        ? resolvePmServiceForScript(
+            source,
+            options.pmServiceUrl ??
+              (node?.type === 'pm' ? node.serviceUrl : null),
+          )
+        : null;
+    const kind =
+      type === 'pm'
+        ? 'pm'
+        : type === 'sketch'
+          ? 'sketch'
+          : type === 'reference'
+            ? 'reference'
+            : 'script';
+    this.logPanel.debug(
+      kind,
+      `${node ? 'Updating' : 'Creating'} ${type} node "${name}"`,
+    );
+
+    // With auto-execute off, editing an existing PM node only writes the new
+    // script. Bodies are replaced later from the PM node's context menu.
+    if (type === 'pm' && node?.type === 'pm' && !getPmAutoExecute()) {
+      this.flushAppearanceSession();
+      const before = this.captureSnapshot();
+      node.name = name;
+      node.script = source;
+      node.serviceUrl = pmService?.url ?? node.serviceUrl;
+      this.syncScene(false);
+      this.showToast(t('toast.pmScriptSaved'));
+      this.commitHistory(before);
+      this.logPanel.info('pm', `Saved script for node "${name}" (auto-execute is off)`);
+      return;
+    }
+
+    const evaluation =
+      type === 'pm' && !prepared ? this.beginPmEvaluation(name) : null;
+    const task = evaluation?.task;
+    if (!evaluation) {
+      this.busy = true;
+      this.updateHistoryUI();
+    }
+    try {
+      const onProgress = (progress: PmEvaluationProgress): void =>
+        this.updatePmEvaluationProgress(progress);
+      const evaluated =
+        prepared ??
+        (await this.evaluateNodeScript(
+          type,
+          source,
+          task,
+          onProgress,
+          name,
+          pmService?.url ?? null,
+        ));
+      task?.throwIfCancelled();
+      this.flushAppearanceSession();
+      const before = this.captureSnapshot();
+      const created = await this.registerEvaluatedBodies(
+        type,
+        evaluated,
+        task,
+        onProgress,
+      );
+
+      if (node) {
+        const previous = [...node.bodyIds];
+        node.name = name;
+        node.script = source;
+        node.bodyIds = created;
+        node.primitiveVisible = Object.fromEntries(created.map((id) => [id, true]));
+        if (node.type === 'pm') {
+          node.serviceUrl = pmService?.url ?? node.serviceUrl ?? null;
+        }
+        for (const bodyId of previous) this.client.remove(bodyId);
+        if (type === 'pm') {
+          this.rememberPmResults(node.id, evaluated.rawPmPrimitives);
+        }
+
+        if (this.selectedPrimitiveId && previous.includes(this.selectedPrimitiveId)) {
+          this.selectedPrimitiveId = created[0] ?? null;
+          this.selectedPrimitiveIds = this.selectedPrimitiveId
+            ? [this.selectedPrimitiveId]
+            : [];
+        }
+        this.syncScene(false);
+        this.renderPanels();
+        this.showToast(
+          type === 'pm'
+            ? t('toast.pmUpdated')
+            : type === 'sketch'
+              ? t('toast.sketchUpdated', { name })
+              : type === 'reference'
+                ? t('toast.referenceUpdated', { name })
+                : t('toast.nodeUpdated'),
+        );
+      } else {
+        const createdNode =
+          type === 'pm'
+            ? this.tree.createPm(
+                name,
+                parentId,
+                source,
+                created,
+                undefined,
+                pmService?.url ?? null,
+              )
+            : type === 'sketch'
+              ? this.tree.createSketch(name, parentId, source, created)
+              : type === 'reference'
+                ? this.tree.createReference(name, parentId, source, created)
+                : this.tree.createGeometry(name, parentId, source, created);
+        if (createdNode.type === 'pm') {
+          this.rememberPmResults(createdNode.id, evaluated.rawPmPrimitives);
+        }
+        this.tree.expandAncestors(createdNode.id);
+        this.applyNodeSelection([createdNode.id]);
+        this.clearSubSelections();
+        this.syncScene(true);
+        this.renderPanels();
+        this.showToast(
+          type === 'pm'
+            ? t('toast.pmCreated')
+            : type === 'sketch'
+              ? t('toast.sketchCreated', { name })
+              : type === 'reference'
+                ? t('toast.referenceCreated', { name })
+                : t('toast.nodeCreated'),
+        );
+      }
+      this.commitHistory(before);
+      this.logPanel.info(
+        kind,
+        `${node ? 'Updated' : 'Created'} ${type} node "${name}" (${created.length} bodies)`,
+      );
+    } catch (error) {
+      if (isPmCancelledError(error)) {
+        this.logPanel.info(
+          kind,
+          `Evaluation of ${type} node "${name}" cancelled; previous bodies kept`,
+        );
+        this.showToast(t('toast.pmCancelled'));
+        throw error;
+      }
+      this.logPanel.fail(
+        kind,
+        error,
+        `${node ? 'Update' : 'Create'} of ${type} node "${name}" failed`,
+      );
+      throw error;
+    } finally {
+      if (evaluation) this.endPmEvaluation(evaluation);
+      else this.busy = false;
+      this.updateHistoryUI();
+    }
+  }
+
+  private async evaluateNodeScript(
+    type: ScriptNode['type'],
+    source: string,
+    task?: CooperativeTask,
+    onProgress?: (progress: PmEvaluationProgress) => void,
+    name = 'Sketch',
+    pmServiceUrl?: string | null,
+  ): Promise<EvaluatedNodeScript> {
+    if (type === 'geometry') {
+      return {
+        primitives: await runModelingScriptAsync(source, this.client.occ, {
+          readBrep: (brep) => this.client.readBrep(brep),
+        }),
+        pmPrimitives: [],
+        rawPmPrimitives: [],
+      };
+    }
+    if (type === 'reference') {
+      const reference = parseReferenceScript(source);
+      const bytes = decodeReferenceData(reference);
+      const shape = this.client.readReferenceModel(bytes, reference.format);
+      return {
+        primitives: [{ name, shape }],
+        pmPrimitives: [],
+        rawPmPrimitives: [],
+      };
+    }
+    if (type === 'sketch') {
+      const document = parseSketchScript(source);
+      const shape = this.client.buildSketchShape(document);
+      return {
+        primitives: [{ name, shape }],
+        pmPrimitives: [],
+        rawPmPrimitives: [],
+      };
+    }
+
+    const service = resolvePmServiceForScript(source, pmServiceUrl);
+    if (!service) {
+      throw new PmClientError(
+        'service',
+        'No PM service is configured. Add one in the PM services panel first.',
+      );
+    }
+    const endpoint = getPmServiceEndpoint(service.url, '/api/v1/pm/evaluate');
+    onProgress?.({ phase: 'request', current: 0, total: 0 });
+    let result;
+    try {
+      result = await runPmScript(source, {
+        ...(task ? { signal: task.signal } : {}),
+        serviceUrl: service.url,
+      });
+    } catch (error) {
+      if (isPmCancelledError(error)) throw error;
+      throw new Error(this.pmErrorMessage(error, endpoint));
+    }
+    if (task) task.throwIfCancelled();
+
+    // BREP decoding (and tessellation) happens in `registerEvaluatedBodies`
+    // cooperatively; this stage only carries the service payload.
+    return {
+      primitives: [],
+      pmPrimitives: result.primitives,
+      rawPmPrimitives: result.rawPrimitives,
+    };
+  }
+
+  /**
+   * Turn evaluated primitives into registered bodies. PM bodies are built into
+   * a detached list first and published in one `commitBodies` call, so a
+   * failure or cancellation never leaves half a node behind.
+   */
+  private async registerEvaluatedBodies(
+    type: ScriptNode['type'],
+    evaluated: EvaluatedNodeScript,
+    task?: CooperativeTask,
+    onProgress?: (progress: PmEvaluationProgress) => void,
+  ): Promise<string[]> {
+    if (type === 'geometry' || type === 'reference' || type === 'sketch') {
+      return this.registerPrimitives(evaluated.primitives);
+    }
+
+    const total = evaluated.pmPrimitives.length;
+    if (task) await task.yieldNow();
+    const built: BuiltBody[] = [];
+    const checkpoint = task ? () => task.step() : undefined;
+    for (let index = 0; index < evaluated.pmPrimitives.length; index += 1) {
+      const primitive = evaluated.pmPrimitives[index];
+      onProgress?.({ phase: 'decode', current: index, total, name: primitive.name });
+      if (task) await task.step(true);
+
+      let shape: any;
+      try {
+        shape = this.client.readBrep(primitive.brep);
+      } catch (error) {
+        const detail = this.client.describeError(error);
+        throw new Error(t('pm.error.brep', { name: primitive.name, message: detail }));
+      }
+      if (task) await task.step(true);
+
+      built.push(await this.client.createBodyAsync(shape, primitive.name, checkpoint));
+      onProgress?.({ phase: 'decode', current: index + 1, total, name: primitive.name });
+    }
+
+    if (task) await task.step(true);
+    onProgress?.({ phase: 'commit', current: total, total });
+    return this.client.commitBodies(built);
+  }
+
+  private rememberPmResults(nodeId: string, results: PmRawPrimitive[]): void {
+    this.pmRawResults.set(nodeId, [...results]);
+  }
+
+  private registerPrimitives(primitives: ScriptPrimitive[]): string[] {
+    const created: string[] = [];
+    try {
+      for (const primitive of primitives) {
+        created.push(this.client.createBody(primitive.shape, primitive.name).info.id);
+      }
+    } catch (error) {
+      for (const bodyId of created) this.client.remove(bodyId);
+      throw error;
+    }
+    return created;
+  }
+
+  // ---------- pm execution and feature-tree editing ----------
+
+  /** Re-evaluate a PM node's current script and replace its BREP bodies. */
+  private async executePmNode(node: PmNode): Promise<void> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return;
+    const evaluation = this.beginPmEvaluation(node.name);
+    const task = evaluation.task;
+    const started = performance.now();
+    const service = resolvePmServiceForScript(node.script, node.serviceUrl);
+    this.logPanel.info(
+      'pm',
+      `Evaluating node "${node.name}" at ${
+        service ? getPmServiceEndpoint(service.url, '/api/v1/pm/evaluate') : 'no PM service'
+      }`,
+    );
+    try {
+      const onProgress = (progress: PmEvaluationProgress): void =>
+        this.updatePmEvaluationProgress(progress);
+      const evaluated = await this.evaluateNodeScript(
+        'pm',
+        node.script,
+        task,
+        onProgress,
+        node.name,
+        service?.url ?? null,
+      );
+      // The node may have been deleted while the service was running.
+      if (this.tree.get(node.id) !== node) return;
+      task.throwIfCancelled();
+
+      this.flushAppearanceSession();
+      const before = this.captureSnapshot();
+      const created = await this.registerEvaluatedBodies('pm', evaluated, task, onProgress);
+      const previous = [...node.bodyIds];
+      node.bodyIds = created;
+      node.serviceUrl = service?.url ?? node.serviceUrl;
+      node.primitiveVisible = Object.fromEntries(created.map((id) => [id, true]));
+      for (const bodyId of previous) this.client.remove(bodyId);
+      this.rememberPmResults(node.id, evaluated.rawPmPrimitives);
+      if (this.selectedPrimitiveId && previous.includes(this.selectedPrimitiveId)) {
+        this.selectedPrimitiveId = created[0] ?? null;
+        this.selectedPrimitiveIds = this.selectedPrimitiveId
+          ? [this.selectedPrimitiveId]
+          : [];
+      }
+      this.syncScene(false);
+      this.commitHistory(before);
+      this.showToast(t('toast.pmExecuted'));
+      this.logPanel.info(
+        'pm',
+        `Node "${node.name}" evaluated in ${Math.round(performance.now() - started)} ms ` +
+          `(${created.length} bodies, ${evaluated.rawPmPrimitives.length} raw primitives)`,
+      );
+    } catch (error) {
+      if (isPmCancelledError(error)) {
+        this.logPanel.info(
+          'pm',
+          `Evaluation of node "${node.name}" cancelled; previous bodies kept`,
+        );
+        this.showToast(t('toast.pmCancelled'));
+        return;
+      }
+      const message = this.client.describeError(error);
+      this.logPanel.fail('pm', error, `Evaluation of node "${node.name}" failed`);
+      this.showToast(message, 'error');
+    } finally {
+      this.endPmEvaluation(evaluation);
+    }
+  }
+
+  /**
+   * Open the model tree for a PM node. Double-clicking the node and the PM
+   * context menu's "Open" action both use this path.
+   */
+  private openFeatureTreeFor(id: string): void {
+    const node = this.tree.getScriptNode(id);
+    if (!node || node.type !== 'pm') return;
+    this.featureNodeId = id;
+    this.featureStartupSettled = true;
+    this.featureMenu.close();
+    this.pmNodeMenu.close();
+    this.docks.activatePanel('features');
+    this.selectNode(id);
+  }
+
+  /**
+   * Double-clicking a PM node opens its model tree and, independently, loads
+   * that node's latest raw evaluation objects into the results panel. Repeated
+   * double-clicks replace the node's previous rows instead of duplicating them.
+   */
+  private openPmNodeDetails(id: string): void {
+    const node = this.tree.getScriptNode(id);
+    if (!node || node.type !== 'pm') return;
+    this.openFeatureTreeFor(id);
+    this.addPmResultsFor(node);
+  }
+
+  /**
+   * Context-menu counterpart of the double-click behaviour's results half:
+   * load the node's latest raw objects and bring the results tab forward.
+   */
+  private showPmResults(id: string): void {
+    const node = this.tree.getScriptNode(id);
+    if (!node || node.type !== 'pm') return;
+    this.pmNodeMenu.close();
+    this.selectNode(id);
+    this.addPmResultsFor(node);
+    this.docks.activatePanel('pm-results');
+  }
+
+  private addPmResultsFor(node: PmNode): void {
+    const results = this.pmRawResults.get(node.id) ?? [];
+    const items: PmResultItem[] = results.map((value, index) => ({
+      id: `${node.id}:${index}`,
+      nodeId: node.id,
+      nodeName: node.name,
+      value,
+    }));
+    // Double-clicking a PM node *replaces* the panel with that node's latest
+    // results instead of appending to rows left over from other nodes.
+    this.pmResultItems = items;
+    this.selectedPmResultIds = this.selectedPmResultIds.filter((id) =>
+      this.pmResultItems.some((item) => item.id === id),
+    );
+    if (
+      this.pmResultAnchorId &&
+      !this.pmResultItems.some((item) => item.id === this.pmResultAnchorId)
+    ) {
+      this.pmResultAnchorId = null;
+    }
+    this.renderPmResults();
+  }
+
+  /** A deep copy of the open model tree's document, safe to mutate. */
+  private activeFeatureDocument(): {
+    pmNode: PmNode;
+    document: PmFeatureCollection;
+  } | null {
+    const node = this.tree.getScriptNode(this.featureNodeId);
+    if (!node || node.type !== 'pm' || !this.featureTree) return null;
+    if (this.featureTree.nodeId !== node.id) return null;
+    return { pmNode: node, document: clonePmData(this.featureTree.document) };
+  }
+
+  /**
+   * The first root feature of the PM node selected in the geometry tree. It
+   * supplies the source feature for add-child / add-sibling / replace.
+   */
+  private selectedPmRootFeature(): PmFeature | null {
+    const node = this.tree.getScriptNode(this.selectedNodeId);
+    if (!node || node.type !== 'pm') return null;
+    if (this.featureTree?.nodeId === node.id) {
+      return this.featureTree.document.features[0] ?? null;
+    }
+    try {
+      return (
+        parsePmFeatureTree(node.script, node.id, node.name).document.features[0] ??
+        null
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Write an edited feature document back to the PM node. When auto-execute is
+   * on, the script is evaluated immediately; otherwise only the script changes
+   * and the old bodies stay until the user runs the node.
+   */
+  private async applyFeatureDocument(
+    pmNode: PmNode,
+    document: PmFeatureCollection,
+    selectedPath: string | null,
+    messageKey: MessageKey,
+  ): Promise<void> {
+    if (this.isMutationBlocked()) return;
+
+    let source: string;
+    try {
+      source = serializePmFeatureCollection(document);
+      parsePmFeatureTree(source, pmNode.id, pmNode.name);
+    } catch (error) {
+      this.showToast(this.featureTreeErrorMessage(error), 'error');
+      return;
+    }
+
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    pmNode.script = source;
+    const service = resolvePmServiceForScript(source, pmNode.serviceUrl);
+    if (service) pmNode.serviceUrl = service.url;
+
+    if (getPmAutoExecute()) {
+      const evaluation = this.beginPmEvaluation(pmNode.name);
+      const task = evaluation.task;
+      try {
+        const onProgress = (progress: PmEvaluationProgress): void =>
+          this.updatePmEvaluationProgress(progress);
+        const evaluated = await this.evaluateNodeScript(
+          'pm',
+          source,
+          task,
+          onProgress,
+          pmNode.name,
+          pmNode.serviceUrl,
+        );
+        if (this.tree.get(pmNode.id) !== pmNode) return;
+        task.throwIfCancelled();
+        const created = await this.registerEvaluatedBodies('pm', evaluated, task, onProgress);
+        const previous = [...pmNode.bodyIds];
+        pmNode.bodyIds = created;
+        pmNode.primitiveVisible = Object.fromEntries(created.map((id) => [id, true]));
+        for (const bodyId of previous) this.client.remove(bodyId);
+        this.rememberPmResults(pmNode.id, evaluated.rawPmPrimitives);
+        if (this.selectedPrimitiveId && previous.includes(this.selectedPrimitiveId)) {
+          this.selectedPrimitiveId = created[0] ?? null;
+          this.selectedPrimitiveIds = this.selectedPrimitiveId
+            ? [this.selectedPrimitiveId]
+            : [];
+        }
+        this.syncScene(false);
+        this.showToast(t(messageKey));
+      } catch (error) {
+        // Keep the edited script even if the service rejects it or the user
+        // cancels. The previous bodies remain until a later execution.
+        this.renderPanels();
+        if (isPmCancelledError(error)) {
+          this.logPanel.info(
+            'pm',
+            `Evaluation of node "${pmNode.name}" cancelled; previous bodies kept`,
+          );
+          this.showToast(t('toast.pmCancelled'));
+        } else {
+          const message = this.client.describeError(error);
+          this.showToast(message, 'error');
+        }
+      } finally {
+        this.endPmEvaluation(evaluation);
+      }
+    } else {
+      this.syncScene(false);
+      this.showToast(t('toast.pmEditedNotExecuted'));
+    }
+
+    this.commitHistory(before);
+    this.renderPanels();
+    this.featureView.selectPath(selectedPath, true);
+  }
+
+  private openFeatureJsonEditor(node: PmFeatureNode): void {
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    if (!this.activeFeatureDocument()) {
+      this.showToast(t('featureTree.noActivePm'), 'error');
+      return;
+    }
+    const path = node.path;
+    this.editor.open({
+      mode: 'edit',
+      format: 'json',
+      target: 'feature',
+      name: node.name,
+      source: JSON.stringify(node.feature, null, 2),
+      onConfirm: async ({ source }) => {
+        try {
+          await this.editFeatureJson(path, source);
+        } catch (error) {
+          throw new Error(this.featureTreeErrorMessage(error));
+        }
+      },
+    });
+  }
+
+  private async editFeatureJson(path: string, source: string): Promise<void> {
+    const context = this.activeFeatureDocument();
+    if (!context) throw new Error(t('featureTree.noActivePm'));
+    const indices = path.split('.').map((part) => Number(part));
+    const target = featureAtPath(context.document, indices);
+    if (!target) throw new Error(t('featureTree.noActivePm'));
+
+    const edited = parsePmFeatureJson(source);
+    const children = target.features;
+    for (const key of Object.keys(target)) delete target[key];
+    Object.assign(target, edited);
+    // A row edits its own fields only; existing children stay with the tree.
+    if (children !== undefined) target.features = children;
+    else if (Array.isArray(edited.features)) target.features = [];
+    else delete target.features;
+
+    await this.applyFeatureDocument(
+      context.pmNode,
+      context.document,
+      path,
+      'toast.featureEdited',
+    );
+  }
+
+  private async deleteFeature(node: PmFeatureNode): Promise<void> {
+    const context = this.activeFeatureDocument();
+    if (!context || node.indices.length < 2) return;
+    const list = featureSiblingList(context.document, node.indices);
+    if (!list) return;
+    list.splice(node.indices[node.indices.length - 1], 1);
+    const parentPath = node.indices.slice(0, -1).join('.');
+    await this.applyFeatureDocument(
+      context.pmNode,
+      context.document,
+      parentPath,
+      'toast.featureDeleted',
+    );
+  }
+
+  private async addChildFeature(node: PmFeatureNode): Promise<void> {
+    const source = this.selectedPmRootFeature();
+    if (!source) {
+      this.showToast(t('featureTree.requiresPm'), 'error');
+      return;
+    }
+    const context = this.activeFeatureDocument();
+    if (!context) return;
+    const target = featureAtPath(context.document, node.indices);
+    if (!target) return;
+    const children = Array.isArray(target.features) ? target.features : [];
+    children.push(clonePmData(source));
+    target.features = children;
+    const childPath = `${node.path}.${children.length - 1}`;
+    await this.applyFeatureDocument(
+      context.pmNode,
+      context.document,
+      childPath,
+      'toast.featureAdded',
+    );
+  }
+
+  private async addSiblingFeature(node: PmFeatureNode): Promise<void> {
+    // The single-root rule leaves no sibling slot at depth 0.
+    if (node.indices.length < 2) return;
+    const source = this.selectedPmRootFeature();
+    if (!source) {
+      this.showToast(t('featureTree.requiresPm'), 'error');
+      return;
+    }
+    const context = this.activeFeatureDocument();
+    if (!context) return;
+    const list = featureSiblingList(context.document, node.indices);
+    if (!list) return;
+    const index = node.indices[node.indices.length - 1];
+    list.splice(index, 0, clonePmData(source));
+    const newPath = [...node.indices.slice(0, -1), index].join('.');
+    await this.applyFeatureDocument(
+      context.pmNode,
+      context.document,
+      newPath,
+      'toast.featureAdded',
+    );
+  }
+
+  private async replaceFeature(node: PmFeatureNode): Promise<void> {
+    const source = this.selectedPmRootFeature();
+    if (!source) {
+      this.showToast(t('featureTree.requiresPm'), 'error');
+      return;
+    }
+    const context = this.activeFeatureDocument();
+    if (!context) return;
+    const list = featureSiblingList(context.document, node.indices);
+    if (!list) return;
+    list[node.indices[node.indices.length - 1]] = clonePmData(source);
+    await this.applyFeatureDocument(
+      context.pmNode,
+      context.document,
+      node.path,
+      'toast.featureReplaced',
+    );
+  }
+
+  private async extractFeature(node: PmFeatureNode): Promise<void> {
+    const context = this.activeFeatureDocument();
+    if (!context) return;
+    const feature = featureAtPath(context.document, node.indices);
+    if (!feature) return;
+    const name = node.name.trim() || t('featureTree.extractedName');
+    const document = createPmFeatureCollection(feature, name);
+    const source = serializePmFeatureCollection(document);
+    try {
+      await this.commitScriptNode(
+        null,
+        'pm',
+        name,
+        source,
+        this.tree.creationParent(context.pmNode.id),
+      );
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.showToast(message, 'error');
+    }
+  }
+
+  /**
+ * React to registry changes: forget cached definitions, move existing PM nodes
+ * after a URL edit, refresh the aggregate catalogue and the picker.
+ */
+  private onPmServicesChanged(change: PmServiceChange): void {
+    if (change.previousUrl) clearPmDefinitionsCache(change.previousUrl);
+    clearPmDefinitionsCache(change.url);
+
+    if (
+      change.type === 'update' &&
+      change.previousUrl &&
+      change.previousUrl !== change.url
+    ) {
+      let updated = 0;
+      const visit = (nodes: TreeNode[]): void => {
+        for (const node of nodes) {
+          if (node.type === 'folder') {
+            visit(this.tree.children(node.id));
+            continue;
+          }
+          if (node.type === 'pm' && node.serviceUrl === change.previousUrl) {
+            node.serviceUrl = change.url;
+            updated += 1;
+          }
+        }
+      };
+      visit(this.tree.roots());
+      if (updated > 0) {
+        this.persistTreeState();
+        this.logPanel.info(
+          'settings',
+          `Moved ${updated} PM node(s) to the updated service ${change.url}`,
+        );
+      }
+    }
+
+    this.pmModelDialog.refreshDefinitions();
+    this.logPanel.info(
+      'settings',
+      `PM service ${change.type}: ${
+        change.previousUrl ? `${change.previousUrl} -> ` : ''
+      }${change.url}`,
+    );
+    if (change.type !== 'default') {
+      this.refreshPmQuickPanelsFromService();
+      // Adding/removing/renaming a service changes the published skill set.
+      this.schedulePmSkillDeployment('services', true);
+    }
+  }
+
+  private pmServicesSignature(): string {
+    return getPmServices()
+      .map((service) => `${service.url}\u0000${service.name}`)
+      .join('\u0001');
+  }
+
+  private loadPmDefinitionsForUi = (): Promise<PmDefinitionSet> => {
+    const signature = this.pmServicesSignature();
+    return loadAggregatedPmDefinitions(getPmServices()).then((definitions) => {
+      // Ignore a response that finished after the service list changed.
+      if (this.pmServicesSignature() === signature) {
+        setPmIconDefinitions(definitions);
+        registerPmCreatorServices(definitions);
+        this.syncPmQuickPanels(definitions);
+        for (const error of definitions.errors) {
+          this.logPanel.warn(
+            'pm',
+            `PM definitions unavailable from ${
+              error.serviceName || error.serviceUrl
+            }: ${error.message}`,
+          );
+        }
+      }
+      return definitions;
+    });
+  };
+
+  // ---------- bottom-left PM quick-add panels ----------
+
+  /**
+   * Rebuild the bottom-left quick-add tabs from the definitions catalogue.
+   *
+   * One tab exists per level-1 `creator_name` group, but only when that group
+   * has at least one toolbar-visible creator/operator/writer entry. A loader
+   * entry never appears here: loaders need a file dialog, which the normal
+   * "Add PM" picker owns.
+   */
+  private syncPmQuickPanels(definitions: PmDefinitionSet): void {
+    const groups: PmQuickGroup[] = definitions.groups
+      .map((definition) => ({
+        name: definition.name,
+        home: definition.home,
+        sections: PM_QUICK_CATEGORIES.map((category) => ({
+          group: category,
+          entries: definition.creators.filter(
+            (entry) => entry.group === category && entry.define.show_in_toolbar === true,
+          ),
+        })).filter((section) => section.entries.length > 0),
+      }))
+      .filter((group) => group.sections.length > 0);
+
+    const signature = JSON.stringify({
+      services: getPmServices().map((service) => [service.url, service.name]),
+      groups: groups.map((group) => ({
+        name: group.name,
+        home: group.home,
+        sections: group.sections.map((section) => ({
+          group: section.group,
+          entries: section.entries.map((entry) => [
+            entry.key,
+            entry.label,
+            pmIconNameForEntry(entry),
+            entry.serviceUrl,
+            entry.home,
+          ]),
+        })),
+      })),
+    });
+    if (signature === this.pmQuickSignature && this.pmQuickPanels.length === groups.length) {
+      return;
+    }
+
+    const storedActive = this.readStoredDockTab('bottom', 'main');
+    for (const panel of this.pmQuickPanels) panel.remove();
+    this.pmQuickPanels = [];
+    this.pmQuickGroups = groups;
+    this.pmQuickSignature = signature;
+
+    groups.forEach((group, index) => {
+      const panel = this.docks.registerPanel({
+        id: `pm-quick-${index}`,
+        side: 'bottom',
+        group: 'main',
+        title: group.name,
+      });
+      panel.element.dataset.pmQuickPanel = String(index);
+      panel.element.dataset.pmQuickName = group.name;
+      panel.body.classList.add('pm-quick-body');
+      this.fillPmQuickPanel(panel, group);
+      panel.body.addEventListener('click', (event) => this.onPmQuickClick(event, group));
+      this.pmQuickPanels.push(panel);
+    });
+
+    if (storedActive && this.pmQuickPanels.some((panel) => panel.id === storedActive)) {
+      this.docks.activatePanel(storedActive);
+    }
+
+    this.logPanel.debug(
+      'pm',
+      `Registered ${groups.length} PM quick-add panel(s) from the definitions catalogue`,
+    );
+  }
+
+  /** Read the persisted active tab of one dock group (tab manager storage). */
+  private readStoredDockTab(side: DockSide, group: string): string | null {
+    try {
+      const raw = localStorage.getItem('mcl_web_dock_tabs');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const value = parsed[`${side}:${group}`];
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Remove every quick-add tab (for example after a failed service reload). */
+  private clearPmQuickPanels(): void {
+    for (const panel of this.pmQuickPanels) panel.remove();
+    this.pmQuickPanels = [];
+    this.pmQuickGroups = [];
+    this.pmQuickSignature = '';
+  }
+
+  /** Reload the catalogue after the PM service address changes. */
+  private refreshPmQuickPanelsFromService(): void {
+    const signature = this.pmServicesSignature();
+    void this.loadPmDefinitionsForUi().catch((error: unknown) => {
+      if (this.pmServicesSignature() !== signature) return;
+      this.clearPmQuickPanels();
+      const detail = this.client.describeError(error);
+      this.logPanel.debug(
+        'pm',
+        `PM quick-add panels unavailable: ${detail}`,
+      );
+    });
+  }
+
+  /** Rebuild every quick panel body (used when interface labels change). */
+  private fillPmQuickPanels(): void {
+    this.pmQuickPanels.forEach((panel, index) => {
+      const group = this.pmQuickGroups[index];
+      if (group) this.fillPmQuickPanel(panel, group);
+    });
+  }
+
+  /**
+   * Refresh fetched icons in place. Rebuilding the whole body would replace the
+   * button under the pointer and drop its `:hover` state while its name tooltip
+   * is showing.
+   */
+  private renderPmQuickPanels(): void {
+    this.pmQuickPanels.forEach((panel, index) => {
+      const group = this.pmQuickGroups[index];
+      if (!group) return;
+      panel.body
+        .querySelectorAll<HTMLButtonElement>('[data-pm-quick-key]')
+        .forEach((button) => {
+          const sectionGroup = button.dataset.pmQuickGroup as PmQuickCategory | undefined;
+          const entry = group.sections
+            .find((section) => section.group === sectionGroup)
+            ?.entries.find((candidate) => candidate.key === button.dataset.pmQuickKey);
+          const iconWrap = button.querySelector<HTMLElement>('.pm-quick-icon');
+          if (!entry || !iconWrap || !sectionGroup) return;
+          iconWrap.innerHTML = renderPmIcon(
+            pmIconNameForEntry(entry),
+            PM_QUICK_FALLBACK_ICONS[sectionGroup],
+            entry.serviceUrl,
+          );
+        });
+    });
+  }
+
+  private fillPmQuickPanel(panel: DockPanelHandle, group: PmQuickGroup): void {
+    const scrollTop = panel.body.scrollTop;
+    panel.body.replaceChildren(this.buildPmQuickPanelBody(group));
+    panel.body.scrollTop = scrollTop;
+  }
+
+  /** Build one panel body: category sections, each with icon+name buttons. */
+  private buildPmQuickPanelBody(group: PmQuickGroup): HTMLElement {
+    const root = document.createElement('div');
+    root.className = 'pm-quick-sections';
+
+    for (const section of group.sections) {
+      const sectionEl = document.createElement('section');
+      sectionEl.className = 'pm-quick-section';
+      sectionEl.dataset.pmQuickSection = section.group;
+
+      const head = document.createElement('div');
+      head.className = 'pm-quick-section-head';
+      const title = document.createElement('span');
+      title.className = 'pm-quick-section-title';
+      title.textContent = t(PM_QUICK_CATEGORY_KEYS[section.group]);
+      const count = document.createElement('span');
+      count.className = 'pm-quick-section-count';
+      count.textContent = String(section.entries.length);
+      head.append(title, count);
+
+      const grid = document.createElement('div');
+      grid.className = 'pm-quick-grid';
+      for (const entry of section.entries) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'pm-quick-button';
+        button.dataset.pmQuickKey = entry.key;
+        button.dataset.pmQuickGroup = section.group;
+        // The button is icon-only; its name appears in the hover tooltip.
+        button.dataset.tip = entry.label;
+        button.setAttribute('aria-label', entry.label);
+
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'pm-quick-icon';
+        iconWrap.innerHTML = renderPmIcon(
+          pmIconNameForEntry(entry),
+          PM_QUICK_FALLBACK_ICONS[section.group],
+          entry.serviceUrl,
+        );
+        button.append(iconWrap);
+        grid.append(button);
+      }
+
+      sectionEl.append(head, grid);
+      root.append(sectionEl);
+    }
+
+    return root;
+  }
+
+  private onPmQuickClick(event: MouseEvent, group: PmQuickGroup): void {
+    const target = event.target instanceof Element
+      ? event.target.closest<HTMLButtonElement>('[data-pm-quick-key]')
+      : null;
+    if (!target) return;
+    const key = target.dataset.pmQuickKey;
+    const category = target.dataset.pmQuickGroup as PmQuickCategory | undefined;
+    if (!key || !category) return;
+    const entry = group.sections
+      .find((section) => section.group === category)
+      ?.entries.find((candidate) => candidate.key === key);
+    if (entry) this.quickAddPm(entry, group);
+  }
+
+  /**
+   * Shortcut equivalent of choosing this creator in the "Add PM" picker and
+   * confirming it: the same `/pm/init` request opens the same settings dialog,
+   * whose confirmation creates the node through `commitScriptNode`.
+   */
+  private quickAddPm(entry: PmCreatorEntry, group: PmQuickGroup): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (
+      this.pmInitBusy ||
+      this.loaderImportBusy ||
+      this.pmSettingsDialog.isOpen ||
+      this.pmModelDialog.isOpen ||
+      this.confirmDialog.isOpen ||
+      this.editor.isOpen ||
+      this.isMutationBlocked()
+    ) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    void this.onPmModelSelected({
+      creator_key: entry.key,
+      creator_group: entry.group,
+      creator_home: entry.home || group.home,
+      creator_define: entry.define,
+      serviceUrl: entry.serviceUrl,
+      serviceName: entry.serviceName,
+    });
+  }
+
+  private prefetchPmDefinitions(): void {
+    const signature = this.pmServicesSignature();
+    this.loadPmDefinitionsForUi()
+      .then((definitions) => {
+        this.logPanel.info(
+          'pm',
+          `Loaded ${definitions.creatorCount} PM creator definitions from ${definitions.services.length} service(s)`,
+        );
+      })
+      .catch((error: unknown) => {
+        if (this.pmServicesSignature() !== signature) return;
+        const detail = this.client.describeError(error);
+        // Missing definitions must not break startup: the picker retries and
+        // shows the error inline when the user opens it.
+        this.logPanel.debug(
+          'pm',
+          `PM creator definitions unavailable: ${detail}`,
+        );
+      });
+  }
+
+  // ---------- advanced PM settings vertex sources ----------
+
+  /** Live vertices of one body, in mesh order (id-aligned with the kernel). */
+  private vertexRefsForBody(bodyId: string): PmVertexRef[] {
+    const body = this.bodies.get(bodyId);
+    if (!body) return [];
+    return body.vertices.map((vertex, index) => ({
+      key: `${bodyId}:${index}`,
+      bodyId,
+      vertexIndex: index,
+      point: [...vertex.point] as Vec3,
+      bodyName: body.info.name,
+      handle: this.client.getOccHandle(bodyId, 'vertex', index),
+    }));
+  }
+
+  /** Every vertex owned by the selected geometry-tree nodes, in order. */
+  private collectGeometryVertices(): PmVertexRef[] {
+    const refs: PmVertexRef[] = [];
+    for (const id of this.selectedNodeIds) {
+      const node = this.tree.get(id);
+      if (!node || node.type === 'folder') continue;
+      for (const bodyId of node.bodyIds) refs.push(...this.vertexRefsForBody(bodyId));
+    }
+    return refs;
+  }
+
+  /** Every vertex of the selected primitive-list bodies, in order. */
+  private collectPrimitiveVertices(): PmVertexRef[] {
+    const refs: PmVertexRef[] = [];
+    for (const bodyId of this.selectedPrimitiveIds) {
+      refs.push(...this.vertexRefsForBody(bodyId));
+    }
+    return refs;
+  }
+
+  /**
+   * Vertices from the pick tree. A selected category contributes all of its
+   * picks; selected rows contribute only themselves. Non-vertex picks are
+   * ignored by the source contract.
+   */
+  private collectPickVertices(): PmVertexRef[] {
+    if (this.selectedPickCategory) {
+      if (this.selectedPickCategory !== 'vertex') return [];
+      return this.picks
+        .filter((entry) => entry.pick.mode === 'vertex')
+        .map((entry) => this.vertexRefFromPick(entry.pick))
+        .filter((ref): ref is PmVertexRef => Boolean(ref));
+    }
+    return this.selectedPickIds
+      .map((id) => this.picks.find((entry) => entry.id === id))
+      .filter((entry): entry is PickEntry => Boolean(entry))
+      .map((entry) => this.vertexRefFromPick(entry.pick))
+      .filter((ref): ref is PmVertexRef => Boolean(ref));
+  }
+
+  private vertexRefFromPick(pick: PickResult): PmVertexRef | null {
+    if (pick.mode !== 'vertex') return null;
+    const body = this.bodies.get(pick.bodyId);
+    const vertex = body?.vertices[pick.vertexIndex];
+    if (!body || !vertex) return null;
+    return {
+      key: `${pick.bodyId}:${pick.vertexIndex}`,
+      bodyId: pick.bodyId,
+      vertexIndex: pick.vertexIndex,
+      point: [...vertex.point] as Vec3,
+      bodyName: body.info.name,
+      handle: this.client.getOccHandle(pick.bodyId, 'vertex', pick.vertexIndex),
+    };
+  }
+
+  // ---------- advanced PM settings shape / reference sources ----------
+
+  /** One body as a whole-shape input (geometry-tree and primitive sources). */
+  private shapeRefForBody(bodyId: string): PmShapeRef | null {
+    const body = this.bodies.get(bodyId);
+    const handle = this.client.getOccHandle(bodyId, 'solid', 0);
+    if (!body || !handle?.shape) return null;
+    return {
+      key: `${bodyId}:solid:0`,
+      bodyId,
+      kind: 'solid',
+      index: 0,
+      className: handle.className,
+      shape: handle.shape,
+      name: body.info.name,
+      point: null,
+    };
+  }
+
+  /** Bodies of the selected geometry-tree nodes, folders expanded depth-first. */
+  private collectGeometryShapes(): PmShapeRef[] {
+    const refs: PmShapeRef[] = [];
+    for (const id of this.topLevelNodeIds(this.selectedNodeIds)) {
+      const node = this.tree.get(id);
+      if (!node) continue;
+      for (const scriptNode of this.tree.scriptNodes(node)) {
+        for (const bodyId of scriptNode.bodyIds) {
+          const ref = this.shapeRefForBody(bodyId);
+          if (ref) refs.push(ref);
+        }
+      }
+    }
+    return refs;
+  }
+
+  /** Bodies of the primitive-list multi-selection, in list order. */
+  private collectPrimitiveShapes(): PmShapeRef[] {
+    const refs: PmShapeRef[] = [];
+    for (const bodyId of this.selectedPrimitiveIds) {
+      const ref = this.shapeRefForBody(bodyId);
+      if (ref) refs.push(ref);
+    }
+    return refs;
+  }
+
+  /**
+   * Picked shapes of every kind. A selected category contributes all picks of
+   * that mode; selected rows contribute only themselves.
+   */
+  private collectPickShapes(): PmShapeRef[] {
+    const picks = this.selectedPickCategory
+      ? this.picks
+          .filter((entry) => entry.pick.mode === this.selectedPickCategory)
+          .map((entry) => entry.pick)
+      : this.selectedPickIds
+          .map((id) => this.picks.find((entry) => entry.id === id)?.pick)
+          .filter((pick): pick is PickResult => Boolean(pick));
+    return picks
+      .map((pick) => this.shapeRefFromPick(pick))
+      .filter((ref): ref is PmShapeRef => Boolean(ref));
+  }
+
+  private shapeRefFromPick(pick: PickResult): PmShapeRef | null {
+    const handle = this.getOccHandle(pick);
+    if (!handle?.shape) return null;
+    const body = this.bodies.get(pick.bodyId);
+    const kind: OccShapeKind = pick.mode === 'body' ? 'solid' : pick.mode;
+    let index = 0;
+    if (pick.mode === 'face') index = pick.faceIndex;
+    else if (pick.mode === 'edge') index = pick.edgeIndex;
+    else if (pick.mode === 'wire') index = pick.wireIndex;
+    else if (pick.mode === 'shell') index = pick.shellIndex;
+    else if (pick.mode === 'vertex') index = pick.vertexIndex;
+    const point = pick.mode === 'vertex' ? body?.vertices[pick.vertexIndex]?.point : null;
+    return {
+      key: `${pick.bodyId}:${kind}:${index}`,
+      bodyId: pick.bodyId,
+      kind,
+      index,
+      className: handle.className,
+      shape: handle.shape,
+      name: `${body?.info.name ?? pick.bodyId}-${SHAPE_KIND_NAMES[kind]}`,
+      point: point ? ([...point] as Vec3) : null,
+    };
+  }
+
+  /**
+   * PM nodes selected in the geometry tree, or every PM node inside a selected
+   * folder, in tree order. Duplicates (e.g. a folder plus one of its nodes) are
+   * collapsed by node id.
+   */
+  private collectPmReferences(): PmReferenceSource[] {
+    const refs: PmReferenceSource[] = [];
+    const seen = new Set<string>();
+    for (const id of this.topLevelNodeIds(this.selectedNodeIds)) {
+      const node = this.tree.get(id);
+      if (!node) continue;
+      const candidates: ScriptNode[] =
+        node.type === 'folder' ? this.tree.scriptNodes(node) : [node];
+      for (const scriptNode of candidates) {
+        if (scriptNode.type !== 'pm' || seen.has(scriptNode.id)) continue;
+        seen.add(scriptNode.id);
+        refs.push({
+          id: scriptNode.id,
+          name: scriptNode.name,
+          script: scriptNode.script,
+        });
+      }
+    }
+    return refs;
+  }
+
+  /**
+   * Result shapes of the scene-tree item at a 0-based index (folders included
+   * in the flattened tree, matching the reference implementation's item list).
+   */
+  private sceneTreeItemShapes(index: number): any[] {
+    const items: TreeNode[] = [];
+    const visit = (id: string): void => {
+      const node = this.tree.get(id);
+      if (!node) return;
+      items.push(node);
+      for (const child of this.tree.children(id)) visit(child.id);
+    };
+    for (const root of this.tree.roots()) visit(root.id);
+    const node = items[index];
+    if (!node || node.type === 'folder') return [];
+    const shapes: any[] = [];
+    for (const bodyId of node.bodyIds) {
+      const handle = this.client.getOccHandle(bodyId, 'solid', 0);
+      if (handle?.shape) shapes.push(handle.shape);
+    }
+    return shapes;
+  }
+
+  private async onPmModelSelected(selection: PmModelSelection): Promise<void> {
+    this.lastPmModelSelection = selection;
+    const rawLabel = selection.creator_define.label;
+    const label =
+      typeof rawLabel === 'string' && rawLabel.trim()
+        ? rawLabel.trim()
+        : selection.creator_key;
+    this.logPanel.info(
+      'pm',
+      `PM model selected: ${selection.creator_key} (${selection.creator_group}) from ${selection.creator_home}`,
+    );
+    this.logPanel.debug('pm', `PM init input: ${JSON.stringify(selection)}`);
+    this.showToast(t('toast.pmModelSelected', { name: label }));
+
+    // The new PM node lands next to whatever was selected when the flow
+    // started; the picker stays responsive, so capture it before the request.
+    const parentId = this.tree.creationParent(this.selectedNodeId);
+    this.pmInitBusy = true;
+    try {
+      const init = await initPmCreator(selection);
+      this.logPanel.info(
+        'pm',
+        `PM init returned ${Object.keys(init.editorInit).length} editor_init fields for ${selection.creator_key}`,
+      );
+      this.logPanel.debug('pm', `PM editor_init: ${JSON.stringify(init.editorInit)}`);
+      this.showToast(t('toast.pmInitReady', { name: label }));
+      const shapeWriter = loaderSupportsShapeWriter(selection.creator_define);
+      this.pmSettingsDialog.open({
+        selection,
+        init,
+        variant: getPmSettingsMode(),
+        labels: shapeWriter
+          ? { confirmKey: 'pmSettings.confirmLoaderShapes' }
+          : undefined,
+        vertexSources: {
+          geometry: () => this.collectGeometryVertices(),
+          primitive: () => this.collectPrimitiveVertices(),
+          pick: () => this.collectPickVertices(),
+        },
+        shapeSources: {
+          geometry: () => this.collectGeometryShapes(),
+          primitive: () => this.collectPrimitiveShapes(),
+          pick: () => this.collectPickShapes(),
+        },
+        referenceSource: {
+          nodes: () => this.collectPmReferences(),
+          sceneTreeShapes: (index) => this.sceneTreeItemShapes(index),
+        },
+        buildAssistShapes: (items, options) =>
+          buildAssistShapesIdList(this.client.occ, items, options),
+        onVerticesAdded: (source, count) => {
+          if (count > 0) {
+            this.logPanel.debug(
+              'pm',
+              `Added ${count} vertex(es) from ${source} to the PM settings vertex list`,
+            );
+            this.showToast(t('toast.pmVerticesAdded', { count }));
+          } else {
+            this.showToast(t('toast.pmVerticesEmpty'));
+          }
+        },
+        onShapesAdded: (source, count) => {
+          if (count > 0) {
+            this.logPanel.debug(
+              'pm',
+              `Added ${count} shape(s) from ${source} to the PM settings shape list`,
+            );
+            this.showToast(t('toast.pmShapesAdded', { count }));
+          } else {
+            this.showToast(t('toast.pmShapesEmpty'));
+          }
+        },
+        onReferencesAdded: (count) => {
+          if (count > 0) {
+            this.logPanel.debug(
+              'pm',
+              `Referenced ${count} PM node(s) in the PM settings dialog`,
+            );
+            this.showToast(t('toast.pmReferencesAdded', { count }));
+          } else {
+            this.showToast(t('toast.pmReferencesEmpty'));
+          }
+        },
+        onConfirm: (result) => this.createPmNodeFromSettings(result, selection, parentId),
+        onConfirmLoaderShapes: (base, shapes) =>
+          this.createLoaderNodesFromShapes(init, base, shapes, selection, parentId),
+      });
+    } catch (error) {
+      const message = this.pmErrorMessage(
+        error,
+        selection.serviceUrl
+          ? getPmServiceEndpoint(selection.serviceUrl, PM_INIT_PATH)
+          : getPmServicePath(PM_INIT_PATH),
+      );
+      this.logPanel.fail('pm', error, `PM init failed for ${selection.creator_key}`);
+      this.showToast(message, 'error');
+    } finally {
+      this.pmInitBusy = false;
+    }
+  }
+
+  /**
+   * Create the PM node from the settings dialog's result. Errors stay in the
+   * dialog (it awaits this promise), so the user can fix the JSON and retry.
+   */
+  private async createPmNodeFromSettings(
+    result: PmSettingsResult,
+    selection: PmModelSelection,
+    parentId: string | null,
+  ): Promise<void> {
+    await this.commitScriptNode(
+      null,
+      'pm',
+      result.name,
+      result.script,
+      parentId,
+      undefined,
+      { pmServiceUrl: selection.serviceUrl ?? null },
+    );
+    this.logPanel.info(
+      'pm',
+      `PM node "${result.name}" created from ${selection.creator_key} (${selection.creator_group}) via ${
+        selection.serviceName || selection.serviceUrl || 'the default PM service'
+      }`,
+    );
+  }
+
+  /**
+   * Write every shape of the loader settings dialog to a file and create one
+   * loader node per shape.
+   *
+   * This is the inverse of the file-import flow: instead of reading a file
+   * from disk, the live OCCT topology selected in the web client is serialized
+   * with the kernel writer matching the loader's declared type (BREP, STEP,
+   * IGES or STL), base64-encoded and stored inline in the node's
+   * `geometry.parameters`. Shape types the writer cannot represent (for
+   * example an edge or vertex with the STL writer) are skipped and reported,
+   * while the remaining rows still produce nodes.
+   */
+  private async createLoaderNodesFromShapes(
+    init: PmInitResult,
+    base: PmSettingsResult,
+    shapes: PmShapeItem[],
+    selection: PmModelSelection,
+    parentId: string | null,
+  ): Promise<void> {
+    const define = selection.creator_define;
+    const format = loaderShapeWriterFormat(define);
+    if (!format) {
+      throw new Error(
+        `Loader ${selection.creator_key} does not declare a writable file type`,
+      );
+    }
+
+    let success = 0;
+    let failed = 0;
+    let firstFailure: unknown = null;
+    for (const item of shapes) {
+      if (!item.shape) {
+        failed += 1;
+        continue;
+      }
+      if (!this.ready || this.editor.isOpen) {
+        failed += 1;
+        firstFailure ??= new Error('The application is busy');
+        continue;
+      }
+      const fileName = loaderShapeFileName(item.name, define);
+      try {
+        const bytes = this.client.exportShape(item.shape, format);
+        const parameters = buildLoaderParameters(
+          define,
+          {
+            fileName,
+            filePath: fileName,
+            base64: bytesToBase64(bytes),
+          },
+          { storeFileLink: false },
+        );
+        const result = buildLoaderSettingsResult(
+          init,
+          parameters,
+          loaderNodeName(fileName),
+          base.fc,
+        );
+        await this.commitScriptNode(
+          null,
+          'pm',
+          result.name,
+          result.script,
+          parentId,
+          undefined,
+          { pmServiceUrl: selection.serviceUrl ?? null },
+        );
+        success += 1;
+        this.logPanel.info(
+          'pm',
+          `Loader node "${result.name}" created from ${item.kind} shape "${item.name}" (${format.toUpperCase()} file, ${parameters.base64_str.length} base64 chars)`,
+        );
+      } catch (error) {
+        failed += 1;
+        firstFailure ??= error;
+        this.logPanel.fail(
+          'pm',
+          error,
+          `Shape writer failed for "${item.name}" (${item.kind})`,
+        );
+      }
+    }
+
+    if (success === 0) {
+      throw firstFailure instanceof Error
+        ? firstFailure
+        : new Error('No shapes could be written');
+    }
+    if (failed > 0) {
+      this.logPanel.warn(
+        'pm',
+        `Loader shape batch created ${success} node(s); ${failed} shape(s) skipped`,
+      );
+      this.showToast(
+        t('toast.loaderShapesPartial', { success, failed }),
+        'error',
+      );
+      return;
+    }
+    this.logPanel.info(
+      'pm',
+      `Loader shape batch created ${success} node(s) from ${selection.creator_key}`,
+    );
+    this.showToast(t('toast.loaderShapesCreated', { count: success }));
+  }
+
+  private pmErrorMessage(error: unknown, endpoint?: string): string {
+    if (!(error instanceof PmClientError)) {
+      return this.client.describeError(error);
+    }
+    const defaultService = getDefaultPmService();
+    const target =
+      endpoint ??
+      (defaultService ? getPmEndpoint(defaultService.url) : 'no PM service');
+    switch (error.code) {
+      case 'network':
+        return t('pm.error.network', {
+          endpoint: target,
+          message: error.message,
+        });
+      case 'timeout':
+        return t('pm.error.timeout', { endpoint: target });
+      case 'http':
+        return t('pm.error.http', {
+          status: error.status ?? '?',
+          message: error.message,
+        });
+      case 'service':
+        return t('pm.error.service', { message: error.message });
+      case 'invalid-response':
+        return t('pm.error.invalidResponse', { message: error.message });
+      case 'cancelled':
+        return t('pm.error.cancelled');
+      case 'decode':
+        return error.message;
+      default:
+        return error.message;
+    }
+  }
+
+  private openCreateFolderDialog(): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    this.nameDialog.open({
+      value: t('tree.folderDefault', { n: this.folderCounter + 1 }),
+      onConfirm: (name) => this.createFolder(name),
+    });
+  }
+
+  private createFolder(name: string): void {
+    if (!this.ready || this.isMutationBlocked()) return;
+    const parentId = this.tree.creationParent(this.selectedNodeId);
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    const folder = this.tree.createFolder(name.trim(), parentId);
+    this.folderCounter += 1;
+    this.tree.expandAncestors(folder.id);
+    if (folder.parentId) {
+      const parent = this.tree.get(folder.parentId);
+      if (parent?.type === 'folder') parent.expanded = true;
+    }
+    this.applyNodeSelection([folder.id]);
+    this.clearSubSelections();
+    this.renderPanels();
+    this.commitHistory(before);
+    this.showToast(t('toast.folderCreatedName', { name: folder.name }));
+  }
+
+  private deleteNode(id: string): void {
+    this.deleteNodes([id]);
+  }
+
+  /**
+   * Delete every selected node (folders recursively). One history entry covers
+   * the whole batch; selecting a folder and one of its children deletes the
+   * subtree once.
+   */
+  private deleteNodes(
+    ids: string[],
+    messageKey: MessageKey = 'toast.nodesDeleted',
+  ): void {
+    if (this.isMutationBlocked()) return;
+    const targets = this.topLevelNodeIds(ids).filter((id) => Boolean(this.tree.get(id)));
+    if (targets.length === 0) return;
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    const removedBodies = new Set<string>();
+    for (const id of targets) {
+      const node = this.tree.get(id);
+      if (!node) continue;
+      for (const scriptNode of this.tree.scriptNodes(node)) {
+        for (const bodyId of scriptNode.bodyIds) {
+          removedBodies.add(bodyId);
+          this.client.remove(bodyId);
+        }
+      }
+      this.tree.remove(id);
+    }
+
+    this.picks = this.picks.filter((entry) => !removedBodies.has(entry.pick.bodyId));
+    const knownPickIds = new Set(this.picks.map((entry) => entry.id));
+    this.selectedPickIds = this.selectedPickIds.filter((id) => knownPickIds.has(id));
+    this.selectedPickId = this.selectedPickIds[0] ?? null;
+    if (
+      this.selectedPickCategory &&
+      !this.picks.some((entry) => entry.pick.mode === this.selectedPickCategory)
+    ) {
+      this.selectedPickCategory = null;
+    }
+    this.applyNodeSelection(
+      this.selectedNodeIds.filter((id) => Boolean(this.tree.get(id))),
+    );
+    const remainingBodyIds = new Set(
+      this.tree.getScriptNode(this.selectedNodeId)?.bodyIds ?? [],
+    );
+    this.selectedPrimitiveIds = this.selectedPrimitiveIds.filter((id) =>
+      remainingBodyIds.has(id),
+    );
+    this.selectedPrimitiveId = this.selectedPrimitiveIds[0] ?? null;
+
+    this.syncScene(false);
+    this.renderPanels();
+    this.commitHistory(before);
+    this.showToast(t(messageKey, { count: targets.length }));
+  }
+
+  private toggleSelectedNodesVisibility(): void {
+    if (this.isMutationBlocked()) return;
+    const nodes = this.selectedNodeIds
+      .map((id) => this.tree.get(id))
+      .filter((node): node is TreeNode => Boolean(node));
+    if (nodes.length === 0) return;
+    // Mixed state resolves to visible: hiding everything is the common intent
+    // when at least one node is visible.
+    const nextVisible = !nodes.some((node) => node.visible);
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    for (const node of nodes) node.visible = nextVisible;
+    this.refreshBodyAppearance();
+    this.renderTree();
+    this.renderPrimitiveList();
+    this.renderInspector();
+    this.updateInspectorStatus();
+    this.commitHistory(before);
+  }
+
+  private clipboardBodyMap(): ReadonlyMap<string, any> {
+    return this.client.snapshotBodies().bodies;
+  }
+
+  private captureClipboardNode(
+    node: TreeNode,
+    bodies: ReadonlyMap<string, any>,
+  ): ClipboardNode {
+    const children =
+      node.type === 'folder'
+        ? this.tree
+            .children(node.id)
+            .map((child) => this.captureClipboardNode(child, bodies))
+        : [];
+    if (node.type === 'folder') {
+      return {
+        kind: 'folder',
+        name: node.name,
+        visible: node.visible,
+        expanded: node.expanded,
+        script: '',
+        color: '',
+        opacity: 1,
+        bodies: [],
+        children,
+      };
+    }
+    const bodyCopies: ClipboardBody[] = [];
+    for (const bodyId of node.bodyIds) {
+      const stored = bodies.get(bodyId);
+      if (stored) bodyCopies.push({ shape: stored.shape, name: stored.mesh.info.name });
+    }
+    return {
+      kind: node.type,
+      name: node.name,
+      visible: node.visible,
+      expanded: false,
+      script: node.script,
+      color: node.color,
+      opacity: node.opacity,
+      bodies: bodyCopies,
+      pmResults:
+        node.type === 'pm'
+          ? [...(this.pmRawResults.get(node.id) ?? [])]
+          : undefined,
+      serviceUrl: node.type === 'pm' ? node.serviceUrl : undefined,
+      children,
+    };
+  }
+
+  private copySelectedNodes(): void {
+    if (this.busy) return;
+    if (this.selectedNodeIds.length === 0) {
+      this.showToast(t('toast.noExportNode'), 'error');
+      return;
+    }
+    const bodies = this.clipboardBodyMap();
+    const items = this.topLevelNodeIds(this.selectedNodeIds)
+      .map((id) => this.tree.get(id))
+      .filter((node): node is TreeNode => Boolean(node))
+      .map((node) => this.captureClipboardNode(node, bodies));
+    if (items.length === 0) return;
+    this.nodeClipboard = { items, mode: 'copy' };
+    this.showToast(t('toast.nodesCopied', { count: items.length }));
+  }
+
+  private cutSelectedNodes(): void {
+    if (this.isMutationBlocked()) return;
+    if (this.selectedNodeIds.length === 0) {
+      this.showToast(t('toast.noExportNode'), 'error');
+      return;
+    }
+    const bodies = this.clipboardBodyMap();
+    const items = this.topLevelNodeIds(this.selectedNodeIds)
+      .map((id) => this.tree.get(id))
+      .filter((node): node is TreeNode => Boolean(node))
+      .map((node) => this.captureClipboardNode(node, bodies));
+    if (items.length === 0) return;
+    this.nodeClipboard = { items, mode: 'cut' };
+    this.deleteNodes(this.selectedNodeIds, 'toast.nodesCut');
+  }
+
+  private pasteNodes(): void {
+    const clipboard = this.nodeClipboard;
+    if (!clipboard || clipboard.items.length === 0) {
+      this.showToast(t('toast.nodesClipboardEmpty'), 'error');
+      return;
+    }
+    if (this.isMutationBlocked()) return;
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    const parentId = this.tree.creationParent(this.selectedNodeId);
+    const createdIds = clipboard.items.map((item) =>
+      this.pasteClipboardNode(item, parentId),
+    );
+    for (const id of createdIds) this.tree.expandAncestors(id);
+    this.applyNodeSelection(createdIds);
+    this.clearSubSelections();
+    this.syncScene(false);
+    this.renderPanels();
+    this.commitHistory(before);
+    this.showToast(t('toast.nodesPasted', { count: createdIds.length }));
+  }
+
+  private pasteClipboardNode(item: ClipboardNode, parentId: string | null): string {
+    if (item.kind === 'folder') {
+      const folder = this.tree.createFolder(item.name, parentId);
+      folder.visible = item.visible;
+      folder.expanded = item.expanded;
+      for (const child of item.children) this.pasteClipboardNode(child, folder.id);
+      return folder.id;
+    }
+
+    const bodyIds = item.bodies.map(
+      (body) => this.client.createBody(body.shape, body.name).info.id,
+    );
+    const node =
+      item.kind === 'pm'
+        ? this.tree.createPm(
+            item.name,
+            parentId,
+            item.script,
+            bodyIds,
+            item.color,
+            item.serviceUrl ?? null,
+          )
+        : item.kind === 'sketch'
+          ? this.tree.createSketch(
+              item.name,
+              parentId,
+              item.script,
+              bodyIds,
+              item.color,
+            )
+          : item.kind === 'reference'
+            ? this.tree.createReference(
+                item.name,
+                parentId,
+                item.script,
+                bodyIds,
+                item.color,
+              )
+            : this.tree.createGeometry(
+                item.name,
+                parentId,
+                item.script,
+                bodyIds,
+                item.color,
+              );
+    node.visible = item.visible;
+    node.opacity = item.opacity;
+    node.primitiveVisible = Object.fromEntries(bodyIds.map((id) => [id, true]));
+    if (node.type === 'pm' && item.pmResults) {
+      this.rememberPmResults(node.id, item.pmResults);
+    }
+    return node.id;
+  }
+
+  private selectNode(id: string): void {
+    if (!this.tree.get(id)) return;
+    this.setNodeSelection([id]);
+  }
+
+  /**
+   * Replace the tree selection. The first id is the primary selection used by
+   * single-target operations; all ids get the active row style.
+   */
+  private setNodeSelection(ids: string[]): void {
+    this.applyNodeSelection(ids);
+    this.clearSubSelections();
+    this.renderPanels();
+  }
+
+  /** Drop primitive / pick selections tied to the previous tree node. */
+  private clearSubSelections(): void {
+    this.selectedPrimitiveId = null;
+    this.selectedPrimitiveIds = [];
+    this.selectedPickId = null;
+    this.selectedPickIds = [];
+    this.selectedPickCategory = null;
+  }
+
+  /** Update the selection order without rendering or touching pick state. */
+  private applyNodeSelection(ids: string[]): void {
+    const unique = [...new Set(ids)].filter((id) => Boolean(this.tree.get(id)));
+    this.selectedNodeIds = unique;
+    this.selectedNodeId = unique[0] ?? null;
+    this.selectionAnchorId = unique[0] ?? null;
+  }
+
+  /** Flatten the visible tree in display order (for Shift range selection). */
+  private visibleNodeIds(): string[] {
+    const ids: string[] = [];
+    const visit = (nodes: TreeNode[]): void => {
+      for (const node of nodes) {
+        ids.push(node.id);
+        if (node.type === 'folder' && node.expanded) {
+          visit(this.tree.children(node.id));
+        }
+      }
+    };
+    visit(this.tree.roots());
+    return ids;
+  }
+
+  /** Remove descendants when an ancestor is also selected. */
+  private topLevelNodeIds(ids: string[]): string[] {
+    const selected = new Set(ids);
+    return ids.filter((id) => {
+      let parentId = this.tree.get(id)?.parentId ?? null;
+      while (parentId) {
+        if (selected.has(parentId)) return false;
+        parentId = this.tree.get(parentId)?.parentId ?? null;
+      }
+      return true;
+    });
+  }
+
+  private selectPrimitive(bodyId: string, additive = false): void {
+    if (!this.bodies.has(bodyId)) return;
+    if (additive) {
+      this.selectedPrimitiveIds = this.selectedPrimitiveIds.includes(bodyId)
+        ? this.selectedPrimitiveIds.filter((id) => id !== bodyId)
+        : [...this.selectedPrimitiveIds, bodyId];
+    } else {
+      this.selectedPrimitiveIds = [bodyId];
+    }
+    this.applyPrimitiveSelection();
+  }
+
+  /** Shift-click selects the visible primitive range from the primary row. */
+  private selectPrimitiveRange(bodyId: string): void {
+    const node = this.tree.getScriptNode(this.selectedNodeId);
+    if (!node) return;
+    const ids = node.bodyIds.filter((id) => this.bodies.has(id));
+    if (!ids.includes(bodyId)) return;
+    const anchor = this.selectedPrimitiveId ?? ids[0];
+    const from = ids.indexOf(anchor);
+    const to = ids.indexOf(bodyId);
+    if (from < 0 || to < 0) {
+      this.selectPrimitive(bodyId);
+      return;
+    }
+    this.selectedPrimitiveIds = ids.slice(
+      Math.min(from, to),
+      Math.max(from, to) + 1,
+    );
+    this.applyPrimitiveSelection();
+  }
+
+  private applyPrimitiveSelection(): void {
+    this.selectedPrimitiveId = this.selectedPrimitiveIds[0] ?? null;
+    this.selectedPickId = null;
+    this.selectedPickIds = [];
+    this.selectedPickCategory = null;
+    this.viewer.setSelections(
+      this.selectedPrimitiveIds.map((bodyId) => ({ mode: 'body' as const, bodyId })),
+    );
+    this.renderPanels();
+  }
+
+  private toggleNodeVisibility(id: string): void {
+    if (this.isMutationBlocked()) return;
+    const node = this.tree.get(id);
+    if (!node) return;
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    node.visible = !node.visible;
+    this.refreshBodyAppearance();
+    this.renderTree();
+    this.renderPrimitiveList();
+    this.renderInspector();
+    this.updateInspectorStatus();
+    this.commitHistory(before);
+  }
+
+  private togglePrimitiveVisibility(bodyId: string): void {
+    if (this.isMutationBlocked()) return;
+    const node = this.tree.nodeForBody(bodyId);
+    if (!node) return;
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    const next = node.primitiveVisible[bodyId] === false;
+    node.primitiveVisible[bodyId] = next;
+    this.refreshBodyAppearance();
+    this.renderPrimitiveList();
+    this.renderInspector();
+    this.updateInspectorStatus();
+    this.commitHistory(before);
+  }
+
+  private refreshBodyAppearance(): void {
+    for (const scriptNode of this.allScriptNodes()) {
+      for (const bodyId of scriptNode.bodyIds) {
+        if (!this.bodies.has(bodyId)) continue;
+        this.viewer.setBodyColor(bodyId, scriptNode.color);
+        this.viewer.setBodyOpacity(bodyId, scriptNode.opacity);
+        this.viewer.setBodyVisible(
+          bodyId,
+          this.tree.visiblePrimitive(scriptNode, bodyId),
+        );
+      }
+    }
+    // Visibility changes alter what Fit View frames and how far the camera may
+    // zoom, so keep the adaptive range in sync.
+    this.viewer.refreshRange();
+  }
+
+  private allScriptNodes(): ScriptNode[] {
+    const result: ScriptNode[] = [];
+    const visit = (nodes: TreeNode[]): void => {
+      for (const node of nodes) {
+        if (node.type !== 'folder') result.push(node);
+        else visit(this.tree.children(node.id));
+      }
+    };
+    visit(this.tree.roots());
+    return result;
+  }
+
+  // ---------- tree DOM events ----------
+
+  private onTreeClick = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>('[data-node-id]');
+    if (!row) return;
+    const id = row.dataset.nodeId;
+    if (!id) return;
+
+    const actionEl = target.closest<HTMLElement>('[data-action]');
+    const action = actionEl?.dataset.action;
+
+    if (action === 'toggle') {
+      const node = this.tree.get(id);
+      if (node?.type === 'folder') {
+        node.expanded = !node.expanded;
+        this.renderTree();
+      }
+      return;
+    }
+    if (action === 'visible') {
+      this.toggleNodeVisibility(id);
+      return;
+    }
+    if (action === 'edit') {
+      const node = this.tree.getScriptNode(id);
+      if (node) this.openEditEditor(node);
+      return;
+    }
+    if (action === 'delete') {
+      this.deleteNode(id);
+      return;
+    }
+    if (action === 'color' || action === 'opacity') return;
+
+    const node = this.tree.get(id);
+    // Re-rendering the tree on the first click replaces the row, so the
+    // browser may never deliver a native `dblclick`. The second click still
+    // carries `detail === 2`, which is what a real double-click produces.
+    if (
+      event.detail >= 2 &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (node?.type === 'pm' || node?.type === 'sketch')
+    ) {
+      if (node.type === 'pm') this.openPmNodeDetails(id);
+      else this.openSketchNodeById(id);
+      return;
+    }
+    if (node?.type === 'folder') this.tree.expandAncestors(node.id);
+
+    if (event.shiftKey) {
+      const order = this.visibleNodeIds();
+      const anchor = this.selectionAnchorId ?? this.selectedNodeId ?? id;
+      const from = order.indexOf(anchor);
+      const to = order.indexOf(id);
+      if (from >= 0 && to >= 0) {
+        const start = Math.min(from, to);
+        const end = Math.max(from, to);
+        this.applyNodeSelection(order.slice(start, end + 1));
+        this.selectionAnchorId = anchor;
+        this.clearSubSelections();
+        this.renderPanels();
+      } else {
+        this.setNodeSelection([id]);
+      }
+      return;
+    }
+
+    if (event.ctrlKey || event.metaKey) {
+      const anchor = this.selectionAnchorId;
+      const ids = this.selectedNodeIds.includes(id)
+        ? this.selectedNodeIds.filter((candidate) => candidate !== id)
+        : [...this.selectedNodeIds, id];
+      this.applyNodeSelection(ids);
+      this.selectionAnchorId =
+        anchor && ids.includes(anchor) ? anchor : (ids[0] ?? null);
+      this.clearSubSelections();
+      this.renderPanels();
+      return;
+    }
+
+    this.selectNode(id);
+  };
+
+  private onTreeDoubleClick = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement;
+    if (target.closest('[data-action]')) return;
+    const row = target.closest<HTMLElement>('[data-node-id]');
+    const id = row?.dataset.nodeId;
+    if (!id) return;
+    const node = this.tree.getScriptNode(id);
+    if (!node || (node.type !== 'pm' && node.type !== 'sketch')) return;
+    event.preventDefault();
+    if (node.type === 'pm') this.openPmNodeDetails(id);
+    else this.openSketchNodeById(id);
+  };
+
+  // ---------- workspace persistence ----------
+
+  private workspaceStorage(): WorkspaceStorage {
+    return createWorkspaceStorage(this.filebrowserSession);
+  }
+
+  private joinWorkspacePath(directory: string, name: string): string {
+    return directory ? `${directory}/${name}` : name;
+  }
+
+  private openSaveToWorkspace(nodes: TreeNode[]): void {
+    if (!this.ready || this.isMutationBlocked()) return;
+    const storage = this.workspaceStorage();
+    this.workspaceDialog.open({
+      mode: 'save',
+      storage,
+      onConfirm: async ({ directory }: WorkspaceDialogResult) => {
+        await this.saveNodesToWorkspace(nodes, directory, storage);
+      },
+    });
+  }
+
+  private async saveNodesToWorkspace(
+    nodes: TreeNode[],
+    directory: string,
+    storage: WorkspaceStorage,
+  ): Promise<void> {
+    let saved = 0;
+    let skipped = 0;
+    try {
+      const listing = await storage.list(directory);
+      const existing = new Set(listing.entries.map((entry) => entry.name));
+      for (const node of nodes) {
+        if (node.type === 'reference') {
+          skipped += 1;
+          continue;
+        }
+        if (node.type === 'folder') {
+          const result = await this.writeWorkspaceFolderNode(
+            node,
+            directory,
+            storage,
+            existing,
+          );
+          saved += result.count;
+        } else {
+          const entry = await this.writeWorkspaceNodeFile(
+            node,
+            directory,
+            storage,
+            existing,
+          );
+          if (entry) saved += 1;
+          else skipped += 1;
+        }
+      }
+    } catch (error) {
+      this.logPanel.fail('export', error, 'Geometry-tree workspace save failed');
+      throw error;
+    }
+    this.logPanel.info(
+      'export',
+      `Saved ${saved} geometry-tree item(s) to ${storage.mode}:${
+        directory || '/'
+      }${skipped ? `; skipped ${skipped} reference node(s)` : ''}`,
+    );
+    this.showToast(
+      t('toast.workspaceSaved', {
+        count: saved,
+        skipped,
+      }),
+    );
+  }
+
+  private async writeWorkspaceNodeFile(
+    node: TreeNode,
+    directory: string,
+    storage: WorkspaceStorage,
+    existing: Set<string>,
+  ): Promise<string | null> {
+    const document = toWorkspaceNodeDocument(node);
+    if (!document) return null;
+    const fileName = uniqueWorkspaceName(existing, node.name, '.json');
+    const result = await storage.write(
+      this.joinWorkspacePath(directory, fileName),
+      JSON.stringify(document, null, 2),
+      'application/json',
+    );
+    existing.add(result.name);
+    return result.name;
+  }
+
+  private async writeWorkspaceFolderNode(
+    node: TreeNode,
+    directory: string,
+    storage: WorkspaceStorage,
+    existing: Set<string>,
+  ): Promise<{ entry: string; count: number }> {
+    if (node.type !== 'folder') {
+      throw new Error('Only folders can be written as workspace folders');
+    }
+    const dirName = uniqueWorkspaceName(existing, node.name);
+    existing.add(dirName);
+    const folderPath = this.joinWorkspacePath(directory, dirName);
+    await storage.mkdir(folderPath);
+    const childNames = new Set<string>();
+    const children: WorkspaceFolderChild[] = [];
+    let count = 1;
+    for (const child of this.tree.children(node.id)) {
+      if (child.type === 'reference') continue;
+      if (child.type === 'folder') {
+        const result = await this.writeWorkspaceFolderNode(
+          child,
+          folderPath,
+          storage,
+          childNames,
+        );
+        children.push({
+          name: child.name,
+          entry: result.entry,
+          kind: 'folder',
+        });
+        count += result.count;
+      } else {
+        const entry = await this.writeWorkspaceNodeFile(
+          child,
+          folderPath,
+          storage,
+          childNames,
+        );
+        if (!entry) continue;
+        children.push({ name: child.name, entry, kind: 'node' });
+        count += 1;
+      }
+    }
+    const manifest: WorkspaceFolderManifest = {
+      format: WORKSPACE_TREE_FORMAT,
+      version: WORKSPACE_TREE_VERSION,
+      kind: 'folder',
+      name: node.name,
+      visible: node.visible,
+      expanded: node.expanded,
+      children,
+    };
+    const manifestResult = await storage.write(
+      this.joinWorkspacePath(folderPath, WORKSPACE_FOLDER_MANIFEST),
+      JSON.stringify(manifest, null, 2),
+      'application/json',
+    );
+    if (manifestResult.name !== WORKSPACE_FOLDER_MANIFEST) {
+      throw new Error(
+        `Could not store ${WORKSPACE_FOLDER_MANIFEST}; the workspace returned "${manifestResult.name}"`,
+      );
+    }
+    return { entry: dirName, count };
+  }
+
+  private openLoadFromWorkspace(): void {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return;
+    const selected = this.selectedNodeId
+      ? this.tree.get(this.selectedNodeId)
+      : null;
+    const parentId = selected?.type === 'folder' ? selected.id : null;
+    const storage = this.workspaceStorage();
+    this.workspaceDialog.open({
+      mode: 'load',
+      storage,
+      onConfirm: async ({ selection }: WorkspaceDialogResult) => {
+        await this.loadWorkspaceSelection(selection, parentId, storage);
+      },
+    });
+  }
+
+  private async readWorkspaceNodeFile(
+    entry: WorkspaceEntry,
+    storage: WorkspaceStorage,
+  ): Promise<LoadedWorkspaceNode> {
+    const blob = await storage.read(entry.path);
+    const fallbackName = entry.name.replace(/\.json$/i, '');
+    return {
+      kind: 'node',
+      document: parseWorkspaceNodeDocument(await blob.text(), fallbackName),
+    };
+  }
+
+  private async readWorkspaceFolder(
+    directory: string,
+    fallbackName: string,
+    storage: WorkspaceStorage,
+  ): Promise<LoadedWorkspaceNode> {
+    try {
+      const manifestBlob = await storage.read(
+        this.joinWorkspacePath(directory, WORKSPACE_FOLDER_MANIFEST),
+      );
+      const manifest = parseWorkspaceFolderManifest(
+        await manifestBlob.text(),
+        fallbackName,
+      );
+      const children: LoadedWorkspaceNode[] = [];
+      for (const child of manifest.children) {
+        const childPath = this.joinWorkspacePath(directory, child.entry);
+        if (child.kind === 'folder') {
+          children.push(await this.readWorkspaceFolder(childPath, child.name, storage));
+          continue;
+        }
+        const blob = await storage.read(childPath);
+        children.push({
+          kind: 'node',
+          document: parseWorkspaceNodeDocument(
+            await blob.text(),
+            child.name.replace(/\.json$/i, ''),
+          ),
+        });
+      }
+      return {
+        kind: 'folder',
+        name: manifest.name,
+        visible: manifest.visible,
+        expanded: manifest.expanded,
+        children,
+      };
+    } catch {
+      // A normal workspace directory (for example a folder where several node
+      // files were saved independently) has no manifest. Treat its JSON files
+      // and subdirectories as a folder; unrelated JSON files are skipped.
+      const listing = await storage.list(directory);
+      const children: LoadedWorkspaceNode[] = [];
+      for (const entry of listing.entries) {
+        if (entry.type === 'directory') {
+          children.push(await this.readWorkspaceFolder(entry.path, entry.name, storage));
+          continue;
+        }
+        if (entry.type !== 'file' || entry.extension.toLowerCase() !== 'json') {
+          continue;
+        }
+        try {
+          children.push(await this.readWorkspaceNodeFile(entry, storage));
+        } catch (readError) {
+          this.logPanel.debug(
+            'workspace',
+            `Skipped "${entry.path}" while loading a folder: ${
+              readError instanceof Error ? readError.message : String(readError)
+            }`,
+          );
+        }
+      }
+      return {
+        kind: 'folder',
+        name: fallbackName,
+        visible: true,
+        expanded: true,
+        children,
+      };
+    }
+  }
+
+  private async loadWorkspaceSelection(
+    selection: WorkspaceEntry[],
+    parentId: string | null,
+    storage: WorkspaceStorage,
+  ): Promise<void> {
+    if (selection.length === 0) return;
+    const loaded: LoadedWorkspaceNode[] = [];
+    for (const entry of selection) {
+      if (entry.type === 'directory') {
+        loaded.push(await this.readWorkspaceFolder(entry.path, entry.name, storage));
+      } else if (entry.type === 'file') {
+        loaded.push(await this.readWorkspaceNodeFile(entry, storage));
+      }
+    }
+    if (loaded.length === 0) return;
+    const parent = parentId ? this.tree.get(parentId) : null;
+    const mountId = parent?.type === 'folder' ? parent.id : null;
+    this.busy = true;
+    this.updateHistoryUI();
+    try {
+      const before = this.captureSnapshot();
+      const pmIds: string[] = [];
+      const created: string[] = [];
+      for (const node of loaded) {
+        const id = await this.createLoadedWorkspaceNode(node, mountId, pmIds);
+        if (id) created.push(id);
+      }
+      if (mountId) this.tree.expandAncestors(mountId);
+      this.applyNodeSelection(created);
+      this.clearSubSelections();
+      this.syncScene(true);
+      this.renderPanels();
+      this.updateEmptyState();
+      this.commitHistory(before);
+      this.logPanel.info(
+        'import',
+        `Loaded ${created.length} geometry-tree item(s) from ${storage.mode}`,
+      );
+      this.showToast(t('toast.workspaceLoaded', { count: created.length }));
+      if (this.bodies.size > 0) requestAnimationFrame(() => this.viewer.fit(true));
+      if (pmIds.length > 0) void this.rebuildPmBodies(pmIds, 'import');
+    } catch (error) {
+      this.logPanel.fail('import', error, 'Geometry-tree workspace load failed');
+      throw error;
+    } finally {
+      this.busy = false;
+      this.updateHistoryUI();
+    }
+  }
+
+  private async createLoadedWorkspaceNode(
+    loaded: LoadedWorkspaceNode,
+    parentId: string | null,
+    pmIds: string[],
+  ): Promise<string | null> {
+    if (loaded.kind === 'folder') {
+      const folder = this.tree.createFolder(loaded.name, parentId);
+      folder.visible = loaded.visible;
+      folder.expanded = loaded.expanded;
+      for (const child of loaded.children) {
+        await this.createLoadedWorkspaceNode(child, folder.id, pmIds);
+      }
+      return folder.id;
+    }
+    const document = loaded.document;
+    if (document.kind === 'pm') {
+      const node = this.tree.createPm(
+        document.name,
+        parentId,
+        document.script,
+        [],
+        document.color,
+        document.pmServiceUrl ?? null,
+      );
+      node.opacity = document.opacity;
+      node.visible = document.visible;
+      pmIds.push(node.id);
+      return node.id;
+    }
+    let bodyIds: string[] = [];
+    try {
+      const evaluated = await this.evaluateNodeScript(
+        document.kind,
+        document.script,
+        undefined,
+        undefined,
+        document.name,
+      );
+      bodyIds = await this.registerEvaluatedBodies(document.kind, evaluated);
+    } catch (error) {
+      this.logPanel.warn(
+        'import',
+        `Loaded ${document.kind} node "${document.name}" without bodies: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    const node =
+      document.kind === 'sketch'
+        ? this.tree.createSketch(
+            document.name,
+            parentId,
+            document.script,
+            bodyIds,
+            document.color,
+          )
+        : this.tree.createGeometry(
+            document.name,
+            parentId,
+            document.script,
+            bodyIds,
+            document.color,
+          );
+    node.opacity = document.opacity;
+    node.visible = document.visible;
+    return node.id;
+  }
+
+  private onTreeContextMenu = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>('[data-node-id]');
+    const id = row?.dataset.nodeId;
+    if (!id) return;
+    const rowNode = this.tree.get(id);
+    if (!rowNode) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    // Right-clicking an unselected row selects it; right-clicking inside an
+    // existing multi-selection keeps that selection. Single-target actions use
+    // the first selected node.
+    if (!this.selectedNodeIds.includes(id)) {
+      this.selectNode(id);
+    } else {
+      this.selectedNodeId = this.selectedNodeIds[0] ?? null;
+      this.renderPanels();
+    }
+
+    const primary = this.tree.get(this.selectedNodeId);
+    const pmNode = primary?.type === 'pm' ? primary : null;
+    const count = this.selectedNodeIds.length;
+    const badge = count > 1 ? String(count) : undefined;
+    const savableNodes = this.topLevelNodeIds(this.selectedNodeIds)
+      .map((selectedId) => this.tree.get(selectedId))
+      .filter(
+        (node): node is TreeNode =>
+          node !== null && node.type !== 'reference',
+      );
+    const items: ContextMenuItem[] = [];
+
+    if (pmNode) {
+      items.push(
+        {
+          id: 'expand-pm-node',
+          label: t('tree.pmExpand'),
+          icon: 'chevronDown',
+          disabled: this.busy,
+          action: () => this.openFeatureTreeFor(pmNode.id),
+        },
+        {
+          id: 'execute-pm-node',
+          label: t('tree.pmExecute'),
+          icon: 'play',
+          badge: 'PM',
+          disabled: this.isMutationBlocked() || !this.ready,
+          action: () => void this.executePmNode(pmNode),
+        },
+        {
+          id: 'show-pm-results',
+          label: t('tree.pmResults'),
+          icon: 'layers',
+          disabled: this.busy,
+          action: () => this.showPmResults(pmNode.id),
+        },
+      );
+      if (pmCreatorTypeFromScript(pmNode.script) === 'PlanegcsScript') {
+        items.push({
+          id: 'edit-pm-sketch',
+          label: t('tree.pmSketchEdit'),
+          icon: 'sketch',
+          badge: 'SKETCH',
+          disabled: this.isMutationBlocked() || !this.ready,
+          action: () => this.openPlanegcsSketch(pmNode),
+        });
+      }
+    }
+
+    if (primary?.type === 'reference') {
+      const referenceNode = primary;
+      items.push({
+        id: 'replace-reference-model',
+        label: t('tree.referenceReplace'),
+        icon: 'upload',
+        badge: 'CAD',
+        disabled: this.isMutationBlocked() || !this.ready,
+        action: () => this.pickReferenceFile(referenceNode),
+      });
+    }
+
+    if (primary?.type === 'sketch') {
+      const sketchNode = primary;
+      items.push(
+        {
+          id: 'edit-sketch',
+          label: t('tree.sketchEdit'),
+          icon: 'sketch',
+          disabled: this.isMutationBlocked(),
+          action: () => this.openSketchNodeById(sketchNode.id),
+        },
+        {
+          id: 'edit-sketch-script',
+          label: t('tree.sketchScript'),
+          icon: 'edit',
+          disabled: this.isMutationBlocked(),
+          action: () => this.openEditEditor(sketchNode),
+        },
+        {
+          id: 'sketch-generate-pm',
+          label: t('tree.sketchGeneratePm'),
+          icon: 'pm',
+          badge: 'PM',
+          disabled: this.isMutationBlocked() || !this.ready,
+          action: () => void this.generatePmFromSketch(sketchNode),
+        },
+      );
+    }
+
+    if (savableNodes.length > 0) {
+      items.push({
+        id: 'save-to-workspace',
+        label: t('tree.saveWorkspace'),
+        icon: 'save',
+        badge:
+          savableNodes.length > 1 ? String(savableNodes.length) : undefined,
+        separatorBefore: items.length > 0,
+        disabled: this.isMutationBlocked() || !this.ready,
+        action: () => this.openSaveToWorkspace(savableNodes),
+      });
+    }
+
+    items.push(
+      {
+        id: 'copy-nodes',
+        label: t('tree.copy'),
+        icon: 'copy',
+        badge,
+        separatorBefore: items.length > 0,
+        action: () => this.copySelectedNodes(),
+      },
+      {
+        id: 'cut-nodes',
+        label: t('tree.cut'),
+        icon: 'cut',
+        disabled: this.isMutationBlocked(),
+        action: () => this.cutSelectedNodes(),
+      },
+      {
+        id: 'paste-nodes',
+        label: t('tree.paste'),
+        icon: 'clipboard',
+        badge: this.nodeClipboard ? String(this.nodeClipboard.items.length) : undefined,
+        disabled: this.isMutationBlocked() || !this.nodeClipboard,
+        action: () => this.pasteNodes(),
+      },
+      {
+        id: 'toggle-node-visibility',
+        label: t('tree.toggleSelected'),
+        icon: 'eye',
+        badge,
+        separatorBefore: true,
+        disabled: this.isMutationBlocked(),
+        action: () => this.toggleSelectedNodesVisibility(),
+      },
+      {
+        id: 'delete-nodes',
+        label: t('tree.deleteNodes'),
+        icon: 'trash',
+        badge,
+        danger: true,
+        disabled: this.isMutationBlocked(),
+        action: () => this.deleteNodes([...this.selectedNodeIds]),
+      },
+    );
+
+    const anchor = this.treeHost.querySelector<HTMLElement>(
+      `[data-node-id="${id}"]`,
+    );
+    this.pmNodeMenu.open(event.clientX, event.clientY, items, { anchor });
+  };
+
+  private onTreeColorInput = (event: Event): void => {
+    const input = event.target as HTMLElement | null;
+    if (!(input instanceof HTMLInputElement) || input.dataset.action !== 'color') return;
+    if (this.isMutationBlocked()) return;
+    const row = input.closest<HTMLElement>('[data-node-id]');
+    const id = row?.dataset.nodeId;
+    if (!id) return;
+    const node = this.tree.getScriptNode(id);
+    if (!node) return;
+    this.beginAppearanceSession(node);
+    node.color = input.value;
+    this.refreshBodyAppearance();
+    this.renderPrimitiveList();
+    this.renderInspector();
+  };
+
+  private onTreeOpacityInput = (event: Event): void => {
+    const input = event.target as HTMLElement | null;
+    if (!(input instanceof HTMLInputElement) || input.dataset.action !== 'opacity') return;
+    if (this.isMutationBlocked()) return;
+    const row = input.closest<HTMLElement>('[data-node-id]');
+    const id = row?.dataset.nodeId;
+    if (!id) return;
+    const node = this.tree.getScriptNode(id);
+    if (!node) return;
+    this.beginAppearanceSession(node);
+    const percent = Number(input.value);
+    node.opacity = Number.isFinite(percent)
+      ? Math.min(1, Math.max(0, percent / 100))
+      : 1;
+    const value = row.querySelector<HTMLElement>('.tree-appearance-value');
+    if (value) value.textContent = `${Math.round(node.opacity * 100)}%`;
+    this.refreshBodyAppearance();
+    this.renderPrimitiveList();
+    this.renderInspector();
+  };
+
+  private onTreeOpacityCommit = (event: Event): void => {
+    const input = event.target as HTMLElement | null;
+    if (!(input instanceof HTMLInputElement) || input.dataset.action !== 'opacity') return;
+    this.flushAppearanceSession();
+    this.renderTree();
+  };
+
+  private onTreeColorCommit = (event: Event): void => {
+    const input = event.target as HTMLElement | null;
+    if (!(input instanceof HTMLInputElement) || input.dataset.action !== 'color') return;
+    this.flushAppearanceSession();
+    this.renderTree();
+  };
+
+  private onPrimitiveClick = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>('[data-body-id]');
+    const bodyId = row?.dataset.bodyId;
+    if (!bodyId) return;
+    if (target.closest('[data-action="toggle-primitive"]')) {
+      this.togglePrimitiveVisibility(bodyId);
+      return;
+    }
+    if (event.shiftKey) {
+      this.selectPrimitiveRange(bodyId);
+      return;
+    }
+    this.selectPrimitive(bodyId, event.ctrlKey || event.metaKey);
+  };
+
+  // ---------- pick tree ----------
+
+  private onPickTreeClick = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement;
+    const category = target.closest<HTMLElement>('[data-category]');
+    if (category) {
+      const mode = category.dataset.category as PickCategory | undefined;
+      if (!mode) return;
+      if (this.expandedCategories.has(mode)) this.expandedCategories.delete(mode);
+      else this.expandedCategories.add(mode);
+      // A category selection stands for every pick in the group; the advanced
+      // PM settings dialog reads it that way when adding vertices.
+      this.selectedPickCategory = mode;
+      this.selectedPickIds = [];
+      this.selectedPickId = null;
+      this.viewer.setSelections(
+        this.picks
+          .filter((entry) => entry.pick.mode === mode)
+          .map((entry) => entry.pick),
+      );
+      this.renderPanels();
+      return;
+    }
+
+    const row = target.closest<HTMLElement>('[data-pick-id]');
+    const pickId = row?.dataset.pickId;
+    if (!pickId) return;
+    const entry = this.picks.find((candidate) => candidate.id === pickId);
+    if (!entry) return;
+
+    if (event.ctrlKey || event.metaKey) {
+      this.selectedPickIds = this.selectedPickIds.includes(entry.id)
+        ? this.selectedPickIds.filter((id) => id !== entry.id)
+        : [...this.selectedPickIds, entry.id];
+    } else {
+      this.selectedPickIds = [entry.id];
+    }
+    this.selectedPickId = this.selectedPickIds[0] ?? null;
+    this.selectedPickCategory = null;
+    this.expandedCategories.add(entry.pick.mode);
+    const owner = this.tree.nodeForBody(entry.pick.bodyId);
+    if (owner) {
+      this.applyNodeSelection([owner.id]);
+      this.selectedPrimitiveId = entry.pick.bodyId;
+      this.selectedPrimitiveIds = [entry.pick.bodyId];
+      this.tree.expandAncestors(owner.id);
+    }
+    this.viewer.setSelections(
+      this.selectedPickIds
+        .map((id) => this.picks.find((candidate) => candidate.id === id)?.pick)
+        .filter((pick): pick is PickResult => Boolean(pick)),
+    );
+    this.observeSketchPlanePicks();
+    this.renderPanels();
+  };
+
+  private clearPicks(): void {
+    if (this.picks.length === 0) return;
+    this.logPanel.debug('viewer', `Cleared ${this.picks.length} picked object(s)`);
+    this.picks = [];
+    this.selectedPickId = null;
+    this.selectedPickIds = [];
+    this.selectedPickCategory = null;
+    this.viewer.clearSelection();
+    this.renderPanels();
+    this.showToast(t('toast.pickCleared'));
+  }
+
+  private removePick(entryId: string): void {
+    this.picks = this.picks.filter((entry) => entry.id !== entryId);
+    this.selectedPickIds = this.selectedPickIds.filter((id) => id !== entryId);
+    this.selectedPickId = this.selectedPickIds[0] ?? null;
+    if (
+      this.selectedPickCategory &&
+      !this.picks.some((entry) => entry.pick.mode === this.selectedPickCategory)
+    ) {
+      this.selectedPickCategory = null;
+    }
+    const remaining = this.picks.map((entry) => entry.pick);
+    this.viewer.setSelections(remaining);
+    this.renderPanels();
+  }
+
+  // ---------- viewer callbacks ----------
+
+  private onHover = (pick: PickResult | null): void => {
+    this.hover = pick;
+    if (!this.selectedPickId && !this.selectedNodeId) {
+      this.renderInspector();
+      this.updateInspectorStatus();
+    }
+  };
+
+  private onSelect = (selections: PickResult[], origin: SelectionOrigin): void => {
+    if (origin !== 'user') return;
+    // A sketch plane was requested: the next face pick becomes the plane and
+    // does not enter the pick tree.
+    if (this.sketchPlanePicking) {
+      this.observeSketchPlaneSelection(selections);
+    }
+
+    const known = new Set(this.picks.map((entry) => entry.id));
+    let firstNew: string | null = null;
+    for (const pick of selections) {
+      const key = pickKey(pick);
+      if (known.has(key)) continue;
+      known.add(key);
+      this.picks.push({ id: key, pick });
+      if (!firstNew) firstNew = key;
+    }
+
+    this.selectedPickIds = selections.map((pick) => pickKey(pick));
+    this.selectedPickCategory = null;
+    if (firstNew) {
+      this.selectedPickId = firstNew;
+    } else if (selections.length > 0) {
+      this.selectedPickId = pickKey(selections[selections.length - 1]);
+    } else {
+      this.selectedPickId = null;
+    }
+
+    if (this.selectedPickId) {
+      const entry = this.picks.find((candidate) => candidate.id === this.selectedPickId);
+      if (entry) {
+        this.expandedCategories.add(entry.pick.mode);
+        const owner = this.tree.nodeForBody(entry.pick.bodyId);
+        if (owner) {
+          this.applyNodeSelection([owner.id]);
+          this.selectedPrimitiveId = entry.pick.bodyId;
+          this.selectedPrimitiveIds = [entry.pick.bodyId];
+          this.tree.expandAncestors(owner.id);
+        }
+      }
+    } else {
+      this.selectedPrimitiveIds = [];
+    }
+
+    this.renderPanels();
+  };
+
+  private onViewChange = (view: ViewName | null): void => {
+    this.activeView = view;
+    this.updateViewUI();
+  };
+
+  /**
+   * Viewport context menu. "Fit view" is built in; `registerViewerContextMenuItem`
+   * appends future viewport actions at runtime.
+   */
+  private onViewerContextMenu = (x: number, y: number): void => {
+    const items: ContextMenuItem[] = [
+      {
+        id: 'viewer-fit',
+        label: t('viewer.contextFit'),
+        icon: 'fit',
+        action: () => {
+          this.logPanel.debug('viewer', 'Fit view (viewport context menu)');
+          this.viewer.fit(true);
+        },
+      },
+    ];
+    for (const extra of this.viewerMenuItems) {
+      items.push({
+        id: extra.id,
+        label: t(extra.labelKey),
+        icon: extra.icon,
+        separatorBefore: extra.separatorBefore ?? false,
+        disabled: extra.disabled?.(),
+        action: extra.action,
+      });
+    }
+    this.viewerMenu.open(x, y, items);
+  };
+
+  private onLanguageChanged = (): void => {
+    this.featureMenu.close();
+    this.pmNodeMenu.close();
+    this.pmResultMenu.close();
+    this.viewerMenu.close();
+    this.updateHint();
+    this.updateModeUI();
+    this.renderPanels();
+    this.pmServicesPanel.refreshLanguage();
+    this.renderPmSettingsMode();
+    this.updatePmProgressUI();
+    this.logPanel.refreshLanguage();
+    this.viewer.setLanguage();
+    this.editor.refreshLanguage();
+    this.nameDialog.refreshLanguage();
+    this.confirmDialog.refreshLanguage();
+    this.resultViewer.refreshLanguage();
+    this.pmModelDialog.refreshLanguage();
+    this.pmSettingsDialog.refreshLanguage();
+    this.jsonValueDialog.refreshLanguage();
+    this.pmQuickEdit.refreshLanguage();
+    this.fillPmQuickPanels();
+    this.vtkViewer.refreshLanguage();
+    this.sketchEditor.refreshLanguage();
+    this.sketchPlaneDialog.refreshLanguage();
+    this.workspaceDialog.refreshLanguage();
+    this.assistantSettingsPanel?.refreshLanguage();
+    this.workspacePanel?.refreshLanguage();
+    this.assistantMount?.refreshLanguage();
+  };
+
+  // ---------- scene ----------
+
+  private syncScene(fit: boolean): void {
+    const scene = this.client.getScene();
+    this.bodies.clear();
+    for (const body of scene) this.bodies.set(body.info.id, body);
+    this.viewer.syncBodies(scene);
+    this.refreshBodyAppearance();
+
+    this.picks = this.picks.filter((entry) => this.bodies.has(entry.pick.bodyId));
+    const knownPickIds = new Set(this.picks.map((entry) => entry.id));
+    this.selectedPickIds = this.selectedPickIds.filter((id) => knownPickIds.has(id));
+    this.selectedPickId = this.selectedPickIds[0] ?? null;
+    if (
+      this.selectedPickCategory &&
+      !this.picks.some((entry) => entry.pick.mode === this.selectedPickCategory)
+    ) {
+      this.selectedPickCategory = null;
+    }
+    this.selectedPrimitiveIds = this.selectedPrimitiveIds.filter((id) =>
+      this.bodies.has(id),
+    );
+    this.selectedPrimitiveId = this.selectedPrimitiveIds[0] ?? null;
+    if (this.hover && !this.bodies.has(this.hover.bodyId)) this.hover = null;
+
+    this.updateStats();
+    this.updateEmptyState();
+    this.renderPanels();
+    if (fit) this.viewer.fit(true);
+  }
+
+  // ---------- rendering ----------
+
+  private renderPanels(): void {
+    this.renderTree();
+    this.renderPrimitiveList();
+    this.renderPickTree();
+    this.renderFeatureTree();
+    this.renderPmResults();
+    this.renderInspector();
+    this.pmQuickEdit.setTarget(this.quickEditTarget());
+    this.updateInspectorStatus();
+    this.updateFileMenu();
+    this.scheduleTreePersist();
+  }
+
+  /** The quick-edit panel follows exactly one selected PM node. */
+  private quickEditTarget(): PmQuickEditTarget | null {
+    if (this.selectedNodeIds.length !== 1) return null;
+    const node = this.tree.getScriptNode(this.selectedNodeIds[0]);
+    if (!node || node.type !== 'pm') return null;
+    return { id: node.id, name: node.name, script: node.script };
+  }
+
+  /**
+   * Apply the quick-edit document through the shared PM feature-edit path, so
+   * validation, auto-execute, history and error handling match the model tree.
+   */
+  private async applyPmQuickEdit(
+    nodeId: string,
+    document: PmFeatureCollection,
+  ): Promise<void> {
+    const node = this.tree.getScriptNode(nodeId);
+    if (!node || node.type !== 'pm') {
+      this.showToast(t('pmQuickEdit.nodeMissing'), 'error');
+      return;
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    this.logPanel.debug('pm', `Quick edit applied to PM node "${node.name}"`);
+    await this.applyFeatureDocument(node, document, null, 'toast.pmQuickEditApplied');
+  }
+
+  private renderTree(): void {
+    const rows: string[] = [];
+    const visit = (nodes: TreeNode[], depth: number): void => {
+      for (const node of nodes) {
+        rows.push(this.treeNodeMarkup(node, depth));
+        // Appearance editing sits in its own row below the selected node so it
+        // cannot interfere with double-clicking the node row itself.
+        if (
+          node.type !== 'folder' &&
+          this.selectedNodeIds.length === 1 &&
+          node.id === this.selectedNodeId
+        ) {
+          rows.push(this.treeAppearanceMarkup(node, depth));
+        }
+        if (node.type === 'folder' && node.expanded) {
+          visit(this.tree.children(node.id), depth + 1);
+        }
+      }
+    };
+    visit(this.tree.roots(), 0);
+
+    this.treeHost.innerHTML =
+      rows.length > 0
+        ? rows.join('')
+        : `<div class="panel-empty small">
+             <span class="panel-empty-title">${t('tree.empty')}</span>
+             <span class="panel-empty-hint">${t('tree.emptyHint')}</span>
+           </div>`;
+  }
+
+  private treeNodeMarkup(node: TreeNode, depth: number): string {
+    const active = this.selectedNodeIds.includes(node.id) ? ' is-active' : '';
+    const hidden = node.visible ? '' : ' is-hidden-node';
+    const isFolder = node.type === 'folder';
+    const effectiveHidden = this.tree.effectivelyVisible(node) ? '' : ' is-effectively-hidden';
+    const count = isFolder
+      ? this.tree.scriptNodes(node).length
+      : node.bodyIds.length;
+    const toggle = isFolder
+      ? `<button class="tree-toggle${node.expanded ? ' is-open' : ''}" type="button" data-action="toggle" aria-label="${node.expanded ? t('tree.collapse') : t('tree.expand')}"><span class="icon">${icon('chevron')}</span></button>`
+      : '<span class="tree-toggle tree-toggle-empty"></span>';
+    const color = isFolder
+      ? ''
+      : `<input class="tree-color" type="color" data-action="color" value="${node.color}" aria-label="${t('tree.color')}" title="${t('tree.color')}" />`;
+    const editTitle =
+      node.type === 'reference' ? t('tree.referenceReplace') : t('tree.edit');
+    const edit = isFolder
+      ? ''
+      : `<button class="row-icon" type="button" data-action="edit" title="${editTitle}" aria-label="${editTitle}"><span class="icon">${icon('edit')}</span></button>`;
+    const eye = `<button class="row-icon" type="button" data-action="visible" title="${t('tree.toggleVisible')}" aria-label="${t('tree.toggleVisible')}"><span class="icon">${icon(node.visible ? 'eye' : 'eyeOff')}</span></button>`;
+    const remove = `<button class="row-icon danger" type="button" data-action="delete" title="${t('tree.delete')}" aria-label="${t('tree.delete')}"><span class="icon">${icon('trash')}</span></button>`;
+
+    return `
+      <div class="tree-row${active}${hidden}${effectiveHidden}" data-node-id="${node.id}" style="padding-left:${6 + depth * 14}px">
+        ${toggle}
+        <span class="tree-type-icon">${
+          isFolder
+            ? icon(node.expanded ? 'folderOpen' : 'folder')
+            : node.type === 'pm'
+              ? renderPmIcon(
+                  resolvePmIconName(pmCreatorTypeFromScript(node.script)),
+                  'pm',
+                  resolvePmIconService(pmCreatorTypeFromScript(node.script)),
+                )
+              : node.type === 'reference'
+                ? icon('file')
+                : icon(node.type === 'sketch' ? 'sketch' : 'script')
+        }</span>
+        <span class="tree-name">${escapeHtml(node.name)}</span>
+        <span class="tree-badge">${count}</span>
+        ${color}
+        ${eye}
+        ${edit}
+        ${remove}
+      </div>`;
+  }
+
+  /** Inline opacity editor for the single selected script node. */
+  private treeAppearanceMarkup(node: ScriptNode, depth: number): string {
+    const percent = Math.round(node.opacity * 100);
+    return `
+      <div class="tree-appearance" data-node-id="${node.id}" style="padding-left:${6 + depth * 14 + 17 + 3}px">
+        <span class="tree-appearance-label">${t('tree.opacity')}</span>
+        <input class="tree-opacity" type="range" min="0" max="100" step="1" data-action="opacity" value="${percent}" aria-label="${t('tree.opacity')}" />
+        <span class="tree-appearance-value">${percent}%</span>
+      </div>`;
+  }
+
+  /**
+   * The parametric tree follows the PM node opened by double-click or the PM
+   * context menu, not the current geometry selection. Selection changes and
+   * background re-renders leave the open tree and its tab alone.
+   */
+  private renderFeatureTree(): void {
+    if (!this.featureStartupSettled) {
+      this.featureStartupSettled = true;
+      if (this.docks.getActivePanel('right')?.id === 'features') {
+        this.docks.activatePanel('inspector');
+      }
+    }
+
+    const node = this.tree.getScriptNode(this.featureNodeId);
+    const pmNode = node?.type === 'pm' ? node : null;
+
+    if (!pmNode) {
+      const hadFeatureNode = this.featureNodeId !== null;
+      this.featureNodeId = null;
+      this.featureMenu.close();
+      this.featureTree = null;
+      this.featureTreeError = null;
+      this.featureTreeKey = null;
+      this.featureView.setModel(null, null, null);
+      this.featureCount.textContent = '';
+      this.docks.setPanelBadge('features', '');
+      if (
+        hadFeatureNode &&
+        this.docks.getActivePanel('right')?.id === 'features'
+      ) {
+        this.docks.activatePanel('inspector');
+      }
+      return;
+    }
+
+    const key = `${pmNode.id}\u0000${pmNode.name}\u0000${pmNode.script}`;
+    if (key !== this.featureTreeKey) {
+      this.featureTreeKey = key;
+      this.featureMenu.close();
+      try {
+        this.featureTree = parsePmFeatureTree(pmNode.script, pmNode.id, pmNode.name);
+        this.featureTreeError = null;
+      } catch (error) {
+        this.featureTree = null;
+        this.featureTreeError = error;
+      }
+    }
+
+    this.featureView.setModel(
+      this.featureTree,
+      this.featureTreeError ? this.featureTreeErrorMessage(this.featureTreeError) : null,
+      key,
+    );
+    this.featureCount.textContent = this.featureTree
+      ? t('featureTree.count', { count: this.featureTree.featureCount })
+      : '';
+    this.docks.setPanelBadge(
+      'features',
+      this.featureTree ? String(this.featureTree.featureCount) : '',
+    );
+  }
+
+  private featureTreeErrorMessage(error: unknown): string {
+    if (!(error instanceof PmFeatureError)) {
+      return this.client.describeError(error);
+    }
+    switch (error.code) {
+      case 'json':
+        return t('featureTree.errorJson', { message: error.message });
+      case 'collection':
+        return t('featureTree.errorCollection', { message: error.message });
+      case 'feature':
+        return t('featureTree.errorFeature', { message: error.message });
+      default:
+        return error.message;
+    }
+  }
+
+  // ---------- PM execution results ----------
+
+  /**
+   * Render the captured raw `primitives[]` objects. Rows are independent of the
+   * geometry selection and keep the objects exactly as the service returned
+   * them; the only action is a read-only JSON viewer.
+   */
+  private renderPmResults(): void {
+    const active = new Set(this.selectedPmResultIds);
+    const rows = this.pmResultItems
+      .map((item, index) => {
+        const name = this.pmResultDisplayName(item, index);
+        const domainId =
+          typeof item.value.domain_id === 'string' ? item.value.domain_id.trim() : '';
+        const domainType =
+          typeof item.value.domain_type === 'string'
+            ? item.value.domain_type.trim()
+            : '';
+        const domainText = [domainId, domainType].filter(Boolean).join(' · ');
+        const hasBrep =
+          typeof item.value.brep === 'string' && item.value.brep.trim().length > 0;
+        const isActive = active.has(item.id);
+        return `
+          <div class="pm-result-row${isActive ? ' is-active' : ''}" role="option" aria-selected="${isActive}"
+            data-result-id="${escapeHtml(item.id)}" data-node-id="${escapeHtml(item.nodeId)}"
+            data-result-name="${escapeHtml(name)}" data-domain-id="${escapeHtml(domainId)}"
+            data-domain-type="${escapeHtml(domainType)}" data-has-brep="${hasBrep}">
+            <span class="pm-result-main">
+              <span class="pm-result-name">${escapeHtml(name)}</span>
+              <span class="pm-result-node">${escapeHtml(item.nodeName)}</span>
+            </span>
+            <span class="pm-result-meta">
+              <span class="pm-result-domain${domainText ? '' : ' is-empty'}">${
+                domainText ? escapeHtml(domainText) : t('pmResult.noDomain')
+              }</span>
+              <span class="pm-result-brep${hasBrep ? ' has-brep' : ' no-brep'}">${t(
+                hasBrep ? 'pmResult.hasBrep' : 'pmResult.noBrep',
+              )}</span>
+            </span>
+          </div>`;
+      })
+      .join('');
+
+    this.pmResultHost.innerHTML =
+      rows ||
+      `<div class="panel-empty small">
+         <span class="panel-empty-title">${t('pmResult.empty')}</span>
+         <span class="panel-empty-hint">${t('pmResult.emptyHint')}</span>
+       </div>`;
+    const count = this.pmResultItems.length;
+    this.pmResultCount.textContent = count > 0 ? String(count) : '';
+    this.docks.setPanelBadge('pm-results', count > 0 ? String(count) : '');
+  }
+
+  private pmResultDisplayName(item: PmResultItem, index: number): string {
+    const name = item.value.name;
+    if (typeof name === 'string' && name.trim()) return name.trim();
+    return `${item.nodeName} #${index + 1}`;
+  }
+
+  private onPmResultClick = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>('[data-result-id]');
+    const id = row?.dataset.resultId;
+    if (!id) return;
+    const order = this.pmResultItems.map((item) => item.id);
+    if (!order.includes(id)) return;
+
+    if (event.shiftKey) {
+      const anchor = this.pmResultAnchorId ?? this.selectedPmResultIds[0] ?? id;
+      const from = order.indexOf(anchor);
+      const to = order.indexOf(id);
+      if (from >= 0 && to >= 0) {
+        this.selectedPmResultIds = order.slice(
+          Math.min(from, to),
+          Math.max(from, to) + 1,
+        );
+        this.pmResultAnchorId = anchor;
+      } else {
+        this.selectedPmResultIds = [id];
+        this.pmResultAnchorId = id;
+      }
+    } else if (event.ctrlKey || event.metaKey) {
+      const anchor = this.pmResultAnchorId;
+      this.selectedPmResultIds = this.selectedPmResultIds.includes(id)
+        ? this.selectedPmResultIds.filter((candidate) => candidate !== id)
+        : [...this.selectedPmResultIds, id];
+      this.pmResultAnchorId =
+        anchor && this.selectedPmResultIds.includes(anchor)
+          ? anchor
+          : (this.selectedPmResultIds[0] ?? null);
+    } else {
+      this.selectedPmResultIds = [id];
+      this.pmResultAnchorId = id;
+    }
+    this.renderPmResults();
+  };
+
+  private onPmResultContextMenu = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>('[data-result-id]');
+    const id = row?.dataset.resultId;
+    if (!id) return;
+    const item = this.pmResultItems.find((candidate) => candidate.id === id);
+    if (!item) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    // Right-clicking an unselected row selects it; right-clicking inside a
+    // multi-selection keeps the selection for future batch actions.
+    if (!this.selectedPmResultIds.includes(id)) {
+      this.selectedPmResultIds = [id];
+      this.pmResultAnchorId = id;
+    }
+    this.renderPmResults();
+
+    const count = this.selectedPmResultIds.length;
+    this.featureMenu.close();
+    this.pmNodeMenu.close();
+    this.pmResultMenu.open(
+      event.clientX,
+      event.clientY,
+      [
+        {
+          id: 'view-pm-result',
+          label: t('pmResult.view'),
+          icon: 'file',
+          badge: count > 1 ? String(count) : undefined,
+          action: () => this.viewPmResult(item),
+        },
+      ],
+      { anchor: row },
+    );
+  };
+
+  /** Bind or unbind the VTK viewer according to the local settings switch. */
+  private syncVtkViewerBinding(): void {
+    if (getVtkViewerEnabled()) {
+      this.resultViewers.register(this.vtkViewer, 'vtk_viewer_data', [
+        'Rectilinear_Grid',
+        'Image_Data',
+        'Poly_Data',
+        'Unstructured_Grid',
+        'Structured_Grid',
+      ]);
+      return;
+    }
+    this.resultViewers.unregister(this.vtkViewer.viewerId);
+  }
+
+  /**
+   * Dispatch the selected execution results to their bound viewers.
+   *
+   * Items sharing a viewer are handed over as one batch (the VTK viewer appends
+   * them to the same scene). Items with a complete domain pair but no binding
+   * open the generic JSON viewer; items missing either field are ignored.
+   */
+  private viewPmResult(fallback: PmResultItem): void {
+    const selected = this.selectedPmResultIds
+      .map((id) => this.pmResultItems.find((candidate) => candidate.id === id))
+      .filter((item): item is PmResultItem => Boolean(item));
+    const items = selected.length > 0 ? selected : [fallback];
+
+    const viewable: ViewableResult[] = items.map((item) => {
+      const index = this.pmResultItems.indexOf(item);
+      return {
+        id: item.id,
+        name: this.pmResultDisplayName(item, index < 0 ? 0 : index),
+        value: item.value,
+        domainId:
+          typeof item.value.domain_id === 'string' ? item.value.domain_id.trim() : '',
+        domainType:
+          typeof item.value.domain_type === 'string'
+            ? item.value.domain_type.trim()
+            : '',
+      };
+    });
+    this.pmResultMenu.close();
+    const groups = this.resultViewers.partition(viewable);
+    for (const group of groups.bound) group.viewer.open(group.items);
+    // Bound viewers receive every item in their group (the VTK viewer appends
+    // them to one scene). The JSON fallback is a single modal, so it shows the
+    // first unbound item and keeps the app-wide "primary selection" rule.
+    const [primaryUnbound] = groups.unbound;
+    if (primaryUnbound) {
+      this.resultViewer.open(primaryUnbound.value, primaryUnbound.name);
+    }
+  }
+
+  private openFeatureContextMenu(node: PmFeatureNode, event: MouseEvent): void {
+    const anchor = this.featureTreeHost.querySelector<HTMLElement>(
+      `[data-feature-path="${node.path}"]`,
+    );
+    const active = Boolean(this.activeFeatureDocument());
+    const sourceReady = Boolean(this.selectedPmRootFeature());
+    const blocked = this.isMutationBlocked() || !active;
+    const sourceBlocked = blocked || !sourceReady;
+    const rootNode = node.indices.length < 2;
+
+    const items: ContextMenuItem[] = [
+      {
+        id: 'edit-feature',
+        label: t('featureTree.editFeature'),
+        icon: 'edit',
+        disabled: blocked,
+        action: () => this.openFeatureJsonEditor(node),
+      },
+      {
+        id: 'add-child-feature',
+        label: t('featureTree.addChildFeature'),
+        icon: 'plus',
+        disabled: sourceBlocked,
+        action: () => void this.addChildFeature(node),
+      },
+      {
+        id: 'add-sibling-feature',
+        label: t('featureTree.addSiblingFeature'),
+        icon: 'layers',
+        disabled: sourceBlocked || rootNode,
+        action: () => void this.addSiblingFeature(node),
+      },
+      {
+        id: 'replace-feature',
+        label: t('featureTree.replaceFeature'),
+        icon: 'redo',
+        disabled: sourceBlocked,
+        action: () => void this.replaceFeature(node),
+      },
+      {
+        id: 'extract-feature',
+        label: t('featureTree.extractFeature'),
+        icon: 'download',
+        disabled: blocked,
+        action: () => void this.extractFeature(node),
+      },
+      {
+        id: 'copy-feature-json',
+        label: t('featureTree.copyJson'),
+        icon: 'file',
+        badge: 'JSON',
+        separatorBefore: true,
+        action: () => this.copyFeatureJson(node),
+      },
+      {
+        id: 'expand-feature-subtree',
+        label: t('featureTree.expandSubtree'),
+        icon: 'chevronDown',
+        disabled: node.children.length === 0,
+        separatorBefore: true,
+        action: () => this.featureView.expandSubtree(node.path),
+      },
+      {
+        id: 'collapse-feature-subtree',
+        label: t('featureTree.collapseSubtree'),
+        icon: 'chevron',
+        disabled: node.children.length === 0,
+        action: () => this.featureView.collapseSubtree(node.path),
+      },
+    ];
+
+    for (const item of this.featureMenuItems) {
+      items.push({
+        id: item.id,
+        label: t(item.labelKey),
+        icon: item.icon,
+        badge: item.badge,
+        disabled: item.disabled?.(node) ?? false,
+        separatorBefore: item.separatorBefore,
+        action: () => item.action(node),
+      });
+    }
+
+    items.push({
+      id: 'delete-feature',
+      label: t('featureTree.deleteFeature'),
+      icon: 'trash',
+      danger: true,
+      separatorBefore: true,
+      disabled: blocked || rootNode,
+      action: () => void this.deleteFeature(node),
+    });
+
+    this.featureMenu.open(event.clientX, event.clientY, items, { anchor });
+  }
+
+  /** Copy the row's own feature JSON; children stay as separate rows. */
+  private copyFeatureJson(node: PmFeatureNode): void {
+    const text = JSON.stringify(node.feature, null, 2);
+    if (!navigator.clipboard?.writeText) {
+      this.showToast(t('toast.copyFailed'), 'error');
+      return;
+    }
+    void navigator.clipboard.writeText(text).then(
+      () => this.showToast(t('toast.featureCopied')),
+      () => this.showToast(t('toast.copyFailed'), 'error'),
+    );
+  }
+
+  private renderPrimitiveList(): void {
+    const node = this.tree.getScriptNode(this.selectedNodeId);
+    if (!node) {
+      this.selectedPrimitiveId = null;
+      this.selectedPrimitiveIds = [];
+      this.primitiveHost.innerHTML = `<div class="panel-empty small">
+        <span class="panel-empty-title">${t('primitive.empty')}</span>
+        <span class="panel-empty-hint">${t('primitive.emptyHint')}</span>
+      </div>`;
+      this.primitiveCount.textContent = t('primitive.count', { count: 0 });
+      this.docks.setPanelBadge('primitives', '');
+      return;
+    }
+
+    const availableIds = new Set(
+      node.bodyIds.filter((bodyId) => this.bodies.has(bodyId)),
+    );
+    this.selectedPrimitiveIds = this.selectedPrimitiveIds.filter((id) =>
+      availableIds.has(id),
+    );
+    this.selectedPrimitiveId = this.selectedPrimitiveIds[0] ?? null;
+
+    const rows = node.bodyIds
+      .map((bodyId) => {
+        const body = this.bodies.get(bodyId);
+        if (!body) return '';
+        const visible = this.tree.visiblePrimitive(node, bodyId);
+        const active = this.selectedPrimitiveIds.includes(bodyId) ? ' is-active' : '';
+        const hidden = visible ? '' : ' is-hidden-node';
+        return `
+          <div class="primitive-row${active}${hidden}" data-body-id="${bodyId}">
+            <span class="primitive-dot" style="background:${node.color}"></span>
+            <span class="primitive-main">
+              <span class="primitive-name">${escapeHtml(body.info.name)}</span>
+              <span class="primitive-meta">${t('primitive.withFaces', {
+                faces: body.info.faceCount,
+                edges: body.info.edgeCount,
+              })}</span>
+            </span>
+            <button class="row-icon" type="button" data-action="toggle-primitive" title="${t('primitive.visible')}" aria-label="${t('primitive.visible')}" aria-pressed="${visible}"><span class="icon">${icon(visible ? 'eye' : 'eyeOff')}</span></button>
+          </div>`;
+      })
+      .join('');
+
+    this.primitiveHost.innerHTML =
+      rows ||
+      `<div class="panel-empty small">
+         <span class="panel-empty-title">${t('insp.nodeEmpty')}</span>
+       </div>`;
+    this.primitiveCount.textContent = t('primitive.count', { count: node.bodyIds.length });
+    this.docks.setPanelBadge('primitives', String(node.bodyIds.length));
+  }
+
+  private renderPickTree(): void {
+    const known = new Set(this.picks.map((entry) => entry.id));
+    this.selectedPickIds = this.selectedPickIds.filter((id) => known.has(id));
+    this.selectedPickId = this.selectedPickIds[0] ?? null;
+    if (
+      this.selectedPickCategory &&
+      !this.picks.some((entry) => entry.pick.mode === this.selectedPickCategory)
+    ) {
+      this.selectedPickCategory = null;
+    }
+
+    const groups = PICK_CATEGORIES.map((mode) => {
+      const entries = this.picks.filter((entry) => entry.pick.mode === mode);
+      const expanded = this.expandedCategories.has(mode);
+      const children = expanded
+        ? entries.map((entry) => this.pickEntryMarkup(entry)).join('')
+        : '';
+      const active = this.selectedPickCategory === mode ? ' is-active' : '';
+      return `
+        <div class="pick-cat-group">
+          <button class="pick-cat${expanded ? ' is-open' : ''}${active}" type="button" data-category="${mode}" aria-expanded="${expanded}" aria-pressed="${this.selectedPickCategory === mode}">
+            <span class="pick-cat-chevron"><span class="icon">${icon('chevron')}</span></span>
+            <span class="pick-cat-icon"><span class="icon">${icon(mode)}</span></span>
+            <span class="pick-cat-label">${t(PICK_CATEGORY_KEY[mode])}</span>
+            <span class="pick-cat-en">${modeMeta(mode).english}</span>
+            <span class="pick-cat-count">${entries.length}</span>
+          </button>
+          <div class="pick-cat-children">${children}</div>
+        </div>`;
+    }).join('');
+
+    const hint =
+      this.picks.length === 0
+        ? `<div class="panel-empty small">
+             <span class="panel-empty-title">${t('pickTree.empty')}</span>
+             <span class="panel-empty-hint">${t('pickTree.emptyHint')}</span>
+           </div>`
+        : '';
+
+    this.pickTreeHost.innerHTML = hint + groups;
+    this.clearPicksButton.disabled = this.picks.length === 0;
+    this.docks.setPanelBadge(
+      'picks',
+      this.picks.length > 0 ? String(this.picks.length) : '',
+    );
+  }
+
+  private pickEntryMarkup(entry: PickEntry): string {
+    const pick = entry.pick;
+    const body = this.bodies.get(pick.bodyId);
+    const bodyName = body ? body.info.name : pick.bodyId;
+    let label: string;
+    if (pick.mode === 'body') {
+      label = t(PICK_CATEGORY_KEY.body);
+    } else {
+      label = `${t(PICK_CATEGORY_KEY[pick.mode])} #${pick.info.id}`;
+    }
+    const active = this.selectedPickIds.includes(entry.id) ? ' is-active' : '';
+    return `
+      <button class="pick-row${active}" type="button" data-pick-id="${entry.id}" aria-pressed="${this.selectedPickIds.includes(entry.id)}">
+        <span class="pick-row-dot"></span>
+        <span class="pick-row-label">${escapeHtml(label)}</span>
+        <span class="pick-row-body">${escapeHtml(bodyName)}</span>
+      </button>`;
+  }
+
+  private renderInspector(): void {
+    const inspected = this.selectedPickEntry();
+    const pick = inspected?.pick ?? (this.selectedNodeId ? null : this.hover);
+    const preview = !inspected && !this.selectedNodeId && Boolean(this.hover);
+    const body = pick ? (this.bodies.get(pick.bodyId)?.info ?? null) : null;
+
+    renderInspector(this.inspector, {
+      pick,
+      body,
+      preview,
+      occ: this.getOccHandle(pick),
+      node: pick ? null : this.nodeState(),
+    });
+  }
+
+  private nodeState(): InspectorNodeState | null {
+    const node = this.tree.get(this.selectedNodeId);
+    if (!node) return null;
+    const primitives =
+      node.type !== 'folder'
+        ? node.bodyIds
+            .map((bodyId) => this.bodies.get(bodyId)?.info)
+            .filter((info): info is NonNullable<typeof info> => Boolean(info))
+        : [];
+    return {
+      node,
+      visible: this.tree.effectivelyVisible(node),
+      primitives,
+      selectedBodyId:
+        node.type !== 'folder' &&
+        this.selectedPrimitiveId !== null &&
+        node.bodyIds.includes(this.selectedPrimitiveId)
+          ? this.selectedPrimitiveId
+          : null,
+      childCount: node.type === 'folder' ? this.tree.children(node.id).length : 0,
+    };
+  }
+
+  private selectedPickEntry(): PickEntry | null {
+    if (!this.selectedPickId) return null;
+    return this.picks.find((entry) => entry.id === this.selectedPickId) ?? null;
+  }
+
+  private inspectedPick(): PickResult | null {
+    return this.selectedPickEntry()?.pick ?? null;
+  }
+
+  private updateInspectorStatus(): void {
+    const entry = this.selectedPickEntry();
+    const count = this.viewer.getSelections().length;
+    const nodeCount = this.selectedNodeIds.length;
+    const status = count > 1
+      ? t('status.multiSelected', { count })
+      : entry
+        ? t('status.selected', { kind: modeMeta(entry.pick.mode).label })
+        : nodeCount > 1
+          ? t('status.nodesSelected', { count: nodeCount })
+          : this.selectedNodeId
+            ? t('status.nodeSelected')
+            : this.hover
+              ? t('status.hover')
+              : t('status.ready');
+    this.inspectorStatus.textContent = status;
+    this.inspectorStatus.classList.toggle(
+      'is-active',
+      Boolean(entry || this.selectedNodeId),
+    );
+  }
+
+  private updateStats(): void {
+    let faces = 0;
+    let edges = 0;
+    let vertices = 0;
+    for (const body of this.bodies.values()) {
+      faces += body.info.faceCount;
+      edges += body.info.edgeCount;
+      vertices += body.info.vertexCount;
+    }
+    this.statsBodies.textContent = String(this.bodies.size);
+    this.statsFaces.textContent = String(faces);
+    this.statsEdges.textContent = String(edges);
+    this.statsVertices.textContent = String(vertices);
+  }
+
+  private updateEmptyState(): void {
+    this.emptyState.classList.toggle('is-hidden', this.bodies.size > 0);
+  }
+
+  // ---------- toolbar state ----------
+
+  private setMode(mode: PickMode): void {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    this.updateModeUI();
+    this.updateHint();
+    this.viewer.setPickMode(mode);
+    this.logPanel.debug('viewer', `Pick mode changed to ${mode}`);
+  }
+
+  private setRenderMode(mode: RenderMode): void {
+    if (mode === this.renderMode) return;
+    this.renderMode = mode;
+    this.updateRenderUI();
+    this.viewer.setRenderMode(mode);
+    this.logPanel.debug('viewer', `Display mode changed to ${mode}`);
+  }
+
+  private setGridVisible(visible: boolean): void {
+    if (visible === this.gridVisible) return;
+    this.gridVisible = visible;
+    this.updateGridUI();
+    this.viewer.setGridVisible(visible);
+    this.logPanel.debug('viewer', `Grid ${visible ? 'shown' : 'hidden'}`);
+  }
+
+  private setViewCubeVisible(visible: boolean): void {
+    if (visible === this.viewCubeVisible) return;
+    this.viewCubeVisible = visible;
+    try {
+      localStorage.setItem(VIEW_CUBE_KEY, visible ? '1' : '0');
+    } catch {
+      // Ignore storage failures.
+    }
+    this.updateGizmoUI();
+  }
+
+  private updateGizmoUI(): void {
+    this.viewCubeContainer.classList.toggle('is-hidden', !this.viewCubeVisible);
+    this.axisGizmoContainer.classList.toggle('is-hidden', this.viewCubeVisible);
+    this.cubeButton.classList.toggle('is-active', this.viewCubeVisible);
+    this.cubeButton.setAttribute('aria-pressed', String(this.viewCubeVisible));
+    this.viewer.setViewCubeVisible(this.viewCubeVisible);
+  }
+
+  private onKeyDown = (event: KeyboardEvent): void => {
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    if (this.editor.isOpen) return;
+    // The sketch editor owns every key while it is open (its handler runs in
+    // the capture phase); only plane-face picking is cancelled here.
+    if (this.sketchPlaneDialog.isOpen) return;
+    if (this.sketchEditor.isOpen()) return;
+    // The confirm dialog owns Escape/Enter while it is open and must not let
+    // a stray Escape clear the geometry-tree selection behind it.
+    if (this.confirmDialog.isOpen) return;
+    // The result viewers are non-modal tool windows: the editor behind them
+    // keeps its shortcuts, while keys pressed inside a viewer belong to it.
+    if (target?.closest('.floating-modal')) return;
+
+    const key = event.key.toLowerCase();
+    if (
+      key === 'escape' &&
+      (this.featureMenu.isOpen || this.pmNodeMenu.isOpen || this.pmResultMenu.isOpen)
+    ) {
+      event.preventDefault();
+      this.featureMenu.close(true);
+      this.pmNodeMenu.close(true);
+      this.pmResultMenu.close(true);
+      return;
+    }
+    const primaryModifier = event.metaKey || event.ctrlKey;
+    if (primaryModifier && !event.altKey && (key === 'z' || key === 'y')) {
+      event.preventDefault();
+      if (key === 'y' || event.shiftKey) this.redo();
+      else this.undo();
+      return;
+    }
+    if (primaryModifier && !event.altKey && (key === 'c' || key === 'x' || key === 'v')) {
+      event.preventDefault();
+      if (key === 'c') this.copySelectedNodes();
+      else if (key === 'x') this.cutSelectedNodes();
+      else this.pasteNodes();
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+    if (key === '1') {
+      this.setMode('vertex');
+    } else if (key === '2') {
+      this.setMode('edge');
+    } else if (key === '3') {
+      this.setMode('face');
+    } else if (key === '4') {
+      this.setMode('body');
+    } else if (key === '5') {
+      this.setMode('mixed');
+    } else if (key === '6') {
+      this.setMode('wire');
+    } else if (key === '7') {
+      this.setMode('shell');
+    } else if (key === 'g') {
+      this.setGridVisible(!this.gridVisible);
+    } else if (key === '0') {
+      this.viewer.setView('iso');
+    } else if (key === 'f') {
+      this.viewer.fit(true);
+    } else if (key === 'z') {
+      this.viewer.setZoomWindowMode(!this.viewer.isZoomWindowMode());
+    } else if (key === 'escape' && this.viewer.isZoomWindowMode()) {
+      this.viewer.setZoomWindowMode(false);
+    } else if (key === 'escape') {
+      this.selectedPmResultIds = [];
+      this.pmResultAnchorId = null;
+      this.applyNodeSelection([]);
+      this.clearSubSelections();
+      this.viewer.clearSelection();
+      this.renderPanels();
+    } else if (key === 'delete' || key === 'backspace') {
+      if (this.selectedPickId) {
+        event.preventDefault();
+        this.removePick(this.selectedPickId);
+      } else if (this.selectedNodeIds.length > 0) {
+        event.preventDefault();
+        this.deleteNodes([...this.selectedNodeIds]);
+      }
+    }
+  };
+
+  private updateModeUI(): void {
+    for (const button of this.modeButtons) {
+      const active = button.dataset.mode === this.mode;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-checked', String(active));
+    }
+    // The dropdown trigger mirrors the active mode's icon and label.
+    this.pickModeLabel.textContent = modeMeta(this.mode).label;
+    this.pickModeIcon.innerHTML = icon(this.mode);
+  }
+
+  // ---------- pick-mode dropdown ----------
+
+  isPickMenuOpen(): boolean {
+    return !this.pickMenu.hasAttribute('hidden');
+  }
+
+  private togglePickMenu(): void {
+    this.setPickMenuOpen(!this.isPickMenuOpen());
+  }
+
+  private setPickMenuOpen(open: boolean, focus: 'first' | 'last' | 'none' = 'none'): void {
+    if (this.isPickMenuOpen() === open) {
+      if (open && focus !== 'none') this.focusPickMenuItem(focus);
+      return;
+    }
+    this.pickMenu.toggleAttribute('hidden', !open);
+    this.pickTrigger.setAttribute('aria-expanded', String(open));
+    this.pickTrigger.classList.toggle('is-open', open);
+    if (!open) {
+      if (document.activeElement && this.pickMenu.contains(document.activeElement)) {
+        this.pickTrigger.focus();
+      }
+      return;
+    }
+    if (focus !== 'none') this.focusPickMenuItem(focus);
+  }
+
+  private focusPickMenuItem(focus: 'first' | 'last'): void {
+    const items = this.pickMenuItems();
+    const target =
+      focus === 'last'
+        ? items[items.length - 1]
+        : (items.find((item) => item.getAttribute('aria-checked') === 'true') ??
+          items[0]);
+    target?.focus();
+  }
+
+  private pickMenuItems(): HTMLButtonElement[] {
+    return [...this.pickMenu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+  }
+
+  private onPickTriggerKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setPickMenuOpen(true, event.key === 'ArrowUp' ? 'last' : 'first');
+    } else if (event.key === 'Escape' && this.isPickMenuOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setPickMenuOpen(false);
+    }
+  };
+
+  private onPickMenuItemClick = (event: Event): void => {
+    const target = event.target as HTMLElement | null;
+    const button = target?.closest<HTMLButtonElement>('[data-mode]');
+    if (!button) return;
+    const mode = button.dataset.mode as PickMode | undefined;
+    if (mode) this.setMode(mode);
+    this.setPickMenuOpen(false);
+  };
+
+  private onPickMenuKeyDown = (event: KeyboardEvent): void => {
+    const items = this.pickMenuItems();
+    if (items.length === 0) return;
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape', 'Tab'].includes(event.key)) {
+      event.stopPropagation();
+    }
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const next = (index + step + items.length) % items.length;
+      items[next].focus();
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      items[event.key === 'Home' ? 0 : items.length - 1].focus();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      this.setPickMenuOpen(false);
+    } else if (event.key === 'Tab') {
+      this.setPickMenuOpen(false);
+    }
+  };
+
+  private onDocumentPointerDown = (event: PointerEvent): void => {
+    if (!this.isPickMenuOpen()) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('.pick-dropdown')) return;
+    this.setPickMenuOpen(false);
+  };
+
+  private onZoomWindowChange = (active: boolean): void => {
+    this.zoomWindowButton.classList.toggle('is-active', active);
+    this.zoomWindowButton.setAttribute('aria-pressed', String(active));
+    this.logPanel.debug(
+      'viewer',
+      active ? 'Zoom-window mode armed' : 'Zoom-window mode cleared',
+    );
+  };
+
+  private updateViewUI(): void {
+    for (const button of this.viewButtons) {
+      const active = this.activeView !== null && button.dataset.view === this.activeView;
+      button.classList.toggle('is-active', active);
+    }
+  }
+
+  private updateRenderUI(): void {
+    for (const button of this.renderButtons) {
+      const active = button.dataset.render === this.renderMode;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-checked', String(active));
+    }
+  }
+
+  private updateGridUI(): void {
+    this.gridButton.classList.toggle('is-active', this.gridVisible);
+    this.gridButton.setAttribute('aria-pressed', String(this.gridVisible));
+  }
+
+  private updateThemeUI(): void {
+    for (const button of this.themeButtons) {
+      const active = button.dataset.themeMode === this.theme.mode;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
+  }
+
+  private updateHint(): void {
+    this.hintMode.textContent = modeMeta(this.mode).hint;
+  }
+
+  private setCreateEnabled(enabled: boolean): void {
+    this.newGeometryButton.disabled = !enabled;
+    this.newPmButton.disabled = !enabled;
+    this.addPmButton.disabled = !enabled;
+    this.newSketchButton.disabled = !enabled;
+    this.newFolderButton.disabled = !enabled;
+    this.loadWorkspaceButton.disabled = !enabled;
+    this.loaderImportButton.disabled = !enabled || this.loaderImportBusy;
+  }
+
+  private hideLoading(): void {
+    this.loading.classList.add('is-hidden');
+    window.setTimeout(() => this.loading.remove(), 650);
+  }
+
+  private showLoadingError(error: unknown): void {
+    this.logPanel.fail('kernel', error, 'Kernel initialization failed');
+    const message = this.client.describeError(error);
+    this.loading.classList.add('is-error');
+    this.loadingStatus.textContent = t('loading.error');
+    this.loadingError.hidden = false;
+    this.loadingError.textContent = message;
+    this.reloadButton.hidden = false;
+    this.setCreateEnabled(false);
+  }
+
+  private showToast(message: string, kind: 'info' | 'error' = 'info'): void {
+    const toast = document.createElement('div');
+    toast.className = `toast${kind === 'error' ? ' is-error' : ''}`;
+    toast.textContent = message;
+    this.toastHost.append(toast);
+    requestAnimationFrame(() => toast.classList.add('is-visible'));
+    window.setTimeout(() => {
+      toast.classList.remove('is-visible');
+      window.setTimeout(() => toast.remove(), 350);
+    }, 2800);
+  }
+}

@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use MCL-Web-Client in your work, please cite it using the metadata below."
+title: "MCL-Web-Client"
+abstract: "An open-source, browser-based CAD workbench: precise B-Rep geometry, NURBS modeling, parametric models and constraint-based sketching in a single geometry tree."
+type: software
+authors:
+  - family-names: Li
+    given-names: Nan
+version: 0.2.0
+license: Apache-2.0
+keywords:
+  - CAD
+  - web
+  - browser
+  - B-Rep
+  - OCCT
+  - SMLib
