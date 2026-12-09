@@ -24,6 +24,16 @@ export interface SketchSolveResult {
   primitives: SketchPrimitive[];
   conflicting: number;
   redundant: number;
+  partiallyRedundant: number;
+  /** Constraint ids reported by PlaneGCS (safe to map against the sketch). */
+  conflictingIds: string[];
+  redundantIds: string[];
+  partiallyRedundantIds: string[];
+}
+
+export interface SketchSolveOptions {
+  /** Keep the input coordinates and use the solve only for diagnostics. */
+  applySolution?: boolean;
 }
 
 let wrapperPromise: Promise<GcsWrapper> | null = null;
@@ -68,6 +78,7 @@ const clonePrimitive = (primitive: SketchPrimitive): SketchPrimitive =>
 export async function solveSketch(
   primitives: readonly SketchPrimitive[],
   temporary: readonly SketchPrimitive[] = [],
+  options: SketchSolveOptions = {},
 ): Promise<SketchSolveResult> {
   const wrapper = await loadWrapper();
   const input = primitives.map(clonePrimitive);
@@ -107,23 +118,36 @@ export async function solveSketch(
     );
   }
 
+  let conflictingIds: string[] = [];
+  let redundantIds: string[] = [];
+  let partiallyRedundantIds: string[] = [];
   let conflicting = 0;
   let redundant = 0;
+  let partiallyRedundant = 0;
   let dof = -1;
   try {
-    conflicting = wrapper.get_gcs_conflicting_constraints().length;
-    redundant = wrapper.get_gcs_redundant_constraints().length;
+    conflictingIds = wrapper.get_gcs_conflicting_constraints().map(String);
+    redundantIds = wrapper.get_gcs_redundant_constraints().map(String);
+    partiallyRedundantIds = wrapper
+      .get_gcs_partially_redundant_constraints()
+      .map(String);
+    conflicting = conflictingIds.length;
+    redundant = redundantIds.length;
+    partiallyRedundant = partiallyRedundantIds.length;
     dof = wrapper.gcs.dof();
   } catch {
     // Diagnostics are optional; geometry still solves without them.
   }
 
   const failed = solveStatus === 2;
-  if (!failed) wrapper.apply_solution();
+  const applySolution = options.applySolution !== false;
+  if (!failed && applySolution) wrapper.apply_solution();
 
   const solved = new Map<string, SketchPrimitive>();
-  for (const primitive of wrapper.sketch_index.get_primitives()) {
-    solved.set(primitive.id, primitive as SketchPrimitive);
+  if (applySolution) {
+    for (const primitive of wrapper.sketch_index.get_primitives()) {
+      solved.set(primitive.id, primitive as SketchPrimitive);
+    }
   }
 
   const merged = input.map((primitive) => {
@@ -149,12 +173,17 @@ export async function solveSketch(
     return next;
   });
 
+  const overConstrained = conflicting > 0 || redundant > 0 || partiallyRedundant > 0;
   return {
-    ok: !failed && conflicting === 0 && redundant === 0,
-    status: failed ? 'failed' : conflicting > 0 || redundant > 0 ? 'conflict' : 'ok',
+    ok: !failed && !overConstrained,
+    status: failed ? 'failed' : overConstrained ? 'conflict' : 'ok',
     dof,
     primitives: merged,
     conflicting,
     redundant,
+    partiallyRedundant,
+    conflictingIds,
+    redundantIds,
+    partiallyRedundantIds,
   };
 }

@@ -1,0 +1,1393 @@
+/*
+ * Host chrome for the unmodified JSketcher component.
+ *
+ * The JSketcher bundle is loaded as-is (see LICENSE); this stylesheet only
+ * maps its layout and colours onto the mcl-web-client visual language. The
+ * 90 px top inset leaves room for the application's own sketch toolbar.
+ */
+:root,
+html[data-theme='dark'] {
+  --sk-bg: #0b1017;
+  --sk-panel: #121a25;
+  --sk-panel-2: #0e151f;
+  --sk-canvas-bg: #151c27;
+  --sk-text: #e9eef7;
+  --sk-text-dim: #93a2b8;
+  --sk-text-faint: #6a788c;
+  --sk-line: rgba(255, 255, 255, 0.09);
+  --sk-line-strong: rgba(255, 255, 255, 0.16);
+  --sk-hover: rgba(255, 255, 255, 0.08);
+  --sk-accent: #7190ff;
+  --sk-accent-soft: rgba(113, 144, 255, 0.16);
+  --sk-accent-line: rgba(113, 144, 255, 0.34);
+  --sk-danger: #ff6b5e;
+  --sk-grid: rgba(150, 170, 210, 0.13);
+  --sk-grid-major: rgba(150, 170, 210, 0.24);
+  --sk-axis: rgba(170, 190, 225, 0.5);
+  --sk-reference: rgba(105, 170, 230, 0.55);
+  --sk-reference-point: rgba(105, 170, 230, 0.85);
+  --sk-shadow: 0 18px 44px -26px rgba(0, 0, 0, 0.9);
+  color-scheme: dark;
+}
+
+html[data-theme='light'] {
+  --sk-bg: #f2f5fa;
+  --sk-panel: #ffffff;
+  --sk-panel-2: #f7f9fc;
+  --sk-canvas-bg: #f2f5fa;
+  --sk-text: #101828;
+  --sk-text-dim: #5d6b81;
+  --sk-text-faint: #8a97a9;
+  --sk-line: rgba(15, 23, 42, 0.09);
+  --sk-line-strong: rgba(15, 23, 42, 0.17);
+  --sk-hover: rgba(74, 99, 245, 0.08);
+  --sk-accent: #4a63f5;
+  --sk-accent-soft: rgba(74, 99, 245, 0.12);
+  --sk-accent-line: rgba(74, 99, 245, 0.28);
+  --sk-danger: #d92d20;
+  --sk-grid: rgba(15, 23, 42, 0.07);
+  --sk-grid-major: rgba(15, 23, 42, 0.13);
+  --sk-axis: rgba(15, 23, 42, 0.35);
+  --sk-reference: rgba(30, 120, 200, 0.5);
+  --sk-reference-point: rgba(30, 120, 200, 0.8);
+  --sk-shadow: 0 18px 44px -26px rgba(15, 23, 42, 0.4);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0 !important;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--sk-bg) !important;
+  color: var(--sk-text) !important;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'HarmonyOS Sans SC',
+    'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif !important;
+  font-size: 12px;
+}
+
+/* Leave room for the application's sketch toolbar (topbar, 18 + 56 px).
+ * The component bundle injects `body { padding: 0 }` at runtime, so this
+ * must stay !important. */
+body {
+  padding-top: 12px !important;
+}
+
+#jsketcher-root {
+  width: 100%;
+  height: calc(100vh - 12px);
+  min-height: 0;
+}
+
+#jsketcher-root > div > #downloader {
+  display: none !important;
+}
+
+/* Hide the document-management actions; the application toolbar owns
+ * finish/cancel/name/fit and the node script is the save target. The hidden
+ * Save button remains in the DOM so the host can trigger JSketcher's own
+ * serializer. */
+#top-toolbar button[title='Create new sketch'],
+#top-toolbar button[data-mcl-action='Create new sketch'],
+#top-toolbar button[title='Clone sketch'],
+#top-toolbar button[data-mcl-action='Clone sketch'],
+#top-toolbar button[title='Open sketch'],
+#top-toolbar button[data-mcl-action='Open sketch'],
+#top-toolbar button[title='Save sketch'],
+#top-toolbar button[data-mcl-action='Save sketch'],
+#top-toolbar button[title='Fit Sketch On Screen'],
+#top-toolbar button[data-mcl-action='Fit Sketch On Screen'] {
+  display: none !important;
+}
+
+#top-toolbar button[title='Save sketch'],
+#top-toolbar button[data-mcl-action='Save sketch'] {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  display: block !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Floating sketch toolbar                                             */
+/* ------------------------------------------------------------------ */
+#jsketcher-root > div {
+  position: relative !important;
+}
+
+#jsketcher-root > div > div:nth-child(2) {
+  position: relative !important;
+  z-index: 30 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 8px !important;
+  width: auto !important;
+  height: 48px !important;
+  min-height: 48px !important;
+  margin: 6px 22px 0 !important;
+  padding: 0 8px !important;
+  background: var(--sk-panel) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--sk-shadow) !important;
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+
+#jsketcher-root > div > div:nth-child(2) .logo {
+  display: none !important;
+}
+
+#jsketcher-root > div > div:nth-child(2) #top-toolbar {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+/* The component reserves 65 px for the header; our header is 54 px including
+ * margin and the status bar is 26 px. */
+#jsketcher-root > div > div:nth-child(3) {
+  height: calc(100% - 80px) !important;
+}
+
+#top-toolbar,
+#top-toolbar > div {
+  display: flex !important;
+  align-items: center !important;
+  gap: 1px !important;
+  flex-wrap: nowrap !important;
+  height: 100% !important;
+}
+
+#top-toolbar > div {
+  width: 100% !important;
+  justify-content: center !important;
+}
+
+#top-toolbar {
+  overflow: visible !important;
+}
+
+#top-toolbar button {
+  flex: none !important;
+}
+
+#top-toolbar > div > div {
+  width: 1px !important;
+  min-width: 1px !important;
+  align-self: center !important;
+  height: 18px !important;
+  margin: 0 4px !important;
+  background: var(--sk-line) !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Left dock and right constraint toolbar as floating cards            */
+/* ------------------------------------------------------------------ */
+.panel {
+  background: var(--sk-panel) !important;
+  color: var(--sk-text) !important;
+  border-color: var(--sk-line) !important;
+}
+
+#dock {
+  margin: 8px 0 8px 22px !important;
+  height: calc(100% - 16px) !important;
+  background: var(--sk-panel) !important;
+  color: var(--sk-text) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--sk-shadow) !important;
+  overflow: hidden !important;
+}
+
+#right-toolbar {
+  position: relative !important;
+  z-index: 30 !important;
+  width: 46px !important;
+  height: calc(100% - 16px) !important;
+  margin: 8px 22px 8px 0 !important;
+  padding: 6px 3px !important;
+  background: var(--sk-panel) !important;
+  color: var(--sk-text) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--sk-shadow) !important;
+  overflow: visible !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Canvas, CAD grid and status bar                                     */
+/* ------------------------------------------------------------------ */
+#viewer-container {
+  position: relative !important;
+  height: calc(100% - 16px) !important;
+  margin: 8px !important;
+  background: var(--sk-canvas-bg) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 14px !important;
+  overflow: hidden !important;
+  box-shadow: var(--sk-shadow) !important;
+}
+
+#mcl-sketch-grid {
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: 0 !important;
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+  background: var(--sk-canvas-bg) !important;
+  pointer-events: none !important;
+}
+
+#viewer {
+  position: relative !important;
+  z-index: 1 !important;
+  background: transparent !important;
+}
+
+#viewer-container > #react-controls {
+  position: relative !important;
+  z-index: 3 !important;
+}
+
+#viewer-container .tool-hint {
+  z-index: 2 !important;
+  color: var(--sk-text-dim) !important;
+  background: var(--sk-panel) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 7px !important;
+  padding: 3px 8px !important;
+  font-family: inherit !important;
+  font-size: 11px !important;
+}
+
+#status {
+  display: flex !important;
+  align-items: center !important;
+  gap: 12px !important;
+  height: 26px !important;
+  padding: 0 22px !important;
+  background: var(--sk-panel-2) !important;
+  color: var(--sk-text-faint) !important;
+  border-top: 1px solid var(--sk-line) !important;
+  font-family: 'SFMono-Regular', 'Cascadia Code', 'JetBrains Mono', Consolas,
+    monospace !important;
+  font-size: 10px !important;
+}
+
+#status .button-group {
+  display: flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  float: none !important;
+}
+
+#status .status-item {
+  color: var(--sk-text-faint) !important;
+  line-height: 1 !important;
+  font-size: 10px !important;
+}
+
+#status .dock-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  height: 20px !important;
+  margin: 0 !important;
+  padding: 0 8px !important;
+  color: var(--sk-text-dim) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  border-radius: 7px !important;
+  font-family: inherit !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  user-select: none !important;
+}
+
+#status .dock-btn svg {
+  width: 13px !important;
+  height: 13px !important;
+  flex: none !important;
+}
+
+#status .dock-btn .mcl-status-label {
+  white-space: nowrap !important;
+}
+
+#status .dock-btn:hover {
+  background: var(--sk-hover) !important;
+  color: var(--sk-text) !important;
+  border-color: var(--sk-line) !important;
+}
+
+#status .dock-btn.selected {
+  background: var(--sk-accent-soft) !important;
+  border-color: var(--sk-accent-line) !important;
+  color: var(--sk-accent) !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Toolbar buttons                                                     */
+/* ------------------------------------------------------------------ */
+button {
+  font-family: inherit !important;
+}
+
+#top-toolbar button,
+#right-toolbar button {
+  position: relative !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: none !important;
+  width: 30px !important;
+  height: 30px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  color: var(--sk-text-dim) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+  font-size: 16px !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+#top-toolbar button svg,
+#right-toolbar button svg {
+  display: block !important;
+  width: 18px !important;
+  height: 18px !important;
+}
+
+#top-toolbar button:hover,
+#right-toolbar button:hover {
+  color: var(--sk-text) !important;
+  background: var(--sk-hover) !important;
+  border-color: var(--sk-line) !important;
+}
+
+#top-toolbar button.selected,
+#right-toolbar button.selected,
+#top-toolbar button.active,
+#right-toolbar button.active,
+#top-toolbar button[aria-pressed='true'],
+#right-toolbar button[aria-pressed='true'] {
+  color: var(--sk-accent) !important;
+  background: var(--sk-accent-soft) !important;
+  border-color: var(--sk-accent-line) !important;
+}
+
+#top-toolbar button:focus-visible,
+#right-toolbar button:focus-visible,
+#status .dock-btn:focus-visible {
+  outline: none !important;
+  border-color: var(--sk-accent-line) !important;
+  box-shadow: 0 0 0 3px var(--sk-accent-soft) !important;
+}
+
+/* Tool tips follow the application language; native title tooltips are
+ * removed by the host so there is only one tooltip surface. */
+#top-toolbar button::after,
+#right-toolbar button::after {
+  content: attr(data-tip);
+  position: absolute;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--sk-line);
+  background: var(--sk-panel);
+  color: var(--sk-text);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+  z-index: 100;
+  box-shadow: var(--sk-shadow);
+}
+
+#top-toolbar button::after {
+  left: 50%;
+  top: calc(100% + 7px);
+  transform: translateX(-50%);
+}
+
+#right-toolbar button::after {
+  right: calc(100% + 7px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+#top-toolbar button:hover::after,
+#right-toolbar button:hover::after {
+  opacity: 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Dock content                                                        */
+/* ------------------------------------------------------------------ */
+#dock .dock-node {
+  padding: 0 8px 8px !important;
+  color: var(--sk-text) !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--sk-line) !important;
+}
+
+#dock .dock-node:last-child {
+  border-bottom: 0 !important;
+}
+
+#dock .dock-node:nth-child(even) {
+  background: transparent !important;
+}
+
+#dock .tool-caption {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  margin: 0 -8px 8px !important;
+  padding: 8px 10px !important;
+  background: var(--sk-panel-2) !important;
+  color: var(--sk-text-dim) !important;
+  border-bottom: 1px solid var(--sk-line) !important;
+  border-radius: 12px 12px 0 0 !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.08em !important;
+  line-height: 1 !important;
+  text-transform: uppercase;
+}
+
+#dock .tool-caption .txt {
+  color: inherit !important;
+}
+
+#dock .tool-caption .fa {
+  display: none !important;
+}
+
+#dock .dock-btn,
+#dock .tc-row,
+#dock .tc-title,
+#dock .tc-folder {
+  color: var(--sk-text) !important;
+  border-color: var(--sk-line) !important;
+}
+
+#dock .selected {
+  background: var(--sk-accent-soft) !important;
+  color: var(--sk-accent) !important;
+}
+
+#dock .x-Stack,
+#dock .x-Field,
+#dock .x-RadioButtons-radioButton,
+#dock [class*='ConstraintExplorer'] {
+  color: var(--sk-text) !important;
+  border-color: var(--sk-line) !important;
+}
+
+#dock .x-Field > label {
+  color: var(--sk-text-dim) !important;
+}
+
+#dock .x-ConstraintExplorer-titleBar {
+  margin: 4px 0 !important;
+  padding: 5px 7px !important;
+  background: var(--sk-panel-2) !important;
+  color: var(--sk-text-dim) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 7px !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.06em !important;
+  line-height: 1.2 !important;
+  text-transform: uppercase;
+}
+
+#dock .x-ConstraintExplorer-titleBar * {
+  color: inherit !important;
+}
+
+#dock .x-StageControl {
+  padding: 4px 0 !important;
+  background: transparent !important;
+  color: var(--sk-text) !important;
+  border-bottom: 1px solid var(--sk-line) !important;
+}
+
+#dock .x-StageControl button {
+  min-width: 22px !important;
+  height: 22px !important;
+  padding: 0 6px !important;
+  background: var(--btn-bg, transparent) !important;
+  color: var(--sk-text) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 6px !important;
+  cursor: pointer;
+}
+
+#dock .x-StageControl button:hover {
+  background: var(--sk-hover) !important;
+  border-color: var(--sk-line-strong) !important;
+}
+
+#dock input,
+#dock select,
+.tc-ctrl input,
+.tc-ctrl select {
+  color: var(--sk-text) !important;
+  background: var(--sk-panel-2) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 6px !important;
+  font-family: inherit !important;
+}
+
+#dock input[type='text'],
+#dock select {
+  height: 28px !important;
+  padding: 0 8px !important;
+}
+
+#dock input[type='radio'] {
+  accent-color: var(--sk-accent) !important;
+  background: transparent !important;
+}
+
+#dimTextArea {
+  width: 100% !important;
+  padding: 6px 8px !important;
+  background: var(--sk-panel-2) !important;
+  color: var(--sk-text) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 8px !important;
+  font-family: 'SFMono-Regular', 'Cascadia Code', 'JetBrains Mono', Consolas,
+    monospace !important;
+  font-size: 11px !important;
+  resize: vertical !important;
+}
+
+#dimTextArea::placeholder {
+  color: var(--sk-text-faint) !important;
+}
+
+#dock .scroll,
+#right-toolbar.scroll,
+#right-toolbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sk-line-strong) transparent;
+}
+
+#dock .scroll::-webkit-scrollbar,
+#right-toolbar::-webkit-scrollbar {
+  width: 8px;
+}
+
+#dock .scroll::-webkit-scrollbar-thumb,
+#right-toolbar::-webkit-scrollbar-thumb {
+  background: var(--sk-line-strong);
+  border-radius: 4px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Floating windows and menus (export, terminal, sketch manager)       */
+/* ------------------------------------------------------------------ */
+.x-Window,
+.x-Window.sketcher-window,
+.win {
+  background: var(--sk-panel) !important;
+  color: var(--sk-text) !important;
+  border: 1px solid var(--sk-line-strong) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--sk-shadow) !important;
+  overflow: hidden !important;
+  z-index: 60 !important;
+}
+
+.x-Window-bar {
+  display: flex !important;
+  align-items: center !important;
+  height: 30px !important;
+  padding: 0 6px 0 10px !important;
+  background: var(--sk-panel-2) !important;
+  color: var(--sk-text-dim) !important;
+  border-bottom: 1px solid var(--sk-line) !important;
+}
+
+.x-Window-title {
+  flex: 1 1 auto !important;
+  color: var(--sk-text-dim) !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.08em !important;
+}
+
+.x-Window-title b {
+  color: inherit !important;
+  font-weight: inherit !important;
+}
+
+.x-Window-content {
+  padding: 6px !important;
+  background: var(--sk-panel) !important;
+  color: var(--sk-text) !important;
+}
+
+.x-Window-content .x-Stack,
+.x-Window-content .x-Field {
+  color: var(--sk-text) !important;
+}
+
+.x-Window-content .x-Stack > div,
+.x-Window-content .x-Field {
+  border-color: var(--sk-line) !important;
+}
+
+.x-Window .icon-button {
+  display: flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  width: 100% !important;
+  padding: 7px 8px !important;
+  color: var(--sk-text) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  border-radius: 7px !important;
+  font-size: 12px !important;
+  text-align: left !important;
+  cursor: pointer !important;
+}
+
+.x-Window .icon-button svg {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none !important;
+}
+
+.x-Window .icon-button:hover {
+  background: var(--sk-hover) !important;
+  border-color: var(--sk-line) !important;
+}
+
+.mcl-dialog-label {
+  flex: 1 1 auto !important;
+}
+
+.x-Window-controlButtons {
+  display: flex !important;
+  align-items: center !important;
+  gap: 2px !important;
+}
+
+.x-Window-button {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 22px !important;
+  height: 22px !important;
+  color: var(--sk-text-dim) !important;
+  border-radius: 6px !important;
+  cursor: pointer !important;
+}
+
+.x-Window-button:hover {
+  background: var(--sk-hover) !important;
+  color: var(--sk-text) !important;
+}
+
+.x-Window-button.x-Window-danger:hover {
+  color: var(--sk-danger) !important;
+}
+
+.x-Window-button svg {
+  width: 11px !important;
+  height: 11px !important;
+}
+
+.win .tool-caption {
+  background: var(--sk-panel-2) !important;
+  color: var(--sk-text-dim) !important;
+  border-bottom: 1px solid var(--sk-line) !important;
+  padding: 6px 10px !important;
+  font-size: 10px !important;
+  letter-spacing: 0.08em;
+}
+
+.win .content {
+  background: var(--sk-panel) !important;
+  color: var(--sk-text) !important;
+}
+
+.win input,
+.win textarea {
+  background: var(--sk-panel-2) !important;
+  color: var(--sk-text) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 6px !important;
+}
+
+/* Terminal surfaces. */
+.terminal-output-area {
+  background: var(--sk-panel-2) !important;
+  color: var(--sk-text-dim) !important;
+}
+
+.terminal-input input {
+  background: var(--sk-panel-2) !important;
+  color: var(--sk-text) !important;
+  border: 1px solid var(--sk-line) !important;
+}
+
+/* Contextual controls / wizards render inside the viewer. */
+[class*='contextual'],
+[class*='Contextual'] {
+  color: var(--sk-text) !important;
+}
+
+/* JSketcher SVG icons use a fixed white/black palette. Map it onto the
+ * application text colour so any remaining stock SVG stays readable. */
+svg .line {
+  stroke: var(--sk-text) !important;
+}
+
+svg .point {
+  stroke: var(--sk-text) !important;
+  fill: var(--sk-text) !important;
+}
+
+svg .symbol {
+  fill: var(--sk-text) !important;
+}
+
+html[data-theme='light'] svg .generated {
+  stroke: #6d5bd0 !important;
+}
+
+html[data-theme='light'] svg .marked {
+  stroke: #c2410c !important;
+}
+
+/* Toast surface. */
+.Toastify__toast {
+  background: var(--sk-panel) !important;
+  color: var(--sk-text) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 9px !important;
+  font-family: inherit !important;
+  font-size: 12px !important;
+}/* ------------------------------------------------------------------ */
+/* Combined application + sketch toolbar                               */
+/* ------------------------------------------------------------------ */
+#mcl-jsketch-host-bar {
+  display: flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  flex: none !important;
+  height: 100% !important;
+  padding-right: 8px !important;
+  margin-right: 2px !important;
+  border-right: 1px solid var(--sk-line) !important;
+}
+
+#mcl-jsketch-host-bar .mcl-host-action {
+  position: relative !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px !important;
+  height: 30px !important;
+  padding: 0 9px !important;
+  color: var(--sk-text-dim) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  border-radius: 8px !important;
+  font: inherit !important;
+  font-size: 11px !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+  cursor: pointer !important;
+}
+
+#mcl-jsketch-host-bar .mcl-host-action svg {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none !important;
+}
+
+#mcl-jsketch-host-bar .mcl-host-action:hover {
+  color: var(--sk-text) !important;
+  background: var(--sk-hover) !important;
+  border-color: var(--sk-line) !important;
+}
+
+#mcl-jsketch-host-bar .mcl-host-action.mcl-primary {
+  color: var(--sk-accent) !important;
+  background: var(--sk-accent-soft) !important;
+  border-color: var(--sk-accent-line) !important;
+}
+
+#mcl-jsketch-host-bar .mcl-host-action.mcl-primary:hover {
+  background: var(--sk-accent-soft) !important;
+  border-color: var(--sk-accent) !important;
+}
+
+#mcl-jsketch-host-bar .mcl-host-action::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 7px);
+  transform: translateX(-50%);
+  padding: 4px 7px;
+  border: 1px solid var(--sk-line);
+  border-radius: 6px;
+  background: var(--sk-panel);
+  color: var(--sk-text);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+  z-index: 100;
+  box-shadow: var(--sk-shadow);
+}
+
+#mcl-jsketch-host-bar .mcl-host-action:hover::after {
+  opacity: 1;
+}
+
+#mcl-jsketch-host-bar .mcl-name-field {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  height: 30px !important;
+  padding: 0 8px !important;
+  color: var(--sk-text-dim) !important;
+  background: var(--sk-panel-2) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 8px !important;
+  font-size: 10px !important;
+}
+
+#mcl-jsketch-host-bar .mcl-name-label {
+  white-space: nowrap !important;
+}
+
+#mcl-jsketch-host-bar .mcl-name-field input {
+  width: 112px !important;
+  height: 26px !important;
+  padding: 0 !important;
+  color: var(--sk-text) !important;
+  background: transparent !important;
+  border: 0 !important;
+  outline: none !important;
+  font: inherit !important;
+  font-size: 12px !important;
+}
+
+#mcl-jsketch-host-bar .mcl-name-field input::placeholder {
+  color: var(--sk-text-faint) !important;
+}
+
+#mcl-jsketch-host-bar .mcl-chip {
+  display: inline-flex !important;
+  align-items: center !important;
+  height: 22px !important;
+  padding: 0 7px !important;
+  color: var(--sk-text-dim) !important;
+  background: var(--btn-bg, transparent) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 999px !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+}
+
+#mcl-jsketch-host-bar .mcl-engine-chip {
+  color: var(--sk-accent) !important;
+  background: var(--sk-accent-soft) !important;
+  border-color: var(--sk-accent-line) !important;
+}
+
+#mcl-jsketch-host-bar .mcl-plane-chip:empty {
+  display: none !important;
+}
+
+#mcl-jsketch-host-bar .mcl-host-status {
+  max-width: 170px !important;
+  overflow: hidden !important;
+  color: var(--sk-text-faint) !important;
+  font-size: 10px !important;
+  line-height: 1 !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+#mcl-jsketch-host-bar .mcl-host-status:empty {
+  display: none !important;
+}
+
+#mcl-jsketch-host-bar .mcl-host-status.is-error {
+  color: var(--sk-danger) !important;
+}
+
+#mcl-jsketch-host-bar .mcl-sep {
+  width: 1px !important;
+  height: 20px !important;
+  background: var(--sk-line) !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Contextual object properties                                        */
+/* ------------------------------------------------------------------ */
+#jsketcher-root > div {
+  position: relative !important;
+}
+
+.x-ContextualControls {
+  position: absolute !important;
+  top: 60px !important;
+  right: 76px !important;
+  z-index: 60 !important;
+  min-width: 220px !important;
+  padding: 8px !important;
+  color: var(--sk-text) !important;
+  background: var(--sk-panel) !important;
+  border: 1px solid var(--sk-line-strong) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--sk-shadow) !important;
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+
+.x-ContextualControls,
+.x-ContextualControls * {
+  color: var(--sk-text) !important;
+}
+
+.x-ContextualControls-objectItem {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 4px 6px !important;
+  background: var(--sk-panel-2) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 8px !important;
+}
+
+.x-ContextualControls-objectIcon {
+  background: transparent !important;
+  border-radius: 5px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 20px !important;
+  height: 20px !important;
+  flex: none !important;
+}
+
+.x-ContextualControls-objectIcon svg {
+  width: 18px !important;
+  height: 18px !important;
+}
+
+.x-ContextualControls-objectRole,
+.x-ContextualControls-objectRole.x-ContextualControls-sketch {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 20px !important;
+  height: 20px !important;
+  color: var(--sk-accent) !important;
+  background: var(--sk-accent-soft) !important;
+  border-radius: 5px !important;
+  font-size: 10px !important;
+  font-weight: 700 !important;
+}
+
+.x-ContextualControls-objectTag,
+.x-ContextualControls-objectTag.x-ContextualControls-selected {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 2px !important;
+  padding: 2px 6px !important;
+  color: var(--sk-accent) !important;
+  background: var(--sk-accent-soft) !important;
+  border-radius: 5px !important;
+  font-size: 12px !important;
+}
+
+.x-ContextualControls-objectTag * {
+  color: inherit !important;
+}
+
+.x-ContextualControls-removeButton,
+.x-ConstraintExplorer-removeButton {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 18px !important;
+  height: 18px !important;
+  padding: 0 !important;
+  margin-left: auto !important;
+  color: var(--sk-text-faint) !important;
+  background: transparent !important;
+  border-radius: 4px !important;
+  cursor: pointer !important;
+}
+
+.x-ContextualControls-removeButton:hover,
+.x-ConstraintExplorer-removeButton:hover {
+  color: var(--sk-danger) !important;
+  background: var(--sk-danger-soft, rgba(217, 45, 32, 0.08)) !important;
+}
+
+.x-ContextualControls-removeButton:hover {
+  color: var(--sk-danger) !important;
+}
+
+.x-ContextualControls-removeButton svg,
+.x-ConstraintExplorer-removeButton svg {
+  width: 12px !important;
+  height: 12px !important;
+}
+
+.x-ContextualControls-objectTag span {
+  color: inherit !important;
+}
+
+.x-ContextualControls-hr {
+  margin: 7px 0 5px !important;
+  color: var(--sk-text-dim) !important;
+  border-color: var(--sk-line) !important;
+  font-size: 10px !important;
+  letter-spacing: 0.06em !important;
+}
+
+.x-ContextualControls .icon-button {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  width: 100% !important;
+  padding: 6px 8px !important;
+  color: var(--sk-text) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  border-radius: 7px !important;
+  font-size: 12px !important;
+  text-align: left !important;
+  cursor: pointer !important;
+}
+
+.x-ContextualControls .icon-button:hover {
+  background: var(--sk-hover) !important;
+  border-color: var(--sk-line) !important;
+}
+
+.x-ContextualControls .icon-button svg,
+.x-ContextualControls .icon-16 svg {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none !important;
+}
+
+.x-ContextualControls table {
+  width: 100% !important;
+  border-collapse: collapse !important;
+}
+
+.x-ContextualControls td {
+  padding: 2px !important;
+}
+
+/* Constraint rows are shared by the left dock and the contextual popup. */
+.x-ConstraintExplorer-objectItem {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  margin: 3px 0 !important;
+  padding: 4px 6px !important;
+  color: var(--sk-text) !important;
+  background: var(--sk-panel-2) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 7px !important;
+}
+
+.x-ConstraintExplorer-objectIcon {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 20px !important;
+  height: 20px !important;
+  flex: none !important;
+  background: transparent !important;
+}
+
+.x-ConstraintExplorer-objectIcon svg {
+  width: 18px !important;
+  height: 18px !important;
+}
+
+.x-ConstraintExplorer-objectTag {
+  flex: 1 1 auto !important;
+  color: var(--sk-text) !important;
+  font-size: 11px !important;
+}
+
+.x-ConstraintExplorer-removeButton {
+  margin-left: auto !important;
+  color: var(--sk-text-faint) !important;
+  cursor: pointer !important;
+}
+
+.x-ConstraintExplorer-removeButton:hover {
+  color: var(--sk-danger) !important;
+}
+
+.x-ConstraintExplorer-removeButton .fa {
+  font-size: 11px !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Toasts                                                              */
+/* ------------------------------------------------------------------ */
+.Toastify__toast-container--top-right {
+  top: 76px !important;
+  right: 76px !important;
+}
+
+.Toastify__toast {
+  background: var(--sk-panel) !important;
+  color: var(--sk-text) !important;
+  border: 1px solid var(--sk-line-strong) !important;
+  border-radius: 10px !important;
+  box-shadow: var(--sk-shadow) !important;
+  font-family: inherit !important;
+  font-size: 12px !important;
+}
+
+.Toastify__toast-body {
+  color: var(--sk-text) !important;
+  font-size: 12px !important;
+}
+
+.Toastify__close-button {
+  color: var(--sk-text-dim) !important;
+  opacity: 0.8 !important;
+}
+
+.Toastify__close-button:hover {
+  color: var(--sk-text) !important;
+  opacity: 1 !important;
+}
+
+.Toastify__progress-bar,
+.Toastify__progress-bar--default {
+  background: var(--sk-accent) !important;
+  background-image: none !important;
+}
+/* Redrawn icons are rendered as CSS masks so React-managed children are
+ * never replaced (that would break React reconciliation). */
+#top-toolbar button[data-mcl-icon] > *,
+#right-toolbar button[data-mcl-icon] > * {
+  display: none !important;
+}
+
+#top-toolbar button[data-mcl-icon]::before,
+#right-toolbar button[data-mcl-icon]::before {
+  content: '' !important;
+  display: block !important;
+  width: 18px !important;
+  height: 18px !important;
+  flex: none !important;
+  background-color: currentColor !important;
+  -webkit-mask-image: var(--mcl-icon-image);
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  mask-image: var(--mcl-icon-image);
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+
+.x-ContextualControls .icon-button[data-mcl-icon] > svg,
+.x-ContextualControls .icon-button[data-mcl-icon] > .icon-16,
+.x-ContextualControls .icon-button[data-mcl-icon] svg,
+.x-Window .icon-button[data-mcl-icon] > svg,
+.x-Window .icon-button[data-mcl-icon] > .icon-16,
+.x-Window .icon-button[data-mcl-icon] svg {
+  display: none !important;
+}
+
+.x-ContextualControls .icon-button[data-mcl-icon]::before,
+.x-Window .icon-button[data-mcl-icon]::before {
+  content: '' !important;
+  display: block !important;
+  width: 16px !important;
+  height: 16px !important;
+  flex: none !important;
+  background-color: currentColor !important;
+  -webkit-mask-image: var(--mcl-icon-image);
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  mask-image: var(--mcl-icon-image);
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+
+.x-ContextualControls-objectIcon[data-mcl-object-icon] > * {
+  display: none !important;
+}
+
+.x-ContextualControls-objectIcon[data-mcl-object-icon]::before {
+  content: '' !important;
+  display: block !important;
+  width: 18px !important;
+  height: 18px !important;
+  background-color: currentColor !important;
+  -webkit-mask-image: var(--mcl-icon-image);
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  mask-image: var(--mcl-icon-image);
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+
+/* ConstraintEditor / operation wizard / terminal form chrome. */
+.x-Window .x-Field {
+  margin: 4px 0 !important;
+  border-radius: 6px !important;
+}
+
+.x-Window .x-Field-active {
+  background: var(--sk-panel-2) !important;
+  box-shadow: inset 0 0 0 1px var(--sk-accent-line) !important;
+}
+
+.x-Window .x-Field > label {
+  color: var(--sk-text-dim) !important;
+  font-size: 11px !important;
+}
+
+.x-Window .x-Field .number,
+.x-Window .x-Field .text {
+  min-width: 0 !important;
+}
+
+.x-Window input[type='text'],
+.x-Window input[type='number'],
+.x-Window .x-Field .number input {
+  height: 28px !important;
+  padding: 0 8px !important;
+  color: var(--sk-text) !important;
+  background: var(--sk-panel-2) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 6px !important;
+  font: inherit !important;
+  font-size: 12px !important;
+}
+
+.x-Window input[type='text']:focus,
+.x-Window input[type='number']:focus {
+  outline: none !important;
+  border-color: var(--sk-accent-line) !important;
+  box-shadow: 0 0 0 3px var(--sk-accent-soft) !important;
+}
+
+.x-Window input[type='checkbox'] {
+  accent-color: var(--sk-accent) !important;
+}
+
+.x-Window .x-ButtonGroup {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 6px !important;
+  margin-top: 8px !important;
+}
+
+.x-Window .x-ButtonGroup button,
+.x-Window button.neutral,
+.x-Window button.accent {
+  height: 28px !important;
+  padding: 0 10px !important;
+  color: var(--sk-text) !important;
+  background: var(--btn-bg, transparent) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 6px !important;
+  font: inherit !important;
+  font-size: 11px !important;
+  cursor: pointer !important;
+}
+
+.x-Window .x-ButtonGroup button:hover,
+.x-Window button.neutral:hover,
+.x-Window button.accent:hover {
+  background: var(--sk-hover) !important;
+  border-color: var(--sk-line-strong) !important;
+}
+
+.x-Window .x-ButtonGroup button.accent,
+.x-Window button.accent {
+  color: var(--sk-accent) !important;
+  background: var(--sk-accent-soft) !important;
+  border-color: var(--sk-accent-line) !important;
+}
+
+.x-Window .x-EntityList-entityRef {
+  color: var(--sk-text) !important;
+  background: var(--sk-panel-2) !important;
+  border-color: var(--sk-line) !important;
+}
+
+.x-Window .x-EntityList-emptySelection {
+  color: var(--sk-text-faint) !important;
+}
+
+.x-Window .x-EntityList-editBtn {
+  color: var(--sk-accent) !important;
+  background: var(--sk-accent-soft) !important;
+}
+
+/* Terminal window content. */
+.x-Window .x-TerminalView-content {
+  color: var(--sk-text) !important;
+  background: var(--sk-panel) !important;
+}
+
+.x-Window .x-TerminalView-terminalInput input {
+  color: var(--sk-text) !important;
+  background: var(--sk-panel-2) !important;
+  border: 1px solid var(--sk-line) !important;
+  border-radius: 6px !important;
+}
+
+.x-Window .x-TerminalView-terminalInput input::placeholder {
+  color: var(--sk-text-faint) !important;
+}
+
+.x-Window .x-TerminalView-command {
+  color: var(--sk-text-faint) !important;
+}

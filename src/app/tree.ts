@@ -9,6 +9,7 @@
  *   rebuilds it locally through the geometry kernel.
  * - `pm` sends a JSON script to the remote PM service and receives BREP.
  * - `sketch` stores a PlaneGCS sketch document.
+ * - `jsketch` stores a native JSketcher SketchFormat_V3 document.
  */
 
 export interface FolderNode {
@@ -62,7 +63,17 @@ export interface SketchNode extends ScriptNodeBase {
   type: 'sketch';
 }
 
-export type ScriptNode = GeometryNode | ReferenceNode | PmNode | SketchNode;
+/** A JSketcher sketch node stores its native SketchFormat_V3 JSON. */
+export interface JsketcherNode extends ScriptNodeBase {
+  type: 'jsketch';
+}
+
+export type ScriptNode =
+  | GeometryNode
+  | ReferenceNode
+  | PmNode
+  | SketchNode
+  | JsketcherNode;
 
 export type TreeNode = FolderNode | ScriptNode;
 
@@ -175,6 +186,16 @@ export class TreeModel {
     color?: string,
   ): SketchNode {
     return this.createScriptNode('sketch', name, parentId, script, bodyIds, color);
+  }
+
+  createJsketcher(
+    name: string,
+    parentId: string | null,
+    script: string,
+    bodyIds: string[],
+    color?: string,
+  ): JsketcherNode {
+    return this.createScriptNode('jsketch', name, parentId, script, bodyIds, color);
   }
 
   private createScriptNode<T extends ScriptNode['type']>(

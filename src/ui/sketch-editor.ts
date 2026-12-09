@@ -307,6 +307,9 @@ export class SketchEditor {
   private dof: number | null = null;
   private solverStatus: 'idle' | 'loading' | 'ok' | 'conflict' | 'failed' = 'idle';
   private statusMessage: string | null = null;
+  private conflictingConstraints = new Set<string>();
+  private redundantConstraints = new Set<string>();
+  private partiallyRedundantConstraints = new Set<string>();
   private hoverConstraint: string | null = null;
   private editingValue: { constraintId: string; value: number } | null = null;
   private frame = 0;
@@ -462,6 +465,19 @@ export class SketchEditor {
     return this.solverStatus;
   }
 
+  /** Constraint ids currently flagged by the solver, for tests and tools. */
+  getConstraintDiagnostics(): {
+    conflicting: string[];
+    redundant: string[];
+    partiallyRedundant: string[];
+  } {
+    return {
+      conflicting: [...this.conflictingConstraints],
+      redundant: [...this.redundantConstraints],
+      partiallyRedundant: [...this.partiallyRedundantConstraints],
+    };
+  }
+
   getStatusText(): string | null {
     return this.statusMessage;
   }
@@ -512,6 +528,9 @@ export class SketchEditor {
     this.dof = null;
     this.solverStatus = 'idle';
     this.statusMessage = null;
+    this.conflictingConstraints.clear();
+    this.redundantConstraints.clear();
+    this.partiallyRedundantConstraints.clear();
     this.countersFromPrimitives();
     this.nameInput.value = options.name;
     this.options.layer.hidden = false;
@@ -644,6 +663,18 @@ export class SketchEditor {
     }
     this.undoButton.disabled = this.undoStack.length === 0;
     this.redoButton.disabled = this.redoStack.length === 0;
+    for (const button of this.options.toolbar.querySelectorAll<HTMLButtonElement>(
+      '[data-sketch-constraint]',
+    )) {
+      const action = button.dataset.sketchConstraint as SketchConstraintAction | undefined;
+      if (action) button.disabled = !this.canApplyConstraint(action);
+    }
+    for (const button of this.options.toolbar.querySelectorAll<HTMLButtonElement>(
+      '[data-sketch-dimension]',
+    )) {
+      const action = button.dataset.sketchDimension as SketchDimensionAction | undefined;
+      if (action) button.disabled = !this.canApplyDimension(action);
+    }
 
     const dof =
       this.dof === null
@@ -651,16 +682,12 @@ export class SketchEditor {
         : this.dof === 0
           ? t('sketch.fullyConstrained')
           : t('sketch.dof', { count: this.dof });
-    const solver =
-      this.solverStatus === 'conflict'
-        ? t('sketch.statusConflict')
-        : this.solverStatus === 'failed'
-          ? t('sketch.statusFailed')
-          : this.solverStatus === 'loading'
-            ? t('sketch.statusLoading')
-            : '';
+    const solver = this.solverStatusText();
     const hint = this.statusMessage ?? (solver || dof);
     this.statusHost.textContent = hint;
+    this.statusHost.title = [this.statusMessage, solver, dof]
+      .filter((part, index, list): part is string => Boolean(part) && list.indexOf(part) === index)
+      .join(' · ');
     this.statusHost.classList.toggle(
       'is-warning',
       Boolean(this.statusMessage) ||
@@ -669,13 +696,21 @@ export class SketchEditor {
     );
     this.statusHost.classList.toggle(
       'is-ok',
-      !hint && this.dof === 0 && this.solverStatus === 'ok',
+      !this.statusMessage && this.dof === 0 && this.solverStatus === 'ok',
     );
     this.hintHost.textContent = this.toolHint();
     if (this.openState) this.nameInput.placeholder = t('sketch.namePlaceholder');
   }
 
   private toolHint(): string {
+    if (this.tool === 'select') {
+      if (this.constraintSelection.size > 0) {
+        return t('sketch.hint.selectedConstraint');
+      }
+      if (this.selection.size > 0) {
+        return t('sketch.hint.selectedObjects', { count: this.selection.size });
+      }
+    }
     switch (this.tool) {
       case 'point':
         return t('sketch.hint.point');
@@ -753,6 +788,9 @@ export class SketchEditor {
 
     if (this.editingValue) {
       this.commitValueEditor();
+      // An invalid value keeps the editor open; do not let the same click
+      // select or draw behind it.
+      if (this.editingValue) return;
     }
 
     if (this.tool === 'select') {
@@ -930,6 +968,8 @@ export class SketchEditor {
         this.undoStack.push(drag.snapshot);
         if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift();
         this.redoStack = [];
+        // Refresh DOF/diagnostics without drag anchors once the gesture ends.
+        void this.solveNow();
       }
       this.updateToolbar();
       this.invalidate();
@@ -1021,6 +1061,17 @@ export class SketchEditor {
         icon: 'redo',
         action: () => this.redo(),
       });
+    }
+    if (this.constraintSelection.size === 1) {
+      const selectedConstraint = this.primitiveOf([...this.constraintSelection][0]);
+      if (selectedConstraint && this.dimensionKey(selectedConstraint) !== null) {
+        items.push({
+          id: 'sketch-menu-edit-dimension',
+          label: t('sketch.menu.editDimension'),
+          icon: 'edit',
+          action: () => this.beginValueEditor(selectedConstraint.id),
+        });
+      }
     }
     if (this.selection.size > 0 || this.constraintSelection.size > 0) {
       items.push({
@@ -1126,8 +1177,16 @@ export class SketchEditor {
     if (event.key === 'Enter') {
       event.preventDefault();
       event.stopPropagation();
-      if (this.tool === 'polyline') this.finishPolyline();
-      else if (this.pending.length > 0) this.cancelPending();
+      if (this.tool === 'polyline') {
+        this.finishPolyline();
+      } else if (this.pending.length > 0) {
+        this.cancelPending();
+      } else if (this.constraintSelection.size === 1) {
+        const constraint = this.primitiveOf([...this.constraintSelection][0]);
+        if (constraint && this.dimensionKey(constraint) !== null) {
+          this.beginValueEditor(constraint.id);
+        }
+      }
       return;
     }
     if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -1725,6 +1784,8 @@ export class SketchEditor {
     // conflict or a failed solve needs the whole system to be released.
     if (result && (result.status === 'failed' || result.conflicting > 0)) {
       await this.solveNow();
+    } else {
+      await this.refreshSolverDiagnostics();
     }
   }
 
@@ -1732,6 +1793,10 @@ export class SketchEditor {
     // A constraint action edits the current selection: leave any half-finished
     // placement tool so the next click selects instead of drawing.
     this.prepareCommand();
+    if (!this.canApplyConstraint(action)) {
+      this.fail('sketch.error.selection');
+      return;
+    }
     const items = this.selectedPrimitives();
     const points = items.filter((primitive) => primitive.type === 'point');
     const lines = items.filter((primitive) => primitive.type === 'line');
@@ -1757,6 +1822,7 @@ export class SketchEditor {
       // Fixing/unfixing is a selection state change, not a request to move the
       // rest of the sketch; keep every other solved coordinate in place.
       await this.solveNow(this.preservationAnchors());
+      await this.refreshSolverDiagnostics();
       return;
     }
 
@@ -1861,6 +1927,7 @@ export class SketchEditor {
     }
 
     const before = clone(this.primitives);
+    const redo = this.redoStack;
     this.pushUndo();
     const id = this.addConstraintPrimitive(constraint);
     const newConstraint = this.primitives.find((item) => item.id === id);
@@ -1870,6 +1937,11 @@ export class SketchEditor {
     // If it does, keep every drawn coordinate exactly as-is. Only a genuinely
     // violated constraint is allowed to move the involved geometry.
     if (await this.constraintPreservesGeometry(newConstraint, new Set())) {
+      const diagnostics = await this.refreshSolverDiagnostics();
+      if (!diagnostics || !diagnostics.ok) {
+        this.rejectConstraint(diagnostics, before, action, redo);
+        return;
+      }
       this.constraintSelection = new Set([id]);
       this.selection.clear();
       this.statusMessage = null;
@@ -1879,7 +1951,21 @@ export class SketchEditor {
     }
 
     const withConstraint = clone(this.primitives);
-    const freeIds = this.constraintFreeIds(items);
+    // Point-on-object moves the point, not the target. Concentric moves the
+    // centres but keeps the radii; other constraints free every selected
+    // entity (including the parameters they actually constrain).
+    const freeIds =
+      action === 'pointOn' && points.length === 1
+        ? new Set([points[0].id])
+        : action === 'concentric'
+          ? new Set(
+              [...circles, ...arcs]
+                .map((round) => String((round as { c_id: string }).c_id))
+                .filter(Boolean),
+            )
+          : action === 'equal' && lines.length === 0 && circles.length + arcs.length === 2
+            ? new Set([...circles, ...arcs].map((round) => round.id))
+            : this.constraintFreeIds(items);
     const anchors = this.preservationAnchors(freeIds);
     let result = await this.solveNow(anchors);
     if (result && (result.status === 'failed' || result.conflicting > 0)) {
@@ -1891,31 +1977,31 @@ export class SketchEditor {
       result = await this.solveNow();
     }
     if (result && !result.ok) {
-      // A conflicting or redundant constraint is rejected so the sketch stays
-      // solvable; the message explains why.
-      this.primitives = before;
-      this.constraintSelection.clear();
-      const message = t(
-        result.conflicting > 0 ? 'sketch.error.conflict' : 'sketch.error.redundant',
-      );
-      await this.solveNow();
-      this.statusMessage = message;
-      this.options?.onLog?.(
-        'warn',
-        `Sketch constraint ${action} rejected (conflicting ${result.conflicting}, redundant ${result.redundant})`,
-      );
-      this.updateToolbar();
-      this.invalidate();
+      this.rejectConstraint(result, before, action, redo);
+      return;
+    }
+    const diagnostics = await this.refreshSolverDiagnostics();
+    if (!diagnostics || !diagnostics.ok) {
+      this.rejectConstraint(diagnostics ?? result, before, action, redo);
+      return;
+    }
+    if (this.hasDegenerateGeometry()) {
+      this.rejectDegenerate(before, action, redo);
       return;
     }
     this.constraintSelection = new Set([id]);
     this.selection.clear();
+    this.statusMessage = null;
     this.updateToolbar();
     this.invalidate();
   }
 
   private async applyDimension(action: SketchDimensionAction): Promise<void> {
     this.prepareCommand();
+    if (!this.canApplyDimension(action)) {
+      this.fail('sketch.error.selection');
+      return;
+    }
     const items = this.selectedPrimitives();
     const points = items.filter((primitive) => primitive.type === 'point');
     const circles = items.filter((primitive) => primitive.type === 'circle');
@@ -1972,13 +2058,23 @@ export class SketchEditor {
     }
     // Dimensions are created from the measured current value. Adding one must
     // not move the drawing; the solver runs when the user edits the value.
+    const before = clone(this.primitives);
+    const redo = this.redoStack;
     this.pushUndo();
     const id = this.addConstraintPrimitive(constraint);
+    const diagnostics = await this.refreshSolverDiagnostics();
+    if (!diagnostics || !diagnostics.ok) {
+      this.rejectConstraint(diagnostics, before, action, redo);
+      return;
+    }
     this.constraintSelection = new Set([id]);
     this.selection.clear();
     this.statusMessage = null;
     this.updateToolbar();
     this.invalidate();
+    // SolidWorks/Onshape-style flow: the value field opens immediately with
+    // the measured value selected, so the user can type a driving value.
+    this.beginValueEditor(id);
   }
 
   private lineAngle(a: SketchPrimitive, b: SketchPrimitive): number {
@@ -2767,15 +2863,30 @@ export class SketchEditor {
     const input = host?.querySelector('input');
     const value = input ? Number(input.value) : Number.NaN;
     if (!Number.isFinite(value) || Math.abs(value) < 1e-9) {
-      this.cancelValueEditor();
+      this.statusMessage = t('sketch.error.value');
+      this.updateToolbar();
+      input?.focus();
+      input?.select();
       return;
     }
     const constraint = this.primitives.find((item) => item.id === editor.constraintId);
     const key = constraint ? this.dimensionKey(constraint) : null;
     if (constraint && key) {
+      const record = constraint as unknown as Record<string, unknown>;
+      const next = key === 'angle' ? (value * Math.PI) / 180 : value;
+      const current = Number(record[key]);
+      // Accepting the measured value should not create a no-op undo step.
+      if (Number.isFinite(current) && Math.abs(current - next) < 1e-12) {
+        this.editingValue = null;
+        if (host) host.hidden = true;
+        this.options?.canvas.focus();
+        this.statusMessage = null;
+        this.updateToolbar();
+        this.invalidate();
+        return;
+      }
       this.pushUndo();
-      (constraint as unknown as Record<string, unknown>)[key] =
-        key === 'angle' ? (value * Math.PI) / 180 : value;
+      record[key] = next;
       void this.solveEditedDimension(constraint);
       this.statusMessage = null;
     }
@@ -3229,6 +3340,208 @@ const temporary: SketchPrimitive[] = [];
     void this.solveNow();
   }
 
+private selectionCounts(): {
+    points: SketchPrimitive[];
+    lines: SketchPrimitive[];
+    circles: SketchPrimitive[];
+    arcs: SketchPrimitive[];
+    total: number;
+  } {
+    const items = this.selectedPrimitives();
+    return {
+      points: items.filter((item) => item.type === 'point'),
+      lines: items.filter((item) => item.type === 'line'),
+      circles: items.filter((item) => item.type === 'circle'),
+      arcs: items.filter((item) => item.type === 'arc'),
+      total: items.length,
+    };
+  }
+
+  private canApplyConstraint(action: SketchConstraintAction): boolean {
+    if (this.selection.size === 0 || this.constraintSelection.size > 0) return false;
+    const { points, lines, circles, arcs, total } = this.selectionCounts();
+    const rounds = circles.length + arcs.length;
+    switch (action) {
+      case 'coincident':
+        return points.length === 2 && total === 2;
+      case 'horizontal':
+      case 'vertical':
+        return (lines.length === 1 && total === 1) || (points.length === 2 && total === 2);
+      case 'parallel':
+      case 'perpendicular':
+        return lines.length === 2 && total === 2;
+      case 'equal':
+        return (lines.length === 2 && total === 2) || (rounds === 2 && total === 2);
+      case 'tangent':
+        return (
+          total === 2 &&
+          ((lines.length === 1 && rounds === 1) ||
+            (lines.length === 0 && rounds === 2))
+        );
+      case 'concentric':
+        return rounds === 2 && total === 2;
+      case 'pointOn':
+        return total === 2 && points.length === 1 && lines.length + rounds === 1;
+      case 'fix':
+        return (
+          (points.length > 0 && total === points.length) ||
+          (points.length === 0 && lines.length > 0 && total === lines.length)
+        );
+      default:
+        return false;
+    }
+  }
+
+  private canApplyDimension(action: SketchDimensionAction): boolean {
+    if (this.selection.size === 0 || this.constraintSelection.size > 0) return false;
+    const { points, lines, circles, arcs, total } = this.selectionCounts();
+    if (action === 'distance') {
+      return (
+        (points.length === 2 && total === 2) ||
+        (points.length === 1 && lines.length === 1 && total === 2)
+      );
+    }
+    if (action === 'radius') {
+      return circles.length + arcs.length === 1 && total === 1;
+    }
+    if (action === 'angle') {
+      return lines.length === 2 && total === 2;
+    }
+    return false;
+  }
+
+  private solverStatusText(): string {
+    if (this.solverStatus === 'conflict') {
+      const conflicts = this.conflictingConstraints.size;
+      const redundant =
+        this.redundantConstraints.size + this.partiallyRedundantConstraints.size;
+      const parts: string[] = [];
+      if (conflicts > 0) parts.push(t('sketch.conflictDetail', { count: conflicts }));
+      if (redundant > 0) parts.push(t('sketch.overConstrained', { count: redundant }));
+      return parts.join(' · ') || t('sketch.statusConflict');
+    }
+    if (this.solverStatus === 'failed') return t('sketch.statusFailed');
+    if (this.solverStatus === 'loading') return t('sketch.statusLoading');
+    return '';
+  }
+
+  private applySolverState(result: SketchSolveResult): void {
+    const constraintIds = new Set(
+      this.primitives
+        .filter((primitive) => isConstraintType(primitive.type))
+        .map((primitive) => primitive.id),
+    );
+    const existing = (ids: readonly string[]): Set<string> =>
+      new Set(ids.filter((id) => constraintIds.has(id)));
+    this.conflictingConstraints = existing(result.conflictingIds);
+    this.redundantConstraints = existing(result.redundantIds);
+    this.partiallyRedundantConstraints = existing(result.partiallyRedundantIds);
+    this.dof = this.primitives.some((primitive) => isGeometry(primitive))
+      ? result.dof
+      : null;
+    this.solverStatus = result.status;
+    if (result.status !== 'failed') this.statusMessage = null;
+  }
+
+  /** Re-run the solver for diagnostics only; geometry is not moved. */
+  private async refreshSolverDiagnostics(): Promise<SketchSolveResult | null> {
+    if (!this.isOpen()) return null;
+    try {
+      const result = await solveSketch(this.primitives, [], { applySolution: false });
+      if (!this.isOpen()) return null;
+      this.applySolverState(result);
+      this.updateToolbar();
+      this.invalidate();
+      return result;
+    } catch (error) {
+      this.solverStatus = 'failed';
+      this.conflictingConstraints.clear();
+      this.redundantConstraints.clear();
+      this.partiallyRedundantConstraints.clear();
+      this.statusMessage = error instanceof Error ? error.message : String(error);
+      this.options?.onLog?.('error', `Sketch solver failed: ${this.statusMessage}`);
+      this.updateToolbar();
+      this.invalidate();
+      return null;
+    }
+  }
+
+  private hasDegenerateGeometry(): boolean {
+    for (const primitive of this.primitives) {
+      if (primitive.type === 'line') {
+        const start = this.findPoint(String(primitive.p1_id));
+        const end = this.findPoint(String(primitive.p2_id));
+        if (!start || !end) continue;
+        if (Math.hypot(end.x - start.x, end.y - start.y) <= 1e-7) return true;
+      } else if (primitive.type === 'circle' || primitive.type === 'arc') {
+        if (Number(primitive.radius) <= 1e-9) return true;
+      }
+    }
+    return false;
+  }
+
+  private rejectDegenerate(
+    before: SketchPrimitive[],
+    action: string,
+    redo: SketchPrimitive[][],
+  ): void {
+    this.undoStack.pop();
+    this.redoStack = redo;
+    this.primitives = clone(before);
+    this.selection.clear();
+    this.constraintSelection.clear();
+    void this.solveNow().then(() => {
+      this.statusMessage = t('sketch.error.degenerate');
+      this.updateToolbar();
+      this.invalidate();
+    });
+    this.options?.onLog?.(
+      'warn',
+      `Sketch ${action} rejected because it would collapse geometry`,
+    );
+  }
+
+  private rejectConstraint(
+    result: SketchSolveResult | null,
+    before: SketchPrimitive[],
+    action: string,
+    redo: SketchPrimitive[][],
+  ): void {
+    this.undoStack.pop();
+    this.redoStack = redo;
+    const existingIds = new Set(before.map((primitive) => primitive.id));
+    const conflicts = (result?.conflictingIds ?? []).filter((id) => existingIds.has(id));
+    const redundant = [
+      ...(result?.redundantIds ?? []),
+      ...(result?.partiallyRedundantIds ?? []),
+    ].filter((id) => existingIds.has(id));
+    this.primitives = clone(before);
+    this.selection.clear();
+    this.constraintSelection.clear();
+    void this.solveNow().then(() => {
+      this.conflictingConstraints = new Set(conflicts);
+      this.redundantConstraints = new Set(redundant);
+      this.partiallyRedundantConstraints.clear();
+      const conflictCount = result?.conflicting ?? 0;
+      const redundantCount =
+        (result?.redundant ?? 0) + (result?.partiallyRedundant ?? 0);
+      this.statusMessage = result
+        ? t(
+            conflictCount > 0 ? 'sketch.error.conflict' : 'sketch.error.redundant',
+            { count: conflictCount > 0 ? conflictCount : redundantCount },
+          )
+        : t('sketch.error.solver');
+      this.updateToolbar();
+      this.invalidate();
+    });
+    this.options?.onLog?.(
+      'warn',
+      `Sketch ${action} rejected (conflicting ${result?.conflicting ?? 0}, redundant ${
+        (result?.redundant ?? 0) + (result?.partiallyRedundant ?? 0)
+      })`,
+    );
+  }
+
   // ---------- solving ----------
 
   private async solveNow(
@@ -3262,24 +3575,19 @@ const temporary: SketchPrimitive[] = [];
         }
         return merged;
       });
-      this.dof = this.primitives.some((primitive) => isGeometry(primitive))
-        ? result.dof
-        : null;
-      // Temporary anchors can make an otherwise consistent system look redundant.
-      // That is not a user-facing conflict; only real conflicting constraints
-      // (or a failed solve) should change the solver status here.
-      this.solverStatus =
-        temporary.length > 0 && result.conflicting === 0 && result.status === 'conflict'
-          ? 'ok'
-          : result.status;
-      if (this.solverStatus !== 'conflict') this.statusMessage = null;
+      // A temporary drag/constraint solve adds anchors that change the DOF and
+      // can make a consistent system look redundant. Never publish those
+      // diagnostics; a final unanchored solve follows when the interaction ends.
+      if (temporary.length === 0) this.applySolverState(result);
       this.updateToolbar();
       this.invalidate();
       return result;
     } catch (error) {
-      this.solverStatus = 'failed';
-      this.statusMessage = error instanceof Error ? error.message : String(error);
-      this.options?.onLog?.('error', `Sketch solver failed: ${this.statusMessage}`);
+      if (temporary.length === 0) {
+        this.solverStatus = 'failed';
+        this.statusMessage = error instanceof Error ? error.message : String(error);
+        this.options?.onLog?.('error', `Sketch solver failed: ${this.statusMessage}`);
+      }
       this.updateToolbar();
       this.invalidate();
       return null;
@@ -3375,6 +3683,8 @@ const temporary: SketchPrimitive[] = [];
       dimension: style.getPropertyValue('--sketch-dimension').trim() || '#ffd166',
       preview: style.getPropertyValue('--sketch-preview').trim() || 'rgba(160,180,215,0.9)',
       reference: style.getPropertyValue('--sketch-reference').trim() || '#7c8aa8',
+      conflict: style.getPropertyValue('--sketch-conflict').trim() || '#ff5f6d',
+      redundant: style.getPropertyValue('--sketch-redundant').trim() || '#e4a13a',
       text: style.getPropertyValue('--sketch-text').trim() || '#dbe4f5',
     };
   }
@@ -3694,6 +4004,15 @@ const temporary: SketchPrimitive[] = [];
     const dimension = this.dimensionKey(primitive) !== null;
     const selected = this.constraintSelection.has(primitive.id);
     const hovered = this.hoverConstraint === primitive.id;
+    const conflicting = this.conflictingConstraints.has(primitive.id);
+    const redundant =
+      this.redundantConstraints.has(primitive.id) ||
+      this.partiallyRedundantConstraints.has(primitive.id);
+    const warning = conflicting
+      ? this.theme.conflict
+      : redundant
+        ? this.theme.redundant
+        : null;
     const text = dimension ? this.dimensionLabel(primitive) : this.constraintGlyph(primitive);
     ctx.font = `${dimension ? 12 : 11}px ui-sans-serif, system-ui, sans-serif`;
     ctx.textAlign = 'center';
@@ -3705,10 +4024,9 @@ const temporary: SketchPrimitive[] = [];
       : 'rgba(12,16,24,0.72)';
     ctx.strokeStyle = selected
       ? this.theme.selection
-      : dimension
-        ? this.theme.dimension
-        : this.theme.constraint;
-    ctx.lineWidth = selected ? 1.8 : 1;
+      : warning ??
+        (dimension ? this.theme.dimension : this.theme.constraint);
+    ctx.lineWidth = selected ? 1.8 : warning ? 1.7 : 1;
     const x = screen.x - width / 2;
     const y = screen.y - height / 2;
     ctx.beginPath();
@@ -3719,7 +4037,8 @@ const temporary: SketchPrimitive[] = [];
     }
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = dimension ? this.theme.dimension : this.theme.constraint;
+    ctx.fillStyle =
+      warning ?? (dimension ? this.theme.dimension : this.theme.constraint);
     ctx.fillText(text, screen.x, screen.y + 0.5);
   }
 
@@ -3859,14 +4178,16 @@ const temporary: SketchPrimitive[] = [];
   ): { x: number; y: number } | null {
     if (!primitive) return null;
     const offset = primitive.label_offset ?? { x: 0, y: 0 };
+    const dimension = this.dimensionKey(primitive) !== null;
     const withOffset = (point: { x: number; y: number }): { x: number; y: number } => ({
       x: point.x + offset.x,
-      // Geometric badges sit a few pixels off the curve so clicking the line
-      // still selects the line; dimension labels stay on their anchor.
+      // Badges sit a few pixels off the curve so clicking the line still
+      // selects the line. Dimension labels get a slightly larger default
+      // offset, which also keeps them clickable when they annotate a line.
       y:
         point.y +
         offset.y +
-        (this.dimensionKey(primitive) === null ? 14 / this.view.scale : 0),
+        (dimension ? (primitive.label_offset ? 0 : 16) : 14) / this.view.scale,
     });
     const value = primitive as unknown as Record<string, unknown>;
     const midpoint = (

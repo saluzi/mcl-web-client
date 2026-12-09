@@ -6,6 +6,7 @@ import {
   type KernelMemoryStatus,
   type KernelSnapshot,
 } from './kernel';
+import type { BrepWriteVersion } from './brep-settings';
 import type { ReferenceFormat } from './reference-model';
 import type { SketchDocument } from './sketch';
 import type { BodyMesh, OccHandle, OccShapeKind } from './types';
@@ -87,8 +88,12 @@ export class CadClient {
   }
 
   /** Serialize one detached OCCT shape (face, edge, vertex, …) as a file. */
-  exportShape(shape: any, format: ExportFormat): Uint8Array {
-    return this.kernel.exportShape(shape, format);
+  exportShape(
+    shape: any,
+    format: ExportFormat,
+    options: { brepVersion?: BrepWriteVersion } = {},
+  ): Uint8Array {
+    return this.kernel.exportShape(shape, format, options);
   }
 
   /** Convert a sketch document's 2D primitives into world-space OCCT wires. */

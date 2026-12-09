@@ -7,16 +7,21 @@
  * beyond the callback it is given.
  */
 
-export interface McpPmScriptResult {
+/** Result shared by the reference, OCCT-script and SMLib-script tools. */
+export interface McpNodeResult {
   nodeId: string;
   name: string;
   bodyCount: number;
-}
-
-/** Result shared by the reference, OCCT-script and SMLib-script tools. */
-export interface McpNodeResult extends McpPmScriptResult {
   /** Reference CAD format; absent for script nodes. */
   format?: string;
+}
+
+/**
+ * `run_pm_script` additionally returns the verbatim PM service response,
+ * including BREP files and optional snapshot domain objects.
+ */
+export interface McpPmScriptResult extends McpNodeResult {
+  pmResult: Record<string, unknown>;
 }
 
 export interface McpRunOptions {

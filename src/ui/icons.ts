@@ -113,6 +113,17 @@ const icons: Record<string, string> = {
     <path d="m4 7.2 8 4.4 8-4.4M12 11.6v9.6" opacity=".45"/>
     <path d="M12 11.6 20 7.2v9.6L12 21.2V11.6Z" fill="currentColor" stroke="none" opacity=".22"/>
   </svg>`,
+  clip: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M12 2.8 20 7.2v9.6L12 21.2 4 16.8V7.2L12 2.8Z" opacity=".85"/>
+    <path d="M4 15.4 20 8.6" stroke-width="2"/>
+    <path d="M4 8.6 20 15.4" opacity=".22"/>
+  </svg>`,
+  palette: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M12 3a9 9 0 1 0 0 18h1.4a2.6 2.6 0 0 0 1.9-4.4 2.6 2.6 0 0 1 1.9-4.4H19A2.9 2.9 0 0 0 21 9.3 6.9 6.9 0 0 0 12 3Z"/>
+    <circle cx="7.8" cy="10" r="1.1" fill="currentColor" stroke="none"/>
+    <circle cx="11" cy="7" r="1.1" fill="currentColor" stroke="none"/>
+    <circle cx="15" cy="8.5" r="1.1" fill="currentColor" stroke="none"/>
+  </svg>`,
   globe: `<svg viewBox="0 0 24 24" ${stroke}>
     <circle cx="12" cy="12" r="8.6"/>
     <path d="M3.4 12h17.2M12 3.4c2.4 2.3 3.6 5.2 3.6 8.6s-1.2 6.3-3.6 8.6c-2.4-2.3-3.6-5.2-3.6-8.6S9.6 5.7 12 3.4Z"/>
@@ -124,6 +135,14 @@ const icons: Record<string, string> = {
     <path d="M3.5 8V5.5a2 2 0 0 1 2-2H8M16 3.5h2.5a2 2 0 0 1 2 2V8M20.5 16v2.5a2 2 0 0 1-2 2H16M8 20.5H5.5a2 2 0 0 1-2-2V16"/>
     <circle cx="11" cy="11" r="3.2"/>
     <path d="m13.5 13.5 3.4 3.4" stroke-width="2.2"/>
+  </svg>`,
+  rotateLeft: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M4.6 12a7.4 7.4 0 1 0 2.2-5.2"/>
+    <path d="M4.3 5.1v4.5h4.5"/>
+  </svg>`,
+  rotateRight: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M19.4 12a7.4 7.4 0 1 1-2.2-5.2"/>
+    <path d="M19.7 5.1v4.5h-4.5"/>
   </svg>`,
   grid: `<svg viewBox="0 0 24 24" ${stroke}>
     <path d="M3 8.5h18M3 15.5h18M8.5 3v18M15.5 3v18"/>

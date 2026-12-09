@@ -63,6 +63,8 @@
   --sketch-dimension: #b45309;
   --sketch-preview: rgba(71, 85, 105, 0.8);
   --sketch-reference: #6b7c96;
+  --sketch-conflict: #c62828;
+  --sketch-redundant: #a96500;
   --sketch-text: #233047;
 }
 
@@ -114,6 +116,8 @@
   --sketch-dimension: #ffd166;
   --sketch-preview: rgba(170, 190, 225, 0.8);
   --sketch-reference: #93a8c8;
+  --sketch-conflict: #ff6573;
+  --sketch-redundant: #f0b04b;
   --sketch-text: #dbe4f5;
 }
 
@@ -673,6 +677,11 @@ kbd {
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 11px;
+}
+
+.settings-select {
+  font-family: var(--font-sans);
+  cursor: pointer;
 }
 
 .settings-input::placeholder {
@@ -2817,6 +2826,47 @@ body.is-dock-resizing * {
   cursor: pointer;
 }
 
+/* Quarter-turn arrows over the lower corners of the view cube. They keep the
+   cube's own click targets intact because they sit above the canvas. */
+.view-cube-rotate {
+  position: absolute;
+  bottom: 5px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--panel-border);
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.view-cube-rotate.is-left {
+  left: 5px;
+}
+
+.view-cube-rotate.is-right {
+  right: 5px;
+}
+
+.view-cube-rotate:hover,
+.view-cube-rotate:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: var(--panel);
+  outline: none;
+}
+
+.view-cube-rotate .icon {
+  width: 15px;
+  height: 15px;
+}
+
 .axis-gizmo canvas {
   width: 100%;
   height: 100%;
@@ -4225,6 +4275,328 @@ html[data-dock-bottom="closed"][data-pm-progress="open"] .toasts {
   white-space: pre-line;
 }
 
+/* ---------- display section planes ---------- */
+
+.clip-plane-dialog {
+  width: min(520px, 94vw);
+  max-height: min(640px, 86vh);
+}
+
+.clip-plane-hint {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.clip-plane-standard {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.clip-plane-standard button {
+  flex: 1 1 0;
+  min-width: 96px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--btn-bg);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.clip-plane-standard button:hover {
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+.clip-plane-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 38vh;
+  overflow: auto;
+}
+
+.clip-plane-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--btn-bg);
+}
+
+.clip-plane-order {
+  display: grid;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.clip-plane-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.clip-plane-label {
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.clip-plane-detail {
+  overflow: hidden;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-plane-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.clip-plane-action {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.clip-plane-action:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--btn-hover);
+  color: var(--text);
+}
+
+.clip-plane-action[aria-pressed='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.clip-plane-action:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+#clip-plane-empty[hidden] {
+  display: none;
+}
+
+/* ---------- per-element appearance ---------- */
+
+.element-appearance-dialog {
+  width: min(400px, 94vw);
+}
+
+.element-appearance-summary {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.element-appearance-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.element-appearance-row label {
+  min-width: 52px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+#element-appearance-color {
+  width: 44px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+#element-appearance-opacity {
+  flex: 1 1 auto;
+  accent-color: var(--accent);
+}
+
+.element-appearance-value {
+  width: 42px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-align: right;
+}
+
+.element-appearance-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.element-appearance-preview {
+  display: inline-block;
+  width: 80px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #8899aa;
+}
+
+/* ---------- assistant user questions ---------- */
+
+.assistant-question-dialog {
+  width: min(560px, 94vw);
+}
+
+.assistant-question-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  max-height: 56vh;
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.assistant-question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assistant-question-header {
+  color: var(--text-faint);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.assistant-question-text {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.assistant-question-detail {
+  max-height: 180px;
+  overflow: auto;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.assistant-question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.assistant-question-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--btn-bg);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.assistant-question-option:hover {
+  border-color: var(--accent-line);
+  background: var(--btn-hover);
+}
+
+.assistant-question-option:has(input:checked) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.assistant-question-option input {
+  flex: none;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.assistant-question-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.assistant-question-option-label {
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.assistant-question-option-description {
+  color: var(--text-dim);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.assistant-question-multi-hint {
+  color: var(--text-faint);
+  font-size: 9.5px;
+}
+
+.assistant-question-custom {
+  display: block;
+}
+
+.assistant-question-custom-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.assistant-question-custom-input:focus {
+  border-color: var(--accent-line);
+  outline: none;
+}
+
 .script-btn.is-danger {
   border-color: transparent;
   background: var(--log-error);
@@ -5368,14 +5740,16 @@ html[data-dock-bottom="closed"] .toasts {
   height: min(500px, 86vh);
 }
 
+/* The editor pane keeps roughly half of its former default width; the left
+   vertex list is unaffected, so the dialog itself gets narrower. */
 .pm-settings-dialog.is-advanced {
-  width: min(1180px, 96vw);
+  width: min(760px, 94vw);
   height: min(640px, 88vh);
 }
 
 /* operator / writer: shape list + PM reference list + editor */
 .pm-settings-dialog.is-collection {
-  width: min(1420px, 97vw);
+  width: min(900px, 94vw);
   height: min(680px, 88vh);
 }
 
@@ -6434,6 +6808,72 @@ html[data-dock-bottom="closed"] .toasts {
 /* ------------------------------------------------------------------ */
 /* Sketch mode                                                         */
 /* ------------------------------------------------------------------ */
+
+html[data-jsketch-mode='on'] .topbar {
+  display: none !important;
+}
+
+#jsketch-toolbar[hidden],
+.jsketch-layer[hidden] {
+  display: none !important;
+}
+
+.jsketch-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 11;
+  background: var(--sketch-bg);
+}
+
+.jsketch-layer iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--sketch-bg);
+}
+
+.jsketch-toolbar {
+  flex: 1 1 100%;
+}
+
+.sketch-engine-chip,
+.sketch-plane-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--btn-bg);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.sketch-engine-chip {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.sketch-plane-chip:empty {
+  display: none;
+}
+
+#jsketch-status {
+  margin-left: auto;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#jsketch-status.is-error {
+  color: var(--danger);
+}
 
 html[data-sketch-mode='on'] .topbar > *:not(#sketch-toolbar) {
   display: none !important;

@@ -257,25 +257,30 @@ function nodeInspector(state: InspectorNodeState): string {
   const { node, primitives, visible } = state;
   const isFolder = node.type === 'folder';
   const isPm = node.type === 'pm';
-  const isSketch = node.type === 'sketch';
+  const isJsketch = node.type === 'jsketch';
+  const isSketch = node.type === 'sketch' || isJsketch;
   const isReference = node.type === 'reference';
   const reference = isReference ? tryParseReferenceScript(node.script) : null;
   const typeLabel = isFolder
     ? t('tree.folder')
     : isPm
       ? t('tree.pm')
-      : isSketch
-        ? t('tree.sketch')
-        : isReference
+      : isJsketch
+        ? t('tree.jsketch')
+        : isSketch
+          ? t('tree.sketch')
+          : isReference
           ? t('tree.reference')
           : t('tree.geometry');
   const titleLabel = isFolder
     ? t('insp.folderTitle')
     : isPm
       ? t('insp.pmTitle')
-      : isSketch
-        ? t('insp.sketchTitle')
-        : isReference
+      : isJsketch
+        ? t('insp.jsketchTitle')
+        : isSketch
+          ? t('insp.sketchTitle')
+          : isReference
           ? t('insp.referenceTitle')
           : t('insp.nodeTitle');
   const totalFaces = primitives.reduce((sum, body) => sum + body.faceCount, 0);

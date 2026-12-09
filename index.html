@@ -109,6 +109,12 @@
           <button class="tool-btn" type="button" id="btn-zoom-window" aria-pressed="false" data-tip="框选放大 · 拖拽一个区域 · Z" data-i18n-tip="view.tip.zoomWindow">
             <span class="icon" data-icon="zoomWindow"></span><span class="tool-label" data-i18n="view.zoomWindow">框选放大</span><kbd>Z</kbd>
           </button>
+          <button class="tool-btn" type="button" id="btn-rotate-left" data-tip="视图向左旋转 90°" data-i18n-tip="view.tip.rotateLeft" aria-label="视图向左旋转 90°" data-i18n-aria="view.tip.rotateLeft">
+            <span class="icon" data-icon="rotateLeft"></span><span class="tool-label" data-i18n="view.rotateLeft">左旋</span>
+          </button>
+          <button class="tool-btn" type="button" id="btn-rotate-right" data-tip="视图向右旋转 90°" data-i18n-tip="view.tip.rotateRight" aria-label="视图向右旋转 90°" data-i18n-aria="view.tip.rotateRight">
+            <span class="icon" data-icon="rotateRight"></span><span class="tool-label" data-i18n="view.rotateRight">右旋</span>
+          </button>
         </div>
 
         <span class="toolbar-sep" aria-hidden="true"></span>
@@ -129,6 +135,12 @@
         <div class="toolbar-group" role="group" aria-label="网格显示" data-i18n-aria="grid.aria">
           <button class="tool-btn is-active" type="button" id="btn-grid" aria-pressed="true" data-tip="显示 / 隐藏地面网格 · G" data-i18n-tip="grid.tip">
             <span class="icon" data-icon="grid"></span><span class="tool-label" data-i18n="grid.label">网格</span><kbd>G</kbd>
+          </button>
+        </div>
+
+        <div class="toolbar-group" role="group" aria-label="剖切" data-i18n-aria="view.clip">
+          <button class="tool-btn" type="button" id="btn-clip" aria-pressed="false" data-tip="剖切显示（平面列表）" data-i18n-tip="view.tip.clip">
+            <span class="icon" data-icon="clip"></span><span class="tool-label" data-i18n="view.clip">剖切</span>
           </button>
         </div>
 
@@ -269,6 +281,30 @@
           </div>
 
         </div>
+
+        <div class="sketch-toolbar jsketch-toolbar" id="jsketch-toolbar" hidden role="toolbar" aria-label="JSketcher 草图工具条">
+          <button class="tool-btn sketch-finish" type="button" id="jsketch-finish" data-tip="完成草图并创建/更新草图节点" data-i18n-tip="sketch.finishTip">
+            <span class="icon" data-icon="check"></span><span class="tool-label" data-i18n="sketch.finish">完成</span>
+          </button>
+          <button class="tool-btn" type="button" id="jsketch-cancel" data-tip="取消草图编辑" data-i18n-tip="sketch.cancelTip">
+            <span class="icon" data-icon="close"></span><span class="tool-label" data-i18n="sketch.cancel">取消</span>
+          </button>
+
+          <label class="sketch-name-field">
+            <span data-i18n="sketch.name">名称</span>
+            <input id="jsketch-name" type="text" autocomplete="off" spellcheck="false" placeholder="草图 1" data-i18n-placeholder="sketch.namePlaceholder" />
+          </label>
+
+          <span class="sketch-engine-chip" id="jsketch-engine-label">JSketcher</span>
+          <span class="sketch-plane-chip" id="jsketch-plane-label"></span>
+
+          <span class="toolbar-sep" aria-hidden="true"></span>
+
+          <button class="tool-btn" type="button" id="jsketch-fit" data-tip="适应草图到窗口" data-i18n-tip="sketch.tip.fit">
+            <span class="icon" data-icon="fit"></span><span class="tool-label" data-i18n="sketch.fit">适应</span>
+          </button>
+          <span class="sketch-status" id="jsketch-status" role="status"></span>
+        </div>
       </header>
 
       <div class="sketch-layer" id="sketch-layer" hidden>
@@ -279,9 +315,23 @@
         </div>
       </div>
 
+      <div class="jsketch-layer" id="jsketch-layer" hidden>
+        <iframe
+          id="jsketch-frame"
+          title="JSketcher 草图编辑器"
+          allow="clipboard-read; clipboard-write"
+        ></iframe>
+      </div>
+
       <div class="sketch-face-hint" id="sketch-face-hint" hidden role="status">
         <span class="icon" data-icon="face"></span>
         <span data-i18n="sketchPlane.facePicking">请在三维视图中点击一个平面表面，Esc 取消</span>
+        <kbd>Esc</kbd>
+      </div>
+
+      <div class="sketch-face-hint" id="clip-face-hint" hidden role="status">
+        <span class="icon" data-icon="face"></span>
+        <span data-i18n="clip.facePicking">点击平面表面可添加剖切平面，Esc 结束拾取</span>
         <kbd>Esc</kbd>
       </div>
 
@@ -434,6 +484,20 @@
                   <span class="settings-switch-track" aria-hidden="true"></span>
                 </label>
               </div>
+              <label class="settings-label" for="brep-write-version" data-i18n="settings.brepVersion">BREP 版本（发送给 PM 服务）</label>
+              <select
+                class="settings-input"
+                id="brep-write-version"
+                aria-label="写入 loader 节点时使用的 BREP 格式版本"
+                data-i18n-aria="settings.brepVersion"
+              >
+                <option value="v3">V3</option>
+                <option value="v2">V2</option>
+                <option value="v1">V1</option>
+              </select>
+              <p class="settings-hint" data-i18n="settings.brepVersionHint">
+                控制「形状列表 → Brep Loader」在浏览器内生成的 BREP 文件版本。PM 服务使用较旧的 OCCT 时可选择 V1；仅影响前端生成的新文件，不影响上传的原始文件。
+              </p>
               <div class="settings-toggle">
                 <div class="settings-toggle-copy">
                   <span class="settings-label" id="vtk-viewer-label" data-i18n="settings.vtkViewer">启用科学数据查看器</span>
@@ -527,6 +591,19 @@
                 </div>
                 <p class="settings-hint" id="pm-settings-mode-hint"></p>
               </div>
+              <label class="settings-label" for="sketch-engine" data-i18n="settings.sketchEngine">
+                草图引擎
+              </label>
+              <p class="settings-hint" data-i18n="settings.sketchEngineHint">
+                选择“新建草图”使用的约束求解器与编辑界面。已有草图节点会保留创建时的引擎。
+              </p>
+              <div class="settings-timeout-row">
+                <select class="settings-input settings-select" id="sketch-engine" aria-label="草图引擎" data-i18n-aria="settings.sketchEngine">
+                  <option value="planegcs" data-i18n="settings.sketchEnginePlanegcs">Planegcs</option>
+                  <option value="jsketcher" data-i18n="settings.sketchEngineJsketcher">JSketcher</option>
+                </select>
+              </div>
+              <p class="settings-hint" id="sketch-engine-hint"></p>
               <p class="settings-note" data-i18n="settings.localNote">设置仅保存在本机浏览器中；用户登录后可再同步到账户。</p>
             </div>
           </div>
@@ -698,6 +775,12 @@
             aria-label="视图立方体，点击面、边或角切换视图"
             data-i18n-aria="viewCube.aria"
           ></canvas>
+          <button class="view-cube-rotate is-left" type="button" id="btn-cube-rotate-left" data-tip="视图向左旋转 90°" data-i18n-tip="view.tip.rotateLeft" aria-label="视图向左旋转 90°" data-i18n-aria="view.tip.rotateLeft">
+            <span class="icon" data-icon="rotateLeft"></span>
+          </button>
+          <button class="view-cube-rotate is-right" type="button" id="btn-cube-rotate-right" data-tip="视图向右旋转 90°" data-i18n-tip="view.tip.rotateRight" aria-label="视图向右旋转 90°" data-i18n-aria="view.tip.rotateRight">
+            <span class="icon" data-icon="rotateRight"></span>
+          </button>
         </div>
         <div class="axis-gizmo is-hidden" id="axis-gizmo" data-i18n-title="axis.title" title="坐标系方向指示">
           <canvas
@@ -879,6 +962,77 @@
         </div>
       </div>
 
+      <div class="script-modal floating-modal" id="clip-plane-modal">
+        <div class="script-dialog clip-plane-dialog floating-dialog" id="clip-plane-dialog" role="dialog" aria-labelledby="clip-plane-title">
+          <div class="script-head" id="clip-plane-head">
+            <div>
+              <div class="script-title" id="clip-plane-title" data-i18n="clip.title">剖切平面</div>
+              <div class="script-kicker" data-i18n="clip.kicker">SECTION PLANES</div>
+            </div>
+            <button class="icon-btn" id="clip-plane-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <p class="clip-plane-hint" id="clip-plane-hint" data-i18n="clip.hint">
+            添加剖切平面。也可以在视口或拾取树中选择一个平面表面来添加；每个平面都可以反向。
+          </p>
+
+          <div class="clip-plane-standard" id="clip-plane-standard">
+            <button type="button" data-clip-plane="XY" data-i18n="clip.addXY">添加 XY 平面</button>
+            <button type="button" data-clip-plane="XZ" data-i18n="clip.addXZ">添加 XZ 平面</button>
+            <button type="button" data-clip-plane="YZ" data-i18n="clip.addYZ">添加 YZ 平面</button>
+          </div>
+
+          <div class="clip-plane-list" id="clip-plane-list" role="list"></div>
+          <div class="panel-empty small" id="clip-plane-empty" data-i18n="clip.empty">还没有剖切平面</div>
+          <div class="script-error" id="clip-plane-error" hidden></div>
+
+          <div class="script-actions">
+            <button class="script-btn" id="clip-plane-cancel" type="button" data-i18n="clip.cancel">取消</button>
+            <button class="script-btn primary" id="clip-plane-confirm" type="button" data-i18n="clip.confirm">应用剖切</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal" id="element-appearance-modal">
+        <div class="script-dialog element-appearance-dialog" id="element-appearance-dialog" role="dialog" aria-labelledby="element-appearance-title">
+          <div class="script-head">
+            <div>
+              <div class="script-title" id="element-appearance-title" data-i18n="elementAppearance.title">图元外观</div>
+              <div class="script-kicker" data-i18n="elementAppearance.kicker">ELEMENT APPEARANCE</div>
+            </div>
+            <button class="icon-btn" id="element-appearance-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <p class="element-appearance-summary" id="element-appearance-summary"></p>
+
+          <div class="element-appearance-row">
+            <label for="element-appearance-color" data-i18n="elementAppearance.color">颜色</label>
+            <input type="color" id="element-appearance-color" />
+          </div>
+
+          <div class="element-appearance-row">
+            <label for="element-appearance-opacity" data-i18n="elementAppearance.opacity">透明度</label>
+            <input type="range" id="element-appearance-opacity" min="0" max="100" step="1" value="100" />
+            <span class="element-appearance-value" id="element-appearance-opacity-value">100%</span>
+          </div>
+
+          <div class="element-appearance-preview-row">
+            <span data-i18n="elementAppearance.preview">预览</span>
+            <span class="element-appearance-preview" id="element-appearance-preview"></span>
+          </div>
+
+          <div class="script-actions">
+            <button class="script-btn" id="element-appearance-reset" type="button" data-i18n="elementAppearance.reset">恢复节点外观</button>
+            <button class="script-btn" id="element-appearance-cancel" type="button" data-i18n="confirm.cancel">取消</button>
+            <button class="script-btn primary" id="element-appearance-apply" type="button" data-i18n="elementAppearance.apply">应用</button>
+          </div>
+        </div>
+      </div>
+
       <div class="script-modal" id="confirm-modal">
         <div class="script-dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
           <div class="script-head">
@@ -896,6 +1050,28 @@
           <div class="script-actions">
             <button class="script-btn" id="confirm-cancel" type="button" data-i18n="confirm.cancel">取消</button>
             <button class="script-btn primary" id="confirm-ok" type="button"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal" id="assistant-question-modal">
+        <div class="script-dialog assistant-question-dialog" role="dialog" aria-modal="true" aria-labelledby="assistant-question-title">
+          <div class="script-head">
+            <div>
+              <div class="script-kicker" data-i18n="assistantQuestion.kicker">ASSISTANT QUESTION</div>
+              <div class="script-title" id="assistant-question-title" data-i18n="assistantQuestion.title">智能助手提问</div>
+            </div>
+            <button class="icon-btn" id="assistant-question-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <div class="assistant-question-list" id="assistant-question-body"></div>
+          <div class="script-error" id="assistant-question-error" hidden></div>
+
+          <div class="script-actions">
+            <button class="script-btn" id="assistant-question-cancel" type="button" data-i18n="assistantQuestion.cancel">取消</button>
+            <button class="script-btn primary" id="assistant-question-submit" type="button" data-i18n="assistantQuestion.submit">提交回答</button>
           </div>
         </div>
       </div>

@@ -55,6 +55,7 @@ const SCRIPT_TYPES = new Set<ScriptNode['type']>([
   'reference',
   'pm',
   'sketch',
+  'jsketch',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {

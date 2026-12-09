@@ -28,9 +28,76 @@ export const MCP_RESULT_PATH = '/api/mcp/result';
 
 const SERVER_INFO = { name: 'mcl-web-cad', version: '0.2.0' };
 const BODY_LIMIT = 64 * 1024 * 1024;
-const RESULT_BODY_LIMIT = 1024 * 1024;
+// PM evaluations may include BREP files and base64 PNG snapshots.
+const RESULT_BODY_LIMIT = 64 * 1024 * 1024;
 const DEFAULT_TOOL_TIMEOUT_MS = 55_000;
 const KEEPALIVE_MS = 15_000;
+
+const PM_PRIMITIVE_SCHEMA = z
+  .object({
+    name: z.string().optional().describe('Primitive/body name.'),
+    properties: z
+      .record(z.string(), z.any())
+      .nullable()
+      .optional()
+      .describe('Service-defined primitive metadata.'),
+    bytes: z
+      .number()
+      .nullable()
+      .optional()
+      .describe('BREP payload size in bytes when supplied.'),
+    format: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Shape payload format. BREP primitives use "brep"; a missing value also means BREP.'),
+    brep: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        'The BREP file content as UTF-8 text (not a path and not base64). Save it verbatim as a .brep file for OCCT BRepTools::Read or another OCCT-compatible reader. An absent or empty string means this primitive creates no body.',
+      ),
+    domain_id: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        'Optional domain id. Must be paired with domain_type and domain_obj. Snapshot primitives use "param_model_common_data".',
+      ),
+    domain_type: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        'Optional domain type. Snapshot primitives use "param_model_common_snapshot".',
+      ),
+    domain_obj: z
+      .record(z.string(), z.any())
+      .nullable()
+      .optional()
+      .describe(
+        'Optional service-defined domain payload. For domain_type "param_model_common_snapshot", it contains a nested "param_model_common_snapshot" object; that object maps view names (front, back, left, right, top, bottom, iso, iso_*_top) to base64-encoded PNG file contents.',
+      ),
+  })
+  .passthrough();
+
+const PM_SERVICE_RESULT_SCHEMA = z
+  .object({
+    ok: z.boolean().optional().describe('Service success flag.'),
+    format: z.string().optional().describe('Shape payload format, normally "brep".'),
+    unit: z.string().nullable().optional().describe('Model unit when reported.'),
+    requestId: z.string().nullable().optional().describe('PM service request id.'),
+    elapsedMs: z.number().nullable().optional().describe('Service execution time.'),
+    primitives: z
+      .array(PM_PRIMITIVE_SCHEMA)
+      .optional()
+      .describe(
+        'The exact primitive objects returned by POST /api/v1/pm/evaluate. Includes BREP primitives and primitives without BREP (VTK/snapshot/domain data).',
+      ),
+  })
+  .passthrough()
+  .describe('The verbatim JSON response from POST /api/v1/pm/evaluate.');
 
 const RUN_PM_SCRIPT = {
   name: 'run_pm_script',
@@ -39,7 +106,15 @@ const RUN_PM_SCRIPT = {
 
 Two JSON script formats are accepted. A full PM script has "type": "FeatureCollection" and is sent unchanged. A lightweight (lite) PM script has no FeatureCollection wrapper: its root is a feature node with "type" (creator type), "features" (child nodes), "group" ("creator" or "operator"), "coordinates", "parameters", and optional "name", root-only "model_global_param" and "color". Lite documents are converted automatically into a FeatureCollection (root feature tree, global parameters, colour, default metadata) before evaluation, so agents may submit either form.
 
-The optional "highlight" flag controls what remains visible after the node is created. When true, only the new node's primitives are shown and every other script node is hidden — use this for incremental, stage-by-stage model construction (each import builds on the previous model) or for presenting the final model in isolation. When false (the default), the new node is shown while every existing node keeps its current visibility — use this when importing independent parts that together assemble a larger model.`,
+The optional "highlight" flag controls what remains visible after the node is created. When true, only the new node's primitives are shown and every other script node is hidden — use this for incremental, stage-by-stage model construction (each import builds on the previous model) or for presenting the final model in isolation. When false (the default), the new node is shown while every existing node keeps its current visibility — use this when importing independent parts that together assemble a larger model.
+
+Return value. Besides nodeId, name and bodyCount, the structured result contains pmResult: the exact JSON response from POST /api/v1/pm/evaluate. pmResult normally has ok, format, unit, requestId, elapsedMs and primitives. Each primitives[] item carries name, properties, bytes, format and brep.
+
+BREP FORMAT: primitives[].brep is the BREP file content as UTF-8 text, not a path and not base64. Save it verbatim as a .brep file; OCCT BRepTools::Read (or any OCCT-compatible BREP reader) can read it. The text contains the OCCT ASCII topology; services may emit a V1 or V3 header. bytes is the payload size when supplied, and format is "brep" (a missing format also means BREP). A primitive with no brep or an empty/whitespace brep is legal: it creates no CAD body but is still present in pmResult for inspection.
+
+DOMAIN DATA: a primitive may also carry the optional domain_id, domain_type and domain_obj triple. These are passed through verbatim.
+
+SNAPSHOT RESULT (important): when a primitive has domain_id "param_model_common_data" and domain_type "param_model_common_snapshot", its domain_obj contains a nested object at domain_obj.param_model_common_snapshot. That nested object maps view names to base64-encoded PNG file contents. Supported keys are front, back, left, right, top, bottom, iso, iso_front_right_top, iso_front_left_top, iso_back_right_top and iso_back_left_top. One or more keys may be present; omitted keys have no image. Decode each value from base64 and write it as a .png file to obtain model snapshots. Snapshot primitives normally have an empty brep and create no body, but they remain in pmResult.primitives so callers can retrieve the images from domain_obj.param_model_common_snapshot.`,
   inputSchema: z
     .object({
       script: z
@@ -62,6 +137,7 @@ The optional "highlight" flag controls what remains visible after the node is cr
       nodeId: z.string(),
       name: z.string(),
       bodyCount: z.number(),
+      pmResult: PM_SERVICE_RESULT_SCHEMA,
     })
     .strict(),
 };
@@ -266,11 +342,32 @@ export function createCadMcpMiddleware(options = {}) {
               script,
               highlight,
             });
+            const primitives = Array.isArray(result.pmResult?.primitives)
+              ? result.pmResult.primitives
+              : [];
+            const brepCount = primitives.filter(
+              (primitive) =>
+                primitive &&
+                typeof primitive === 'object' &&
+                typeof primitive.brep === 'string' &&
+                primitive.brep.trim(),
+            ).length;
+            const snapshotCount = primitives.filter(
+              (primitive) =>
+                primitive &&
+                typeof primitive === 'object' &&
+                primitive.domain_id === 'param_model_common_data' &&
+                primitive.domain_type === 'param_model_common_snapshot',
+            ).length;
             return {
               content: [
                 {
                   type: 'text',
-                  text: `Created PM node "${result.name}" (${result.nodeId}, ${result.bodyCount} bodies).`,
+                  text:
+                    `Created PM node "${result.name}" (${result.nodeId}, ${result.bodyCount} bodies). ` +
+                    `The PM service returned ${primitives.length} primitive(s): ${brepCount} with BREP and ` +
+                    `${snapshotCount} snapshot primitive(s). The full /api/v1/pm/evaluate response, including ` +
+                    `primitives[].brep text and snapshot PNG base64 in domain_obj.param_model_common_snapshot, is in structuredContent.pmResult.`,
                 },
               ],
               structuredContent: result,

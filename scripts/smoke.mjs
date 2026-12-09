@@ -1593,6 +1593,11 @@ await step('folders organise geometry nodes', async () => {
     '超大模型',
     "return [{ name: 'HugeBox', shape: mcl.box(20000, 20000, 20000) }];\n",
   );
+  await page.waitForFunction(
+    () => window.mcl_web.viewer.getDisplayRange().zoom < 0.03,
+    null,
+    { timeout: 10000 },
+  );
   const largeRange = await page.evaluate(() => window.mcl_web.viewer.getDisplayRange());
   console.log('  adaptive range:', largeRange);
   if (largeRange.radius < 17000) {
@@ -2388,6 +2393,315 @@ await step('view cube edge and corner axonometric views', async () => {
   await wait(500);
 });
 
+await step('quarter-turn view rotation buttons', async () => {
+  const frame = () =>
+    page.evaluate(() => {
+      const viewer = window.mcl_web.viewer;
+      viewer.camera.updateMatrixWorld();
+      const elements = viewer.camera.matrixWorld.elements;
+      return {
+        direction: viewer.camera.position
+          .clone()
+          .sub(viewer.controls.target)
+          .normalize()
+          .toArray(),
+        // The rendered up axis, i.e. matrixWorld column 1.
+        up: [elements[4], elements[5], elements[6]],
+      };
+    });
+  const dot = (a, b) =>
+    a.reduce((sum, value, index) => sum + value * b[index], 0);
+  const cross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  // Positive means the up vector turned counter-clockwise around the axis
+  // pointing out of the screen (i.e. towards the viewer).
+  const roll = (before, after) =>
+    dot(cross(before.up, after.up), before.direction);
+
+  await page.click('[data-view="front"]');
+  await waitForViewSettled('front');
+  const before = await frame();
+
+  await page.click('#btn-rotate-right');
+  await waitForCameraSettled();
+  const right = await frame();
+  const rightDirectionDot = dot(before.direction, right.direction);
+  const rightUpDot = dot(before.up, right.up);
+  const rightRoll = roll(before, right);
+  console.log(
+    '  toolbar right -> direction dot',
+    rightDirectionDot,
+    'up dot',
+    rightUpDot,
+    'roll',
+    rightRoll,
+  );
+  if (rightDirectionDot < 0.999) {
+    throw new Error('right rotation changed the view direction');
+  }
+  if (Math.abs(rightUpDot) > 0.02) {
+    throw new Error(`right rotation did not roll 90 degrees (dot ${rightUpDot})`);
+  }
+  if (rightRoll > -0.02) {
+    throw new Error(`right rotation did not turn clockwise (roll ${rightRoll})`);
+  }
+
+  await page.click('#btn-rotate-left');
+  await waitForCameraSettled();
+  const restored = await frame();
+  if (dot(before.up, restored.up) < 0.999) {
+    throw new Error('left rotation did not undo the right rotation');
+  }
+
+  await page.click('#btn-cube-rotate-left');
+  await waitForCameraSettled();
+  const cubeLeft = await frame();
+  const cubeDirectionDot = dot(before.direction, cubeLeft.direction);
+  const cubeUpDot = dot(before.up, cubeLeft.up);
+  const cubeRoll = roll(before, cubeLeft);
+  console.log(
+    '  cube left -> direction dot',
+    cubeDirectionDot,
+    'up dot',
+    cubeUpDot,
+    'roll',
+    cubeRoll,
+  );
+  if (cubeDirectionDot < 0.999) {
+    throw new Error('cube left rotation changed the view direction');
+  }
+  if (Math.abs(cubeUpDot) > 0.02) {
+    throw new Error(`cube left rotation did not roll 90 degrees (dot ${cubeUpDot})`);
+  }
+  if (cubeRoll < 0.02) {
+    throw new Error(`cube left rotation did not turn counter-clockwise (roll ${cubeRoll})`);
+  }
+
+  await page.click('#btn-cube-rotate-right');
+  await waitForCameraSettled();
+  const cubeRestored = await frame();
+  if (dot(before.up, cubeRestored.up) < 0.999) {
+    throw new Error('cube right rotation did not undo the left rotation');
+  }
+
+  await page.click('[data-view="iso"]');
+  await waitForViewSettled('iso');
+  await page.click('#btn-fit');
+  await wait(400);
+});
+
+await step('display section planes and per-element appearance', async () => {
+  const sampleId = await page.evaluate(() => {
+    const node = window.mcl_web
+      .getTreeModel()
+      .roots()
+      .find((entry) => entry.type === 'geometry' && entry.bodyIds.length > 0);
+    return node?.id ?? null;
+  });
+  if (!sampleId) throw new Error('no sample geometry node for the section test');
+  const clipState = () =>
+    page.evaluate(() => {
+      const state = window.mcl_web.getClipState();
+      const body = window.mcl_web.getBodies()[0];
+      const record = body ? window.mcl_web.viewer.bodies.get(body.info.id) : null;
+      return {
+        active: state.active,
+        planes: state.planes.map((plane) => ({
+          label: plane.label,
+          reversed: plane.reversed,
+        })),
+        nodePlanes: Object.keys(state.nodePlanes),
+        materialPlanes: record?.material.clippingPlanes?.length ?? null,
+        planeNormal: record?.material.clippingPlanes?.[0]?.normal?.toArray() ?? null,
+        capPasses: record?.sectionGroup?.children?.length ?? 0,
+        capStencil: Boolean(
+          record?.sectionGroup?.children?.some(
+            (child) => child.material?.stencilWrite === true,
+          ),
+        ),
+        pressed: document.querySelector('#btn-clip')?.getAttribute('aria-pressed'),
+      };
+    });
+
+  // Global section: add an XY plane, reverse it, apply, then toggle off.
+  await page.click('#btn-clip');
+  await page.waitForFunction(
+    () => document.querySelector('#clip-plane-modal')?.classList.contains('is-open'),
+    null,
+    { timeout: 5000 },
+  );
+  await page.click('[data-clip-plane="XY"]');
+  await wait(120);
+  await page.click('.clip-plane-row [data-clip-action="reverse"]');
+  const reversedPressed = await page.evaluate(
+    () => document.querySelector('.clip-plane-row [data-clip-action="reverse"]')?.getAttribute('aria-pressed'),
+  );
+  if (reversedPressed !== 'true') throw new Error('section plane reverse did not toggle');
+  await page.click('#clip-plane-confirm');
+  await page.waitForFunction(
+    () => !document.querySelector('#clip-plane-modal')?.classList.contains('is-open'),
+    null,
+    { timeout: 5000 },
+  );
+  await wait(150);
+  let clip = await clipState();
+  console.log('  global section:', clip);
+  if (
+    !clip.active ||
+    clip.planes.length !== 1 ||
+    !clip.planes[0].reversed ||
+    clip.materialPlanes !== 1 ||
+    clip.pressed !== 'true' ||
+    !clip.planeNormal ||
+    clip.planeNormal[2] >= 0 ||
+    clip.capPasses !== 3 ||
+    !clip.capStencil
+  ) {
+    throw new Error(`global section was not applied: ${JSON.stringify(clip)}`);
+  }
+  await page.click('#btn-clip');
+  await wait(200);
+  clip = await clipState();
+  if (clip.active || clip.materialPlanes !== null || clip.pressed !== 'false') {
+    throw new Error(`global section was not cleared: ${JSON.stringify(clip)}`);
+  }
+
+  // Node section through the geometry-tree context menu.
+  const row = page.locator(`.tree-row[data-node-id="${sampleId}"]`);
+  await row.click({ button: 'right' });
+  await page.waitForSelector('[data-context-item="clip-node"]', { timeout: 5000 });
+  const clipLabel = await page.locator('[data-context-item="clip-node"]').textContent();
+  if (!clipLabel?.includes('剖切')) throw new Error(`unexpected node clip label: ${clipLabel}`);
+  await page.click('[data-context-item="clip-node"]');
+  await page.waitForFunction(
+    () => document.querySelector('#clip-plane-modal')?.classList.contains('is-open'),
+    null,
+    { timeout: 5000 },
+  );
+  await page.click('[data-clip-plane="XZ"]');
+  await page.click('#clip-plane-confirm');
+  await page.waitForFunction(
+    () => !document.querySelector('#clip-plane-modal')?.classList.contains('is-open'),
+    null,
+    { timeout: 5000 },
+  );
+  await wait(150);
+  clip = await clipState();
+  console.log('  node section:', clip);
+  if (
+    !clip.nodePlanes.includes(sampleId) ||
+    clip.materialPlanes !== 1 ||
+    clip.capPasses !== 3
+  ) {
+    throw new Error(`node section was not applied: ${JSON.stringify(clip)}`);
+  }
+  await row.click({ button: 'right' });
+  await page.waitForSelector('[data-context-item="clip-node"]', { timeout: 5000 });
+  await page.click('[data-context-item="clip-node"]');
+  await wait(150);
+  clip = await clipState();
+  if (
+    clip.nodePlanes.includes(sampleId) ||
+    clip.materialPlanes !== null ||
+    clip.capPasses !== 0
+  ) {
+    throw new Error(`node section was not cleared: ${JSON.stringify(clip)}`);
+  }
+
+  // Per-face appearance: select a face, open the viewport menu, apply red 40%.
+  const face = await page.evaluate(() => {
+    const app = window.mcl_web;
+    const body = app.getBodies().find((candidate) => candidate.faces.length > 0);
+    if (!body) return null;
+    const pick = {
+      mode: 'face',
+      bodyId: body.info.id,
+      faceIndex: 0,
+      info: body.faces[0].info,
+    };
+    app.viewer.setSelections([pick], true);
+    return { bodyId: body.info.id, faceIndex: 0 };
+  });
+  if (!face) throw new Error('no face available for the appearance test');
+  const viewport = await page.locator('#viewport').boundingBox();
+  await page.mouse.click(
+    viewport.x + viewport.width / 2,
+    viewport.y + viewport.height / 2,
+    { button: 'right' },
+  );
+  await page.waitForSelector('[data-context-item="viewer-appearance"]', { timeout: 5000 });
+  const appearanceDisabled = await page.locator('[data-context-item="viewer-appearance"]').isDisabled();
+  if (appearanceDisabled) throw new Error('appearance menu item is disabled with a face selected');
+  await page.click('[data-context-item="viewer-appearance"]');
+  await page.waitForFunction(
+    () => document.querySelector('#element-appearance-modal')?.classList.contains('is-open'),
+    null,
+    { timeout: 5000 },
+  );
+  await page.evaluate(() => {
+    const color = document.querySelector('#element-appearance-color');
+    color.value = '#ff0000';
+    color.dispatchEvent(new Event('input', { bubbles: true }));
+    const opacity = document.querySelector('#element-appearance-opacity');
+    opacity.value = '40';
+    opacity.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.click('#element-appearance-apply');
+  await wait(200);
+  const appearance = await page.evaluate((bodyId) => {
+    const record = window.mcl_web.viewer.bodies.get(bodyId);
+    return {
+      entries: window.mcl_web.viewer.getPickAppearances().map((entry) => ({
+        mode: entry.pick.mode,
+        color: entry.color,
+        opacity: entry.opacity,
+      })),
+      materials: Array.isArray(record?.mesh.material) ? record.mesh.material.length : 1,
+      group: record?.mesh.geometry.groups?.[0]?.materialIndex ?? null,
+    };
+  }, face.bodyId);
+  console.log('  element appearance:', appearance);
+  if (
+    appearance.entries.length !== 1 ||
+    appearance.entries[0].color !== '#ff0000' ||
+    Math.abs(appearance.entries[0].opacity - 0.4) > 0.001 ||
+    appearance.materials !== 2 ||
+    appearance.group !== 1
+  ) {
+    throw new Error(`element appearance was not applied: ${JSON.stringify(appearance)}`);
+  }
+
+  // A node-level colour edit takes priority and drops the per-face override.
+  const originalColor = await page.evaluate(
+    (nodeId) => window.mcl_web.getTreeModel().get(nodeId)?.color ?? '#ffffff',
+    sampleId,
+  );
+  await page.evaluate((nodeId) => {
+    const node = window.mcl_web.getTreeModel().get(nodeId);
+    node.color = '#00ff00';
+    window.mcl_web.refreshBodyAppearance();
+  }, sampleId);
+  await wait(200);
+  const afterNodeColor = await page.evaluate((bodyId) => {
+    const record = window.mcl_web.viewer.bodies.get(bodyId);
+    return {
+      entries: window.mcl_web.viewer.getPickAppearances().length,
+      materials: Array.isArray(record?.mesh.material) ? record.mesh.material.length : 1,
+    };
+  }, face.bodyId);
+  if (afterNodeColor.entries !== 0 || afterNodeColor.materials !== 1) {
+    throw new Error(`node colour did not clear the element override: ${JSON.stringify(afterNodeColor)}`);
+  }
+  await page.evaluate(({ nodeId, color }) => {
+    const node = window.mcl_web.getTreeModel().get(nodeId);
+    node.color = color;
+    window.mcl_web.refreshBodyAppearance();
+  }, { nodeId: sampleId, color: originalColor });
+});
+
 await step('view cube toggle and axis triad', async () => {
   const gizmoState = () =>
     page.evaluate(() => {
@@ -3084,6 +3398,26 @@ await step('settings tab edits the PM service address and auto-execute switch', 
   if (!batchOn.settings.batchEvaluate || !batchOn.batchChecked || batchOn.batchStored !== '1') {
     throw new Error(`batch PM import switch did not turn back on: ${JSON.stringify(batchOn)}`);
   }
+
+  const readBrepVersion = () =>
+    page.evaluate(() => ({
+      settings: window.mcl_web.getPmSettings().brepVersion,
+      select: document.querySelector('#brep-write-version')?.value ?? null,
+      stored: localStorage.getItem('mcl_web_brep_write_version'),
+    }));
+  const brepDefault = await readBrepVersion();
+  console.log('  BREP version default:', brepDefault);
+  if (brepDefault.settings !== 'v3' || brepDefault.select !== 'v3' || brepDefault.stored !== null) {
+    throw new Error(`unexpected default BREP version: ${JSON.stringify(brepDefault)}`);
+  }
+  await page.selectOption('#brep-write-version', 'v1');
+  await wait(200);
+  const brepV1 = await readBrepVersion();
+  if (brepV1.settings !== 'v1' || brepV1.select !== 'v1' || brepV1.stored !== 'v1') {
+    throw new Error(`BREP version did not switch to V1: ${JSON.stringify(brepV1)}`);
+  }
+  await page.selectOption('#brep-write-version', 'v3');
+  await wait(200);
 
   await page.check('#backface-color-enabled');
   await wait(250);
@@ -4765,8 +5099,14 @@ await step('distance and angle dimensions drive geometry and edit in degrees', a
   if (!distance.constraint || !distance.anchor) {
     throw new Error('the distance dimension was not created');
   }
-  await page.mouse.dblclick(distance.anchor.x, distance.anchor.y);
-  await page.waitForTimeout(250);
+  const distanceEditorOpen = await page.evaluate(() => {
+    const host = document.querySelector('#sketch-value-editor');
+    return host ? !host.hidden : false;
+  });
+  if (!distanceEditorOpen) {
+    await page.mouse.dblclick(distance.anchor.x, distance.anchor.y);
+    await page.waitForTimeout(250);
+  }
   await page.fill('#sketch-value-input', '60');
   await page.keyboard.press('Enter');
   await page.waitForTimeout(800);
@@ -4876,8 +5216,14 @@ await step('distance and angle dimensions drive geometry and edit in degrees', a
   if (!angle.constraint || !angle.anchor) {
     throw new Error('the angle dimension was not created');
   }
-  await page.mouse.dblclick(angle.anchor.x, angle.anchor.y);
-  await page.waitForTimeout(250);
+  const angleEditorOpen = await page.evaluate(() => {
+    const host = document.querySelector('#sketch-value-editor');
+    return host ? !host.hidden : false;
+  });
+  if (!angleEditorOpen) {
+    await page.mouse.dblclick(angle.anchor.x, angle.anchor.y);
+    await page.waitForTimeout(250);
+  }
   await page.fill('#sketch-value-input', '120');
   await page.keyboard.press('Enter');
   await page.waitForTimeout(900);

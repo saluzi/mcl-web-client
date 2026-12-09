@@ -174,6 +174,11 @@ function parsePlane(value: unknown): SketchPlane {
   };
 }
 
+/** Validate and normalise a persisted sketch plane. */
+export function normalizeSketchPlane(value: unknown): SketchPlane {
+  return parsePlane(value);
+}
+
 /** Parse a sketch node script. Throws `SketchScriptError` on invalid input. */
 export function parseSketchScript(source: string): SketchDocument {
   if (!source.trim()) {

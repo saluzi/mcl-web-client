@@ -62,22 +62,34 @@ try {
     'access-control-allow-methods': 'POST, OPTIONS',
     'access-control-allow-headers': 'content-type',
   };
+  let richPmResponse = null;
   await page.route('**/api/v1/pm/evaluate**', async (route) => {
     if (route.request().method() === 'OPTIONS') {
       await route.fulfill({ status: 204, headers: pmCors });
       return;
     }
+    let rich = false;
+    try {
+      const request = JSON.parse(route.request().postData() ?? '{}');
+      rich = request?.name === 'MCP Rich';
+    } catch {
+      // Not a rich test script.
+    }
     await route.fulfill({
       status: 200,
       headers: { ...pmCors, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        ok: true,
-        format: 'brep',
-        unit: 'mm',
-        requestId: 'mcp-smoke',
-        elapsedMs: 1,
-        primitives: [],
-      }),
+      body: JSON.stringify(
+        rich && richPmResponse
+          ? richPmResponse
+          : {
+              ok: true,
+              format: 'brep',
+              unit: 'mm',
+              requestId: 'mcp-smoke',
+              elapsedMs: 1,
+              primitives: [],
+            },
+      ),
     });
   });
 
@@ -153,6 +165,35 @@ try {
       throw new Error(`The ${format} fixture was not exported`);
     }
   }
+  const richBrep = Buffer.from(cadFiles.brep, 'base64').toString('utf8');
+  const snapshotPng =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+  richPmResponse = {
+    ok: true,
+    format: 'brep',
+    unit: 'mm',
+    requestId: 'mcp-rich',
+    elapsedMs: 12.5,
+    primitives: [
+      {
+        name: 'MCP_Rich_Body',
+        properties: { source: 'mcp-smoke' },
+        format: 'brep',
+        bytes: Buffer.byteLength(richBrep),
+        brep: richBrep,
+      },
+      {
+        domain_id: 'param_model_common_data',
+        domain_type: 'param_model_common_snapshot',
+        domain_obj: {
+          param_model_common_snapshot: {
+            front: snapshotPng,
+            iso: snapshotPng,
+          },
+        },
+      },
+    ],
+  };
   await page.waitForFunction(() => window.mcl_web?.getMcpBridge()?.isConnected() === true, null, {
     timeout: 20000,
   });
@@ -236,6 +277,23 @@ try {
         `${tool.name} output has no nodeId`,
       );
     }
+    assert(
+      pm.outputSchema?.properties?.pmResult,
+      'run_pm_script output schema does not expose pmResult',
+    );
+    const description = pm.description ?? '';
+    assert(/pmResult/.test(description), 'PM return description does not mention pmResult');
+    assert(/brep/i.test(description), 'PM return description does not explain BREP');
+    assert(/base64/i.test(description), 'PM return description does not explain base64');
+    assert(
+      /param_model_common_snapshot/.test(description),
+      'PM return description does not explain snapshot domain data',
+    );
+    assert(
+      /iso_front_right_top/.test(description) &&
+        /iso_back_left_top/.test(description),
+      'PM return description does not list snapshot views',
+    );
   });
 
   let created = null;
@@ -282,7 +340,52 @@ try {
     assert(state.commandCount === 1, `command count ${state.commandCount}`);
   });
 
+  await step('run_pm_script returns BREP text and snapshot domain objects', async () => {
+    const source = JSON.stringify({
+      name: 'MCP Rich',
+      type: 'FeatureCollection',
+      features: [],
+    });
+    const result = await client.callTool({
+      name: 'run_pm_script',
+      arguments: { script: source },
+    });
+    assert(!result.isError, `rich PM call failed: ${JSON.stringify(result.content)}`);
+    const rich = result.structuredContent;
+    assert(rich && typeof rich === 'object', 'missing rich structuredContent');
+    assert(rich.bodyCount === 1, `rich body count is ${rich.bodyCount}`);
+    assert(rich.pmResult?.requestId === 'mcp-rich', 'pmResult requestId is wrong');
+    const primitives = rich.pmResult?.primitives;
+    assert(Array.isArray(primitives) && primitives.length === 2, 'pmResult primitives are wrong');
+    assert(
+      primitives[0].brep === richBrep && primitives[0].format === 'brep',
+      'BREP text was not returned verbatim',
+    );
+    assert(
+      primitives[1].domain_id === 'param_model_common_data' &&
+        primitives[1].domain_type === 'param_model_common_snapshot',
+      'snapshot domain metadata is missing',
+    );
+    assert(
+      primitives[1].domain_obj?.param_model_common_snapshot?.front === snapshotPng &&
+        primitives[1].domain_obj?.param_model_common_snapshot?.iso === snapshotPng,
+      'snapshot PNG base64 was not returned in domain_obj.param_model_common_snapshot',
+    );
+    assert(
+      /primitives\.brep|BREP/i.test(JSON.stringify(result.content)) &&
+        /snapshot/i.test(JSON.stringify(result.content)),
+      'text result does not explain the returned BREP/snapshot payload',
+    );
+  });
+
   await step('a malformed PM JSON payload returns a tool error', async () => {
+    const before = await page.evaluate(
+      () =>
+        window.mcl_web
+          .getTreeModel()
+          .roots()
+          .filter((node) => node.type === 'pm').length,
+    );
     const result = await client.callTool({
       name: 'run_pm_script',
       arguments: { script: '{"features":' },
@@ -297,7 +400,7 @@ try {
           .roots()
           .filter((node) => node.type === 'pm').length,
     );
-    assert(count === 1, `a malformed payload created a node (count ${count})`);
+    assert(count === before, `a malformed payload created a node (count ${count})`);
   });
 
   await step('a lite PM JSON is converted into a FeatureCollection', async () => {

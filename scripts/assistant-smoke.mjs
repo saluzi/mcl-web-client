@@ -483,6 +483,83 @@ try {
     await page.screenshot({ path: `${OUT}/assistant-05-model-switch.png` });
   });
 
+  await step('assistant user questions open a panel and resume the turn', async () => {
+    const questionOpen = () =>
+      page.evaluate(() =>
+        document.querySelector('#assistant-question-modal')?.classList.contains('is-open'),
+      );
+    await send('[mock:question] ask me');
+    await page.waitForFunction(
+      () => document.querySelector('#assistant-question-modal')?.classList.contains('is-open'),
+      null,
+      { timeout: 15000 },
+    );
+    const question = await page.evaluate(() => ({
+      title: document.querySelector('#assistant-question-title')?.textContent,
+      text: document.querySelector('.assistant-question-text')?.textContent,
+      options: [...document.querySelectorAll('.assistant-question-option-label')].map(
+        (node) => node.textContent,
+      ),
+      requestId: window.mcl_web.getAssistantQuestionDialog().getRequestId(),
+    }));
+    console.log('  question panel:', question);
+    if (!question.requestId || question.options.join() !== '选项 A,选项 B') {
+      throw new Error(`unexpected question panel: ${JSON.stringify(question)}`);
+    }
+    // Submitting without a choice reports a validation error first.
+    await page.click('#assistant-question-submit');
+    const required = await page.evaluate(() => ({
+      open: document.querySelector('#assistant-question-modal')?.classList.contains('is-open'),
+      error: document.querySelector('#assistant-question-error')?.textContent ?? '',
+    }));
+    if (!required.open || !required.error.trim()) {
+      throw new Error(`empty answer was not rejected: ${JSON.stringify(required)}`);
+    }
+    await page.check('.assistant-question-option input[value="选项 B"]');
+    await page.click('#assistant-question-submit');
+    await page.waitForFunction(
+      () => !document.querySelector('#assistant-question-modal')?.classList.contains('is-open'),
+      null,
+      { timeout: 10000 },
+    );
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.assistant-msg-assistant')].some((node) =>
+          (node.textContent ?? '').includes('"selected":["选项 B"]'),
+        ),
+      null,
+      { timeout: 30000 },
+    );
+
+    // Cancelling resolves the waiting turn as cancelled instead of hanging.
+    await send('[mock:question] cancel me');
+    await page.waitForFunction(
+      () => document.querySelector('#assistant-question-modal')?.classList.contains('is-open'),
+      null,
+      { timeout: 15000 },
+    );
+    await page.click('#assistant-question-cancel');
+    await page.waitForFunction(
+      () => !document.querySelector('#assistant-question-modal')?.classList.contains('is-open'),
+      null,
+      { timeout: 10000 },
+    );
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.assistant-msg-assistant')].some((node) =>
+          (node.textContent ?? '').includes('"cancelled":true'),
+        ),
+      null,
+      { timeout: 30000 },
+    );
+    // A completed question must not reopen on a later poll.
+    await wait(2500);
+    if (await questionOpen()) {
+      throw new Error('the answered question panel reopened');
+    }
+    console.log('  question answered and cancelled without blocking the chat');
+  });
+
   await step('the conversation survives a reload through the history adapter', async () => {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(

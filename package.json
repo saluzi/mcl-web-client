@@ -24,7 +24,9 @@
     "test:filebrowser": "node scripts/filebrowser-smoke.mjs",
     "test:workspace": "node scripts/workspace-smoke.mjs",
     "test:skills": "node scripts/skills-smoke.mjs",
-    "test:mcp": "node scripts/mcp-smoke.mjs"
+    "test:sketch": "node scripts/sketch-constraints-smoke.mjs",
+    "test:mcp": "node scripts/mcp-smoke.mjs",
+    "test:jsketcher": "node scripts/jsketcher-smoke.mjs"
   },
   "dependencies": {
     "@assistant-ui/react": "^0.15.34",

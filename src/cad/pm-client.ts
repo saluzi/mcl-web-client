@@ -35,6 +35,8 @@ export interface PmEvaluateResult {
    * the entries with a non-empty BREP only.
    */
   rawPrimitives: Record<string, unknown>[];
+  /** The `/api/v1/pm/evaluate` response object, preserved verbatim. */
+  rawResponse: Record<string, unknown>;
   requestId: string | null;
   elapsedMs: number | null;
 }
@@ -476,6 +478,7 @@ export function parsePmResponse(payload: unknown): PmEvaluateResult {
     unit: typeof payload.unit === 'string' ? payload.unit : null,
     primitives,
     rawPrimitives,
+    rawResponse: payload,
     requestId: typeof payload.requestId === 'string' ? payload.requestId : null,
     elapsedMs: typeof payload.elapsedMs === 'number' ? payload.elapsedMs : null,
   };

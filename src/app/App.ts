@@ -84,11 +84,13 @@ import {
   runPmScripts,
   setPmAutoExecute,
   type PmBatchResult,
+  type PmEvaluateResult,
   setPmBatchEvaluate,
   setPmTimeoutSeconds,
   type PmPrimitive,
 } from '../cad/pm-client';
 import {
+  buildPmSettingsResult,
   getPmInitFetchCount,
   initPmCreator,
   PM_INIT_PATH,
@@ -114,7 +116,12 @@ import {
   readFileAsBase64,
   type PmLoaderParameters,
 } from '../cad/pm-loader';
-import { uploadPmFile } from '../cad/pm-upload';
+import { getPmUploadEndpoint, uploadPmFile } from '../cad/pm-upload';
+import {
+  getBrepWriteVersion,
+  setBrepWriteVersion,
+  type BrepWriteVersion,
+} from '../cad/brep-settings';
 import { decodeMcpCadFile, McpCadFileError } from '../cad/mcp-cad-file';
 import { PmServicesPanel } from '../ui/pm-services-panel';
 import {
@@ -156,6 +163,20 @@ import {
   type SketchDocument,
   type SketchPlane,
 } from '../cad/sketch';
+import {
+  JsketcherError,
+  buildJsketcherOperatorDocument,
+  jsketcherCurveCount,
+  jsketcherPlane,
+  jsketcherToSketchDocument,
+  parseJsketcherSketch,
+  type JsketcherSketch,
+} from '../cad/jsketcher';
+import {
+  getSketchEngine,
+  setSketchEngine,
+  type SketchEngine,
+} from '../cad/sketch-engine';
 import type { BodyMesh, OccHandle, OccShapeKind, Vec3 } from '../cad/types';
 import {
   initializeLanguage,
@@ -179,6 +200,14 @@ import {
   type AssistantSettings,
 } from '../ui/assistant/settings';
 import { AssistantSettingsPanel } from '../ui/assistant/settings-panel';
+import { AssistantQuestionDialog } from '../ui/assistant/question-dialog';
+import {
+  cancelAssistantQuestion,
+  fetchAssistantQuestions,
+  submitAssistantQuestionAnswer,
+  type AssistantQuestionAnswer,
+  type AssistantQuestionRequest,
+} from '../ui/assistant/questions';
 import {
   WorkspacePanel,
   type WorkspacePmArtifact,
@@ -227,7 +256,7 @@ import {
   type PmSettingsMode,
 } from '../ui/pm-settings-mode';
 import { PmSettingsDialog } from '../ui/pm-settings-dialog';
-import type { PmShapeItem, PmShapeRef } from '../ui/pm-shape-list';
+import type { PmShapeRef } from '../ui/pm-shape-list';
 import type { PmReferenceSource } from '../ui/pm-reference-list';
 import type { PmVertexRef } from '../ui/pm-vertex-list';
 import { ResultViewer } from '../ui/result-viewer';
@@ -248,8 +277,17 @@ import {
   type SketchProjection,
 } from '../ui/sketch-editor';
 import { SketchPlaneDialog } from '../ui/sketch-plane-dialog';
+import { ClipPlaneDialog } from '../ui/clip-plane-dialog';
+import { ElementAppearanceDialog } from '../ui/element-appearance-dialog';
+import { JsketcherEditor } from '../ui/jsketcher-editor';
 import { ThemeManager, type ThemeMode } from '../ui/theme';
-import type { SelectionOrigin, Viewer, RenderMode, ViewName } from '../viewer/Viewer';
+import type {
+  ClipPlaneSpec,
+  SelectionOrigin,
+  Viewer,
+  RenderMode,
+  ViewName,
+} from '../viewer/Viewer';
 import { getBackfaceColored, setBackfaceColored } from '../viewer/viewer-settings';
 import { pickKey, type PickMode, type PickResult } from '../viewer/pick-types';
 import { Viewer as ViewerClass } from '../viewer/Viewer';
@@ -268,6 +306,7 @@ import {
 } from './mcp-bridge';
 import {
   TreeModel,
+  type JsketcherNode,
   type PmNode,
   type ReferenceNode,
   type ScriptNode,
@@ -388,6 +427,8 @@ interface EvaluatedNodeScript {
   /** PM scripts only: primitives with BREP that still need decoding. */
   pmPrimitives: PmPrimitive[];
   rawPmPrimitives: PmRawPrimitive[];
+  /** Full PM service response for this evaluation (PM nodes only). */
+  pmResult: PmEvaluateResult | null;
 }
 
 type PmEvaluationPhase = 'request' | 'decode' | 'commit';
@@ -592,6 +633,7 @@ export class App {
   });
   private readonly featureMenu = new ContextMenu();
   private readonly pmNodeMenu = new ContextMenu();
+  private readonly pickTreeMenu = new ContextMenu();
   private readonly pmResultMenu = new ContextMenu();
   private readonly viewerMenu = new ContextMenu();
   private readonly resultViewer = new ResultViewer();
@@ -667,7 +709,16 @@ export class App {
   private readonly fitButton = requireElement<HTMLButtonElement>('#btn-fit');
   private readonly zoomWindowButton =
     requireElement<HTMLButtonElement>('#btn-zoom-window');
+  private readonly rotateLeftButton =
+    requireElement<HTMLButtonElement>('#btn-rotate-left');
+  private readonly rotateRightButton =
+    requireElement<HTMLButtonElement>('#btn-rotate-right');
+  private readonly cubeRotateLeftButton =
+    requireElement<HTMLButtonElement>('#btn-cube-rotate-left');
+  private readonly cubeRotateRightButton =
+    requireElement<HTMLButtonElement>('#btn-cube-rotate-right');
   private readonly gridButton = requireElement<HTMLButtonElement>('#btn-grid');
+  private readonly clipButton = requireElement<HTMLButtonElement>('#btn-clip');
   private readonly cubeButton = requireElement<HTMLButtonElement>('#btn-cube');
   private readonly langButton = requireElement<HTMLButtonElement>('#btn-lang');
   private readonly uploadInput = requireElement<HTMLInputElement>('#upload-source');
@@ -693,6 +744,8 @@ export class App {
   private readonly pmAutoExecuteInput = requireElement<HTMLInputElement>('#pm-auto-execute');
   private readonly pmBatchEvaluateInput =
     requireElement<HTMLInputElement>('#pm-batch-evaluate');
+  private readonly brepVersionSelect =
+    requireElement<HTMLSelectElement>('#brep-write-version');
   private readonly vtkViewerInput =
     requireElement<HTMLInputElement>('#vtk-viewer-enabled');
   private readonly backfaceColorInput =
@@ -702,12 +755,24 @@ export class App {
   ];
   private readonly pmSettingsModeHint =
     requireElement<HTMLElement>('#pm-settings-mode-hint');
+  private readonly sketchEngineSelect =
+    requireElement<HTMLSelectElement>('#sketch-engine');
+  private readonly sketchEngineHint =
+    requireElement<HTMLElement>('#sketch-engine-hint');
   private readonly openPmServicesButton =
     requireElement<HTMLButtonElement>('#btn-open-pm-services');
   private readonly viewCubeContainer = requireElement<HTMLElement>('#view-cube');
   private readonly axisGizmoContainer = requireElement<HTMLElement>('#axis-gizmo');
   private readonly sketchFaceHint =
     requireElement<HTMLElement>('#sketch-face-hint');
+  private readonly clipFaceHint = requireElement<HTMLElement>('#clip-face-hint');
+  private readonly clipPlaneDialog = new ClipPlaneDialog();
+  private readonly elementAppearanceDialog = new ElementAppearanceDialog();
+  private clipPlanes: ClipPlaneSpec[] = [];
+  private clipActive = false;
+  private clipPlanePicking = false;
+  private clipPickRestoreMode: PickMode = 'face';
+  private readonly nodeClipPlanes = new Map<string, ClipPlaneSpec[]>();
 
   private filebrowserSession: FilebrowserSession | null = null;
   private filebrowserLoginResolve: (() => void) | null = null;
@@ -741,6 +806,26 @@ export class App {
     onClosed: () => this.onSketchEditorClosed(),
     onLog: (level, message) => this.logPanel.add(level, 'sketch', message),
   });
+  private readonly jsketcherEditor = new JsketcherEditor({
+    layer: requireElement<HTMLElement>('#jsketch-layer'),
+    frame: requireElement<HTMLIFrameElement>('#jsketch-frame'),
+    toolbar: requireElement<HTMLElement>('#jsketch-toolbar'),
+    nameInput: requireElement<HTMLInputElement>('#jsketch-name'),
+    finishButton: requireElement<HTMLButtonElement>('#jsketch-finish'),
+    cancelButton: requireElement<HTMLButtonElement>('#jsketch-cancel'),
+    fitButton: requireElement<HTMLButtonElement>('#jsketch-fit'),
+    status: requireElement<HTMLElement>('#jsketch-status'),
+    planeLabel: requireElement<HTMLElement>('#jsketch-plane-label'),
+  }, {
+    onFinish: (result) => this.commitJsketcherEditorResult(result),
+    onClosed: () => this.onJsketcherEditorClosed(),
+    onLog: (level, message) => this.logPanel.add(level, 'sketch', message),
+  });
+
+  /** Geometry node whose JSketcher document is being edited. */
+  private jsketcherTarget:
+    | { node: TreeNode | null; parentId: string | null; plane: SketchPlane }
+    | null = null;
 
   /** Primary selection (first selected); drives inspector, file menu and creation. */
   private selectedNodeId: string | null = null;
@@ -811,6 +896,11 @@ export class App {
   private assistantLastConnection: string | null = null;
   private assistantWidenedDock = false;
   private assistantSetupDone = false;
+  private readonly assistantQuestionDialog = new AssistantQuestionDialog();
+  private assistantQuestionTimer: ReturnType<typeof setTimeout> | null = null;
+  private assistantQuestionPolling = false;
+  private assistantActiveQuestion: string | null = null;
+  private readonly dismissedAssistantQuestions = new Set<string>();
   private pmSkillDeployTimer: ReturnType<typeof setTimeout> | null = null;
   private pmSkillDeployRunning = false;
   private pmSkillDeployPending = false;
@@ -994,7 +1084,16 @@ export class App {
     const document = normalized.document ?? (parsed as Record<string, unknown>);
     const rawName = document.name;
     const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : t('mcp.nodeName');
-    await this.commitScriptNode(null, 'pm', name, normalized.source, null);
+    const evaluated = await this.commitScriptNode(
+      null,
+      'pm',
+      name,
+      normalized.source,
+      null,
+    );
+    if (!evaluated?.pmResult) {
+      throw new Error('The PM service response was not available after creating the node.');
+    }
     const selected = this.getSelectedNode();
     const nodeId = selected && selected.type !== 'folder' ? selected.id : '';
     const bodyCount = selected && selected.type !== 'folder' ? selected.bodyIds.length : 0;
@@ -1006,7 +1105,12 @@ export class App {
       );
     }
     this.logPanel.info('mcp', `Created PM node "${name}" (${bodyCount} bodies) from run_pm_script`);
-    return { nodeId, name, bodyCount };
+    return {
+      nodeId,
+      name,
+      bodyCount,
+      pmResult: evaluated.pmResult.rawResponse,
+    };
   }
 
   /**
@@ -1141,11 +1245,147 @@ export class App {
     });
     subscribeAssistantSettings(() => {
       this.syncAssistantPanels();
+      if (!readAssistantSettings().enabled) {
+        const active = this.assistantActiveQuestion;
+        this.assistantQuestionDialog.close();
+        this.assistantActiveQuestion = null;
+        if (active) {
+          this.rememberAnsweredQuestion(active);
+          void cancelAssistantQuestion(readAssistantSettings(), active).catch(() => {
+            // The bridge may already be gone with the disabled assistant.
+          });
+        }
+      }
       // A File Browser user change or a new assistant working directory moves
       // DSH's cwd, so `.dsh/skills` must be populated there too.
       this.schedulePmSkillDeployment('workspace');
     });
     this.syncAssistantPanels();
+    this.startAssistantQuestionPolling();
+  }
+
+  // ---------- assistant user questions ----------
+
+  private startAssistantQuestionPolling(): void {
+    if (this.assistantQuestionTimer !== null || this.assistantQuestionPolling) return;
+    this.scheduleAssistantQuestionPoll(800);
+  }
+
+  private scheduleAssistantQuestionPoll(delay: number): void {
+    if (!isAssistantFeatureAvailable()) return;
+    if (this.assistantQuestionTimer !== null) {
+      globalThis.clearTimeout(this.assistantQuestionTimer);
+    }
+    this.assistantQuestionTimer = globalThis.setTimeout(() => {
+      this.assistantQuestionTimer = null;
+      void this.pollAssistantQuestions();
+    }, Math.max(200, delay));
+  }
+
+  /**
+   * Questions only matter once the chat panel has been used (it owns the DSH
+   * turn that can ask). The poll also notices a question the runtime withdrew,
+   * so an open panel closes instead of hanging.
+   */
+  private async pollAssistantQuestions(): Promise<void> {
+    if (!isAssistantFeatureAvailable()) return;
+    const settings = readAssistantSettings();
+    if (!settings.enabled || !this.assistantMount) {
+      this.scheduleAssistantQuestionPoll(3000);
+      return;
+    }
+    if (this.assistantQuestionPolling) {
+      this.scheduleAssistantQuestionPoll(1200);
+      return;
+    }
+    this.assistantQuestionPolling = true;
+    let delay = 1200;
+    const controller = new AbortController();
+    const timeout = globalThis.setTimeout(() => controller.abort(), 5000);
+    try {
+      const pending = await fetchAssistantQuestions(settings, controller.signal);
+      const active = this.assistantActiveQuestion;
+      if (
+        active &&
+        !this.assistantQuestionDialog.isSubmitting &&
+        !pending.some((request) => request.requestId === active)
+      ) {
+        if (this.assistantQuestionDialog.closeIfRequest(active)) {
+          this.showToast(t('assistantQuestion.expired'), 'error');
+        }
+        this.assistantActiveQuestion = null;
+      }
+      if (!this.assistantQuestionDialog.isOpen) {
+        const next = pending.find(
+          (request) => !this.dismissedAssistantQuestions.has(request.requestId),
+        );
+        if (next) {
+          this.openAssistantQuestion(next);
+          delay = 2000;
+        }
+      } else {
+        delay = 2000;
+      }
+    } catch {
+      // The bridge may be offline or an older build without the endpoint.
+      delay = 5000;
+    } finally {
+      globalThis.clearTimeout(timeout);
+      this.assistantQuestionPolling = false;
+      this.scheduleAssistantQuestionPoll(delay);
+    }
+  }
+
+  private openAssistantQuestion(request: AssistantQuestionRequest): void {
+    this.assistantActiveQuestion = request.requestId;
+    this.logPanel.info(
+      'assistant',
+      `Assistant asked ${request.questions.length} question(s); waiting for the user`,
+    );
+    this.assistantQuestionDialog.open(request, {
+      onSubmit: async (answers: AssistantQuestionAnswer[]) => {
+        await submitAssistantQuestionAnswer(
+          readAssistantSettings(),
+          request.requestId,
+          answers,
+        );
+        this.rememberAnsweredQuestion(request.requestId);
+        this.assistantActiveQuestion = null;
+        this.logPanel.info(
+          'assistant',
+          `Answered assistant question ${request.requestId}`,
+        );
+        this.showToast(t('assistantQuestion.sent'));
+      },
+      onCancel: async () => {
+        this.rememberAnsweredQuestion(request.requestId);
+        this.assistantActiveQuestion = null;
+        try {
+          await cancelAssistantQuestion(readAssistantSettings(), request.requestId);
+          this.logPanel.info(
+            'assistant',
+            `Cancelled assistant question ${request.requestId}`,
+          );
+          this.showToast(t('assistantQuestion.cancelled'));
+        } catch (error) {
+          this.logPanel.warn(
+            'assistant',
+            `Could not cancel assistant question ${request.requestId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      },
+    });
+  }
+
+  private rememberAnsweredQuestion(requestId: string): void {
+    this.dismissedAssistantQuestions.add(requestId);
+    while (this.dismissedAssistantQuestions.size > 200) {
+      const oldest = this.dismissedAssistantQuestions.values().next().value;
+      if (oldest === undefined) break;
+      this.dismissedAssistantQuestions.delete(oldest);
+    }
   }
 
   /**
@@ -1544,6 +1784,8 @@ private registerAssistantWorkspacePanel(): void {
         );
         this.assistantMount = handle;
         handle.mount();
+        // Pick up a question that was already waiting before the panel opened.
+        this.scheduleAssistantQuestionPoll(200);
         return handle;
       })
       .catch((error: unknown) => {
@@ -1588,6 +1830,11 @@ private registerAssistantWorkspacePanel(): void {
   /** Lazy assistant panel, or null before its tab was opened. */
   getAssistantPanel(): AssistantPanelHandle | null {
     return this.assistantMount;
+  }
+
+  /** Modal panel used to answer DSH `ask_user_question` requests. */
+  getAssistantQuestionDialog(): AssistantQuestionDialog {
+    return this.assistantQuestionDialog;
   }
 
   /** Latest runtime snapshot of the assistant panel (counts, connection). */
@@ -1656,6 +1903,8 @@ private registerAssistantWorkspacePanel(): void {
     vtkViewer: boolean;
     backfaceColored: boolean;
     settingsDialog: PmSettingsMode;
+    sketchEngine: SketchEngine;
+    brepVersion: BrepWriteVersion;
   } {
     const defaultService = getDefaultPmService();
     return {
@@ -1674,6 +1923,8 @@ private registerAssistantWorkspacePanel(): void {
       vtkViewer: getVtkViewerEnabled(),
       backfaceColored: getBackfaceColored(),
       settingsDialog: getPmSettingsMode(),
+      sketchEngine: getSketchEngine(),
+      brepVersion: getBrepWriteVersion(),
     };
   }
 
@@ -1763,6 +2014,16 @@ private registerAssistantWorkspacePanel(): void {
     return this.sketchEditor;
   }
 
+  /** Embedded JSketcher editor (also used by the smoke tests). */
+  getJsketcherEditor(): JsketcherEditor {
+    return this.jsketcherEditor;
+  }
+
+  /** Currently configured sketch engine. */
+  getSketchEngineSetting(): SketchEngine {
+    return getSketchEngine();
+  }
+
   getSketchPlaneDialog(): SketchPlaneDialog {
     return this.sketchPlaneDialog;
   }
@@ -1773,7 +2034,12 @@ private registerAssistantWorkspacePanel(): void {
       this.showToast(t('toast.notReady'));
       return;
     }
-    if (this.editor.isOpen || this.sketchEditor.isOpen() || this.isMutationBlocked()) {
+    if (
+      this.editor.isOpen ||
+      this.sketchEditor.isOpen() ||
+      this.jsketcherEditor.isOpen ||
+      this.isMutationBlocked()
+    ) {
       return;
     }
     if (this.sketchPlaneDialog.isOpen) return;
@@ -1796,7 +2062,119 @@ private registerAssistantWorkspacePanel(): void {
     this.sketchFaceHint.hidden = true;
     this.setMode(this.sketchFaceRestoreMode);
     if (!choice) return;
-    this.openSketchEditor(choice.plane, { mode: 'create' });
+    if (getSketchEngine() === 'jsketcher') {
+      this.openJsketcherEditor(choice.plane, { mode: 'create' });
+    } else {
+      this.openSketchEditor(choice.plane, { mode: 'create' });
+    }
+  }
+
+  /** Open the embedded JSketcher editor for a new or existing node. */
+  private openJsketcherEditor(
+    plane: SketchPlane,
+    options: {
+      mode: 'create' | 'edit';
+      node?: TreeNode | null;
+      document?: JsketcherSketch;
+    },
+  ): void {
+    if (
+      !this.ready ||
+      this.editor.isOpen ||
+      this.sketchEditor.isOpen() ||
+      this.jsketcherEditor.isOpen ||
+      this.isMutationBlocked()
+    ) {
+      return;
+    }
+    const node = options.node ?? null;
+    const parentId = node?.parentId ?? this.tree.creationParent(this.selectedNodeId);
+    this.jsketcherTarget = { node, parentId, plane };
+    this.sketching = true;
+    this.sketchCameraPose = this.viewer.getCameraPose();
+    this.viewer.setViewDirection(plane.normal, plane.yAxis);
+    this.updateHistoryUI();
+    const name =
+      node?.name ??
+      t('sketch.defaultName', { n: this.nextSketchNumber() });
+    this.jsketcherEditor.open({
+      mode: options.mode,
+      plane,
+      name,
+      ...(options.document ? { document: options.document } : {}),
+      projection: this.collectSketchProjection(plane, node?.id ?? null),
+    });
+    this.logPanel.info(
+      'sketch',
+      `${options.mode === 'create' ? 'Creating' : 'Editing'} JSketcher sketch on the ${plane.type.toUpperCase()} plane`,
+    );
+  }
+
+  /** Finish from the embedded JSketcher editor: commit a `jsketch` node. */
+  private async commitJsketcherEditorResult(result: {
+    name: string;
+    document: JsketcherSketch;
+    script: string;
+  }): Promise<void> {
+    const target = this.jsketcherTarget;
+    const node = target?.node && target.node.type !== 'folder' ? target.node : null;
+    const parentId = node?.parentId ?? target?.parentId ?? null;
+    // The editor is still open; lift the mutation guard for the commit itself.
+    this.sketching = false;
+    try {
+      await this.commitScriptNode(
+        node,
+        'jsketch',
+        result.name,
+        result.script,
+        parentId,
+      );
+    } catch (error) {
+      this.sketching = true;
+      throw error;
+    }
+  }
+
+  private onJsketcherEditorClosed(): void {
+    this.sketching = false;
+    this.jsketcherTarget = null;
+    if (this.sketchCameraPose) {
+      this.viewer.setCameraPose(this.sketchCameraPose);
+      this.sketchCameraPose = null;
+    }
+    this.updateHistoryUI();
+    this.renderPanels();
+  }
+
+  private openJsketcherNodeById(id: string): void {
+    const node = this.tree.getScriptNode(id);
+    if (!node || node.type !== 'jsketch') return;
+    if (
+      this.editor.isOpen ||
+      this.sketchEditor.isOpen() ||
+      this.jsketcherEditor.isOpen ||
+      this.isMutationBlocked()
+    ) {
+      return;
+    }
+    let document: JsketcherSketch;
+    try {
+      document = parseJsketcherSketch(node.script);
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.showToast(t('tree.sketchError', { message }), 'error');
+      this.logPanel.fail(
+        'sketch',
+        error,
+        `JSketcher node "${node.name}" could not be opened`,
+      );
+      return;
+    }
+    this.openJsketcherEditor(jsketcherPlane(document), {
+      mode: 'edit',
+      node,
+      document,
+    });
   }
 
   /** The shared yes/no dialog (loader storage mode and future flows). */
@@ -2124,15 +2502,20 @@ private registerAssistantWorkspacePanel(): void {
           });
         } catch (error) {
           failed += 1;
+          const endpoint = linkMode
+            ? getPmUploadEndpoint(undefined, selection.serviceUrl)
+            : null;
           this.logPanel.fail(
             'import',
             error,
-            `Loader upload/read of "${file.name}" failed`,
+            `Loader ${linkMode ? 'upload' : 'read'} of "${file.name}" failed${
+              endpoint ? ` (${endpoint})` : ''
+            }`,
           );
           this.showToast(
             t('toast.loaderUploadFailed', {
               file: file.name,
-              message: this.client.describeError(error),
+              message: this.pmErrorMessage(error, endpoint ?? undefined),
             }),
             'error',
           );
@@ -3085,6 +3468,7 @@ private registerAssistantWorkspacePanel(): void {
             primitives: [],
             pmPrimitives: result.result.primitives,
             rawPmPrimitives: result.result.rawPrimitives,
+            pmResult: result.result,
           },
           { pmServiceUrl: item.serviceUrl },
         );
@@ -3258,16 +3642,50 @@ private registerAssistantWorkspacePanel(): void {
     this.kernelMemoryInput.placeholder = String(DEFAULT_KERNEL_MEMORY_MB);
     this.pmAutoExecuteInput.checked = settings.autoExecute;
     this.pmBatchEvaluateInput.checked = settings.batchEvaluate;
+    this.brepVersionSelect.value = settings.brepVersion;
     this.vtkViewerInput.checked = settings.vtkViewer;
     this.backfaceColorInput.checked = settings.backfaceColored;
+    this.sketchEngineSelect.value = getSketchEngine();
+    this.renderSketchEngineSetting();
     this.renderPmSettingsMode();
     this.updatePmTimeoutHint();
     this.updateKernelMemoryHint();
     this.updateKernelMemoryStatus();
   }
 
+  private renderSketchEngineSetting(): void {
+    const engine = getSketchEngine();
+    this.sketchEngineSelect.value = engine;
+    this.sketchEngineHint.textContent = t('settings.currentSketchEngine', {
+      engine: t(
+        engine === 'jsketcher'
+          ? 'settings.sketchEngineJsketcher'
+          : 'settings.sketchEnginePlanegcs',
+      ),
+    });
+  }
+
+  private saveSketchEngine(engine: SketchEngine): void {
+    setSketchEngine(engine);
+    this.renderSketchEngineSetting();
+    this.logPanel.info('settings', `Sketch engine set to ${engine}`);
+    this.showToast(
+      t(
+        engine === 'jsketcher'
+          ? 'toast.sketchEngineJsketcher'
+          : 'toast.sketchEnginePlanegcs',
+      ),
+    );
+  }
+
   private renderPmSettingsMode(): void {
     const mode = getPmSettingsMode();
+    this.sketchEngineSelect.addEventListener('change', () => {
+      const engine = this.sketchEngineSelect.value;
+      if (engine === 'planegcs' || engine === 'jsketcher') {
+        this.saveSketchEngine(engine);
+      }
+    });
     for (const button of this.pmSettingsModeButtons) {
       const active = button.dataset.pmSettingsMode === mode;
       button.classList.toggle('is-active', active);
@@ -3411,6 +3829,13 @@ private registerAssistantWorkspacePanel(): void {
     this.showToast(
       t(enabled ? 'toast.pmBatchEvaluateOn' : 'toast.pmBatchEvaluateOff'),
     );
+  }
+
+  private saveBrepWriteVersion(): void {
+    const version = setBrepWriteVersion(this.brepVersionSelect.value);
+    this.brepVersionSelect.value = version;
+    this.logPanel.info('settings', `BREP writer version set to ${version.toUpperCase()}`);
+    this.showToast(t('toast.brepVersionSaved', { version: version.toUpperCase() }));
   }
 
   /**
@@ -3878,6 +4303,7 @@ private registerAssistantWorkspacePanel(): void {
           primitives: [],
           pmPrimitives: result.result.primitives,
           rawPmPrimitives: result.result.rawPrimitives,
+          pmResult: result.result,
         };
         const bodyIds = await this.registerEvaluatedBodies('pm', evaluated);
         if (this.tree.get(node.id) !== node || node.script !== entry.script) {
@@ -4030,6 +4456,7 @@ private registerAssistantWorkspacePanel(): void {
     this.treeHost.addEventListener('change', this.onTreeOpacityCommit);
     this.primitiveHost.addEventListener('click', this.onPrimitiveClick);
     this.pickTreeHost.addEventListener('click', this.onPickTreeClick);
+    this.pickTreeHost.addEventListener('contextmenu', this.onPickTreeContextMenu);
     this.pmResultHost.addEventListener('click', this.onPmResultClick);
     this.pmResultHost.addEventListener('contextmenu', this.onPmResultContextMenu);
     this.clearPicksButton.addEventListener('click', () => this.clearPicks());
@@ -4059,6 +4486,18 @@ private registerAssistantWorkspacePanel(): void {
     this.zoomWindowButton.addEventListener('click', () => {
       this.viewer.setZoomWindowMode(!this.viewer.isZoomWindowMode());
     });
+    this.rotateLeftButton.addEventListener('click', () =>
+      this.viewer.rotateViewQuarter(-1),
+    );
+    this.rotateRightButton.addEventListener('click', () =>
+      this.viewer.rotateViewQuarter(1),
+    );
+    this.cubeRotateLeftButton.addEventListener('click', () =>
+      this.viewer.rotateViewQuarter(-1),
+    );
+    this.cubeRotateRightButton.addEventListener('click', () =>
+      this.viewer.rotateViewQuarter(1),
+    );
 
     for (const button of this.renderButtons) {
       button.addEventListener('click', () => {
@@ -4071,6 +4510,7 @@ private registerAssistantWorkspacePanel(): void {
     this.cubeButton.addEventListener('click', () =>
       this.setViewCubeVisible(!this.viewCubeVisible),
     );
+    this.clipButton.addEventListener('click', () => this.toggleGlobalClipping());
     this.langButton.addEventListener('click', () => toggleLanguage());
     this.uploadInput.addEventListener('change', this.onUploadSourceChange);
     this.uploadReferenceInput.addEventListener(
@@ -4089,6 +4529,9 @@ private registerAssistantWorkspacePanel(): void {
     this.pmAutoExecuteInput.addEventListener('change', () => this.savePmAutoExecute());
     this.pmBatchEvaluateInput.addEventListener('change', () =>
       this.savePmBatchEvaluate(),
+    );
+    this.brepVersionSelect.addEventListener('change', () =>
+      this.saveBrepWriteVersion(),
     );
     this.vtkViewerInput.addEventListener('change', () => this.saveVtkViewerEnabled());
     this.backfaceColorInput.addEventListener('change', () => this.saveBackfaceColor());
@@ -4228,8 +4671,9 @@ private registerAssistantWorkspacePanel(): void {
       format: 'js',
       name: '',
       source: SAMPLE_SCRIPT,
-      onConfirm: ({ name, source }) =>
-        this.commitScriptNode(null, 'geometry', name, source, parentId),
+      onConfirm: async ({ name, source }) => {
+        await this.commitScriptNode(null, 'geometry', name, source, parentId);
+      },
     });
   }
 
@@ -4246,8 +4690,9 @@ private registerAssistantWorkspacePanel(): void {
       name: '',
       source: SAMPLE_PM_SCRIPT,
       resolveName: pmSourceName,
-      onConfirm: ({ name, source }) =>
-        this.commitScriptNode(null, 'pm', name, source, parentId),
+      onConfirm: async ({ name, source }) => {
+        await this.commitScriptNode(null, 'pm', name, source, parentId);
+      },
     });
   }
 
@@ -4257,15 +4702,18 @@ private registerAssistantWorkspacePanel(): void {
       this.pickReferenceFile(node);
       return;
     }
-    const json = node.type === 'pm' || node.type === 'sketch';
+    const json =
+      node.type === 'pm' || node.type === 'sketch' || node.type === 'jsketch';
     this.editor.open({
       mode: 'edit',
       format: json ? 'json' : 'js',
-      jsonKind: node.type === 'sketch' ? 'sketch' : 'pm',
+      jsonKind:
+        node.type === 'sketch' || node.type === 'jsketch' ? 'sketch' : 'pm',
       name: node.name,
       source: node.script,
-      onConfirm: ({ name, source }) =>
-        this.commitScriptNode(node, node.type, name, source, node.parentId),
+      onConfirm: async ({ name, source }) => {
+        await this.commitScriptNode(node, node.type, name, source, node.parentId);
+      },
     });
   }
 
@@ -4312,6 +4760,215 @@ private registerAssistantWorkspacePanel(): void {
     if (picks.length > 0) this.observeSketchPlaneSelection(picks);
   }
 
+  // ---------- display-only section planes ----------
+
+  getClipPlaneDialog(): ClipPlaneDialog {
+    return this.clipPlaneDialog;
+  }
+
+  getElementAppearanceDialog(): ElementAppearanceDialog {
+    return this.elementAppearanceDialog;
+  }
+
+  getClipState(): {
+    active: boolean;
+    planes: ClipPlaneSpec[];
+    nodePlanes: Record<string, ClipPlaneSpec[]>;
+  } {
+    return {
+      active: this.clipActive,
+      planes: this.clipPlanes.map((plane) => ({
+        ...plane,
+        origin: [...plane.origin] as Vec3,
+        normal: [...plane.normal] as Vec3,
+      })),
+      nodePlanes: Object.fromEntries(
+        [...this.nodeClipPlanes].map(([id, planes]) => [
+          id,
+          planes.map((plane) => ({ ...plane })),
+        ]),
+      ),
+    };
+  }
+
+  private toggleGlobalClipping(): void {
+    if (
+      !this.ready ||
+      this.clipPlaneDialog.isOpen ||
+      this.editor.isOpen ||
+      this.sketchEditor.isOpen() ||
+      this.jsketcherEditor.isOpen
+    ) {
+      return;
+    }
+    if (this.clipActive) {
+      this.clipActive = false;
+      this.viewer.setGlobalClipping(null);
+      this.updateClipUI();
+      this.logPanel.info('viewer', 'Global section disabled');
+      this.showToast(t('toast.clipDisabled'));
+      return;
+    }
+    void this.openClipPlaneDialog({ kind: 'global' });
+  }
+
+  private async openClipPlaneDialog(
+    target: { kind: 'global' } | { kind: 'node'; nodeId: string },
+  ): Promise<void> {
+    if (
+      !this.ready ||
+      this.clipPlaneDialog.isOpen ||
+      this.editor.isOpen ||
+      this.sketchEditor.isOpen() ||
+      this.jsketcherEditor.isOpen
+    ) {
+      return;
+    }
+    const node =
+      target.kind === 'node' ? this.tree.getScriptNode(target.nodeId) : null;
+    if (target.kind === 'node' && !node) return;
+    const initial =
+      target.kind === 'global'
+        ? this.clipPlanes
+        : node
+          ? this.nodeClipPlanes.get(node.id) ?? []
+          : [];
+    this.clipPlanePicking = true;
+    this.clipPickRestoreMode = this.mode;
+    this.setMode('face');
+    this.clipFaceHint.hidden = false;
+    const planes = await this.clipPlaneDialog.open(
+      initial,
+      this.viewer.getSceneCenter(),
+    );
+    this.clipPlanePicking = false;
+    this.clipFaceHint.hidden = true;
+    this.setMode(this.clipPickRestoreMode);
+    if (!planes) return;
+    if (target.kind === 'global') {
+      this.clipPlanes = planes;
+      this.clipActive = true;
+      this.viewer.setGlobalClipping(planes);
+      this.updateClipUI();
+      this.logPanel.info(
+        'viewer',
+        `Global section enabled with ${planes.length} plane(s)`,
+      );
+      this.showToast(t('toast.clipEnabled', { count: planes.length }));
+      return;
+    }
+    if (!node) return;
+    this.nodeClipPlanes.set(node.id, planes);
+    this.viewer.setBodyClipping(node.bodyIds, planes);
+    this.updateClipUI();
+    this.logPanel.info(
+      'viewer',
+      `Section enabled for node "${node.name}" with ${planes.length} plane(s)`,
+    );
+    this.showToast(t('toast.clipNodeEnabled', { name: node.name }));
+  }
+
+  private toggleNodeClipping(node: ScriptNode): void {
+    const existing = this.nodeClipPlanes.get(node.id);
+    if (existing) {
+      this.nodeClipPlanes.delete(node.id);
+      this.viewer.setBodyClipping(node.bodyIds, null);
+      this.logPanel.info('viewer', `Section disabled for node "${node.name}"`);
+      this.showToast(t('toast.clipNodeDisabled', { name: node.name }));
+      return;
+    }
+    void this.openClipPlaneDialog({ kind: 'node', nodeId: node.id });
+  }
+
+  private applyAllNodeClipping(): void {
+    for (const [nodeId, planes] of [...this.nodeClipPlanes]) {
+      const node = this.tree.getScriptNode(nodeId);
+      if (!node) {
+        this.nodeClipPlanes.delete(nodeId);
+        continue;
+      }
+      this.viewer.setBodyClipping(node.bodyIds, planes);
+    }
+  }
+
+  private updateClipUI(): void {
+    this.clipButton.classList.toggle('is-active', this.clipActive);
+    this.clipButton.setAttribute('aria-pressed', String(this.clipActive));
+  }
+
+  /** Add a section plane from a planar face picked in the viewport/tree. */
+  private observeClipPlaneSelection(selections: readonly PickResult[]): void {
+    if (!this.clipPlanePicking || !this.clipPlaneDialog.isOpen) return;
+    const face = [...selections].reverse().find((pick) => pick.mode === 'face');
+    if (!face || face.mode !== 'face') return;
+    const info = face.info;
+    if (info.surface !== 'plane' || !info.normal) {
+      this.clipPlaneDialog.setError(t('clip.faceInvalid'));
+      this.showToast(t('clip.faceInvalid'), 'error');
+      return;
+    }
+    const plane = createFacePlane(info.center, info.normal);
+    const bodyName = this.bodies.get(face.bodyId)?.info.name ?? face.bodyId;
+    const label = `${bodyName} · ${t('pick.cat.face')} #${face.faceIndex + 1}`;
+    this.clipPlaneDialog.addFacePlane({
+      origin: plane.origin,
+      normal: plane.normal,
+      label,
+    });
+    this.showToast(t('toast.clipPlaneAdded', { label }));
+    this.logPanel.info('viewer', `Section plane added from ${label}`);
+  }
+
+  private observeClipPlanePicks(): void {
+    if (!this.clipPlanePicking) return;
+    const picks = this.selectedPickIds
+      .map((id) => this.picks.find((entry) => entry.id === id)?.pick)
+      .filter((pick): pick is PickResult => Boolean(pick));
+    if (picks.length > 0) this.observeClipPlaneSelection(picks);
+  }
+
+  private openElementAppearance(): void {
+    const picks = this.appearanceTargetPicks();
+    if (picks.length === 0) return;
+    const first = picks[0];
+    const existing = this.viewer.getPickAppearance(first);
+    const nodeColor = this.viewer.getBodyColor(first.bodyId) ?? '#8899aa';
+    this.elementAppearanceDialog.open({
+      picks,
+      color: existing?.color ?? nodeColor,
+      opacity: existing?.opacity ?? 1,
+      onApply: (color, opacity) => {
+        let applied = 0;
+        for (const pick of picks) {
+          if (this.viewer.setPickAppearance(pick, color, opacity)) applied += 1;
+        }
+        if (applied > 0) {
+          this.logPanel.info(
+            'viewer',
+            `Element appearance updated for ${applied} selected element(s)`,
+          );
+          this.showToast(t('elementAppearance.applied'));
+        }
+      },
+      onReset: () => {
+        for (const pick of picks) this.viewer.clearPickAppearance(pick);
+        this.logPanel.info(
+          'viewer',
+          `Element appearance restored for ${picks.length} selected element(s)`,
+        );
+        this.showToast(t('elementAppearance.resetDone'));
+      },
+    });
+  }
+
+  private appearanceTargetPicks(): PickResult[] {
+    const viewerSelection = this.viewer.getSelections();
+    if (viewerSelection.length > 0) return viewerSelection;
+    return this.selectedPickIds
+      .map((id) => this.picks.find((entry) => entry.id === id)?.pick)
+      .filter((pick): pick is PickResult => Boolean(pick));
+  }
+
   private openSketchEditor(
     plane: SketchPlane,
     options: {
@@ -4321,7 +4978,7 @@ private registerAssistantWorkspacePanel(): void {
       document?: SketchDocument;
     },
   ): void {
-    if (!this.ready || this.editor.isOpen) return;
+    if (!this.ready || this.editor.isOpen || this.jsketcherEditor.isOpen) return;
     const parentId =
       options.node?.parentId ??
       options.pmNode?.parentId ??
@@ -4561,6 +5218,42 @@ private registerAssistantWorkspacePanel(): void {
     }
   }
 
+  /** Create the JsketcherScript PM operator node that consumes this sketch. */
+  private async generatePmFromJsketcher(node: JsketcherNode): Promise<void> {
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    let document: JsketcherSketch;
+    try {
+      document = parseJsketcherSketch(node.script);
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.showToast(t('tree.sketchError', { message }), 'error');
+      this.logPanel.fail(
+        'sketch',
+        error,
+        `JSketcher sketch "${node.name}" could not be converted`,
+      );
+      return;
+    }
+    const name = `${node.name} PM`;
+    try {
+      const script = buildJsketcherOperatorDocument(name, document);
+      await this.commitScriptNode(null, 'pm', name, script, node.parentId);
+      this.showToast(t('toast.sketchPmCreated', { name }));
+      this.logPanel.info(
+        'sketch',
+        `Generated a PM node "${name}" from JSketcher sketch "${node.name}"`,
+      );
+    } catch (error) {
+      const message = this.pmErrorMessage(error);
+      this.showToast(t('toast.sketchPmFailed', { message }), 'error');
+      this.logPanel.fail(
+        'sketch',
+        error,
+        `PM node generation for JSketcher sketch "${node.name}" failed`,
+      );
+    }
+  }
+
   /**
    * Create or update a script node. JS scripts execute synchronously; PM
    * scripts call the remote service and then decode every BREP document
@@ -4576,7 +5269,7 @@ private registerAssistantWorkspacePanel(): void {
     parentId: string | null,
     prepared?: EvaluatedNodeScript,
     options: { pmServiceUrl?: string | null } = {},
-  ): Promise<void> {
+  ): Promise<EvaluatedNodeScript | null> {
     if (this.isMutationBlocked()) {
       throw new Error(t(this.pmEvaluation ? 'toast.pmBusy' : 'toast.notReady'));
     }
@@ -4592,7 +5285,7 @@ private registerAssistantWorkspacePanel(): void {
     const kind =
       type === 'pm'
         ? 'pm'
-        : type === 'sketch'
+        : type === 'sketch' || type === 'jsketch'
           ? 'sketch'
           : type === 'reference'
             ? 'reference'
@@ -4614,7 +5307,7 @@ private registerAssistantWorkspacePanel(): void {
       this.showToast(t('toast.pmScriptSaved'));
       this.commitHistory(before);
       this.logPanel.info('pm', `Saved script for node "${name}" (auto-execute is off)`);
-      return;
+      return null;
     }
 
     const evaluation =
@@ -4672,11 +5365,13 @@ private registerAssistantWorkspacePanel(): void {
         this.showToast(
           type === 'pm'
             ? t('toast.pmUpdated')
-            : type === 'sketch'
-              ? t('toast.sketchUpdated', { name })
-              : type === 'reference'
-                ? t('toast.referenceUpdated', { name })
-                : t('toast.nodeUpdated'),
+            : type === 'jsketch'
+              ? t('toast.jsketchUpdated', { name })
+              : type === 'sketch'
+                ? t('toast.sketchUpdated', { name })
+                : type === 'reference'
+                  ? t('toast.referenceUpdated', { name })
+                  : t('toast.nodeUpdated'),
         );
       } else {
         const createdNode =
@@ -4689,11 +5384,13 @@ private registerAssistantWorkspacePanel(): void {
                 undefined,
                 pmService?.url ?? null,
               )
-            : type === 'sketch'
-              ? this.tree.createSketch(name, parentId, source, created)
-              : type === 'reference'
-                ? this.tree.createReference(name, parentId, source, created)
-                : this.tree.createGeometry(name, parentId, source, created);
+            : type === 'jsketch'
+              ? this.tree.createJsketcher(name, parentId, source, created)
+              : type === 'sketch'
+                ? this.tree.createSketch(name, parentId, source, created)
+                : type === 'reference'
+                  ? this.tree.createReference(name, parentId, source, created)
+                  : this.tree.createGeometry(name, parentId, source, created);
         if (createdNode.type === 'pm') {
           this.rememberPmResults(createdNode.id, evaluated.rawPmPrimitives);
         }
@@ -4705,11 +5402,13 @@ private registerAssistantWorkspacePanel(): void {
         this.showToast(
           type === 'pm'
             ? t('toast.pmCreated')
-            : type === 'sketch'
-              ? t('toast.sketchCreated', { name })
-              : type === 'reference'
-                ? t('toast.referenceCreated', { name })
-                : t('toast.nodeCreated'),
+            : type === 'jsketch'
+              ? t('toast.jsketchCreated', { name })
+              : type === 'sketch'
+                ? t('toast.sketchCreated', { name })
+                : type === 'reference'
+                  ? t('toast.referenceCreated', { name })
+                  : t('toast.nodeCreated'),
         );
       }
       this.commitHistory(before);
@@ -4717,6 +5416,7 @@ private registerAssistantWorkspacePanel(): void {
         kind,
         `${node ? 'Updated' : 'Created'} ${type} node "${name}" (${created.length} bodies)`,
       );
+      return evaluated;
     } catch (error) {
       if (isPmCancelledError(error)) {
         this.logPanel.info(
@@ -4754,6 +5454,7 @@ private registerAssistantWorkspacePanel(): void {
         }),
         pmPrimitives: [],
         rawPmPrimitives: [],
+        pmResult: null,
       };
     }
     if (type === 'reference') {
@@ -4764,6 +5465,7 @@ private registerAssistantWorkspacePanel(): void {
         primitives: [{ name, shape }],
         pmPrimitives: [],
         rawPmPrimitives: [],
+        pmResult: null,
       };
     }
     if (type === 'sketch') {
@@ -4773,7 +5475,41 @@ private registerAssistantWorkspacePanel(): void {
         primitives: [{ name, shape }],
         pmPrimitives: [],
         rawPmPrimitives: [],
+        pmResult: null,
       };
+    }
+    if (type === 'jsketch') {
+      const document = parseJsketcherSketch(source);
+      if (jsketcherCurveCount(document) === 0) {
+        // An empty sketch is still a valid node; it simply owns no body.
+        return {
+          primitives: [],
+          pmPrimitives: [],
+          rawPmPrimitives: [],
+          pmResult: null,
+        };
+      }
+      try {
+        const shape = this.client.buildSketchShape(
+          jsketcherToSketchDocument(document, jsketcherPlane(document)),
+        );
+        return {
+          primitives: [{ name, shape }],
+          pmPrimitives: [],
+          rawPmPrimitives: [],
+          pmResult: null,
+        };
+      } catch (error) {
+        if (error instanceof JsketcherError && error.code === 'geometry') {
+          return {
+            primitives: [],
+            pmPrimitives: [],
+            rawPmPrimitives: [],
+            pmResult: null,
+          };
+        }
+        throw error;
+      }
     }
 
     const service = resolvePmServiceForScript(source, pmServiceUrl);
@@ -4803,6 +5539,7 @@ private registerAssistantWorkspacePanel(): void {
       primitives: [],
       pmPrimitives: result.primitives,
       rawPmPrimitives: result.rawPrimitives,
+      pmResult: result,
     };
   }
 
@@ -4817,7 +5554,12 @@ private registerAssistantWorkspacePanel(): void {
     task?: CooperativeTask,
     onProgress?: (progress: PmEvaluationProgress) => void,
   ): Promise<string[]> {
-    if (type === 'geometry' || type === 'reference' || type === 'sketch') {
+    if (
+      type === 'geometry' ||
+      type === 'reference' ||
+      type === 'sketch' ||
+      type === 'jsketch'
+    ) {
       return this.registerPrimitives(evaluated.primitives);
     }
 
@@ -5681,24 +6423,92 @@ private registerAssistantWorkspacePanel(): void {
 
   // ---------- advanced PM settings shape / reference sources ----------
 
-  /** One body as a whole-shape input (geometry-tree and primitive sources). */
-  private shapeRefForBody(bodyId: string): PmShapeRef | null {
+  /**
+   * Result primitives of one body, classified by their actual OCC topology.
+   *
+   * A script node may return solids, faces, wires, edges or vertices; the body
+   * table keeps the original shape, so the PM shape list must expose that type
+   * instead of always casting the body to its first solid. Compound results
+   * (booleans, sketches) are flattened to the most specific topology they
+   * contain: a solid if there is one, otherwise a shell/face/wire/edge/vertex
+   * row per item.
+   */
+  private shapeRefsForBody(bodyId: string): PmShapeRef[] {
     const body = this.bodies.get(bodyId);
-    const handle = this.client.getOccHandle(bodyId, 'solid', 0);
-    if (!body || !handle?.shape) return null;
-    return {
-      key: `${bodyId}:solid:0`,
-      bodyId,
-      kind: 'solid',
-      index: 0,
-      className: handle.className,
-      shape: handle.shape,
-      name: body.info.name,
-      point: null,
+    const objects = this.client.getOccObjects(bodyId);
+    if (!body || !objects) return [];
+    const shape = objects.shape;
+    const type =
+      shape && typeof shape.ShapeType === 'function'
+        ? String(shape.ShapeType())
+        : '';
+    const direct: Record<string, OccShapeKind> = {
+      TopAbs_VERTEX: 'vertex',
+      TopAbs_EDGE: 'edge',
+      TopAbs_WIRE: 'wire',
+      TopAbs_FACE: 'face',
+      TopAbs_SHELL: 'shell',
+      TopAbs_SOLID: 'solid',
     };
+    if (direct[type]) return this.shapeRefsForKind(bodyId, direct[type], [0]);
+
+    // Compound / compsolid (boolean results and sketch compounds).
+    if (
+      objects.solid &&
+      typeof objects.solid.ShapeType === 'function' &&
+      String(objects.solid.ShapeType()) === 'TopAbs_SOLID'
+    ) {
+      return this.shapeRefsForKind(bodyId, 'solid', [0]);
+    }
+    const groups: Array<[OccShapeKind, number]> = [
+      ['shell', objects.shells.length],
+      ['face', objects.faces.length],
+      ['wire', objects.wires.length],
+      ['edge', objects.edges.length],
+      ['vertex', objects.vertices.length],
+    ];
+    const found = groups.find(([, count]) => count > 0);
+    if (!found) return [];
+    const [kind, count] = found;
+    return this.shapeRefsForKind(
+      bodyId,
+      kind,
+      Array.from({ length: count }, (_, index) => index),
+    );
   }
 
-  /** Bodies of the selected geometry-tree nodes, folders expanded depth-first. */
+  /** One row per 0-based sub-shape index of `kind` in the body. */
+  private shapeRefsForKind(
+    bodyId: string,
+    kind: OccShapeKind,
+    indices: number[],
+  ): PmShapeRef[] {
+    const body = this.bodies.get(bodyId);
+    if (!body) return [];
+    const refs: PmShapeRef[] = [];
+    for (const index of indices) {
+      const handle = this.client.getOccHandle(bodyId, kind, index);
+      if (!handle?.shape) continue;
+      const point = kind === 'vertex' ? body.vertices[index]?.point : null;
+      const suffix = SHAPE_KIND_NAMES[kind];
+      refs.push({
+        key: `${bodyId}:${kind}:${index}`,
+        bodyId,
+        kind,
+        index,
+        className: handle.className,
+        shape: handle.shape,
+        name:
+          indices.length > 1
+            ? `${body.info.name}-${suffix} ${index + 1}`
+            : `${body.info.name}-${suffix}`,
+        point: point ? ([...point] as Vec3) : null,
+      });
+    }
+    return refs;
+  }
+
+  /** Result primitives of the selected geometry-tree nodes, depth-first. */
   private collectGeometryShapes(): PmShapeRef[] {
     const refs: PmShapeRef[] = [];
     for (const id of this.topLevelNodeIds(this.selectedNodeIds)) {
@@ -5706,20 +6516,18 @@ private registerAssistantWorkspacePanel(): void {
       if (!node) continue;
       for (const scriptNode of this.tree.scriptNodes(node)) {
         for (const bodyId of scriptNode.bodyIds) {
-          const ref = this.shapeRefForBody(bodyId);
-          if (ref) refs.push(ref);
+          refs.push(...this.shapeRefsForBody(bodyId));
         }
       }
     }
     return refs;
   }
 
-  /** Bodies of the primitive-list multi-selection, in list order. */
+  /** Result primitives of the primitive-list multi-selection, in list order. */
   private collectPrimitiveShapes(): PmShapeRef[] {
     const refs: PmShapeRef[] = [];
     for (const bodyId of this.selectedPrimitiveIds) {
-      const ref = this.shapeRefForBody(bodyId);
-      if (ref) refs.push(ref);
+      refs.push(...this.shapeRefsForBody(bodyId));
     }
     return refs;
   }
@@ -5956,7 +6764,7 @@ private registerAssistantWorkspacePanel(): void {
   private async createLoaderNodesFromShapes(
     init: PmInitResult,
     base: PmSettingsResult,
-    shapes: PmShapeItem[],
+    shapes: readonly PmShapeRef[],
     selection: PmModelSelection,
     parentId: string | null,
   ): Promise<void> {
@@ -5983,7 +6791,9 @@ private registerAssistantWorkspacePanel(): void {
       }
       const fileName = loaderShapeFileName(item.name, define);
       try {
-        const bytes = this.client.exportShape(item.shape, format);
+        const bytes = this.client.exportShape(item.shape, format, {
+          brepVersion: format === 'brep' ? getBrepWriteVersion() : undefined,
+        });
         const parameters = buildLoaderParameters(
           define,
           {
@@ -6316,15 +7126,23 @@ private registerAssistantWorkspacePanel(): void {
             item.color,
             item.serviceUrl ?? null,
           )
-        : item.kind === 'sketch'
-          ? this.tree.createSketch(
+        : item.kind === 'jsketch'
+          ? this.tree.createJsketcher(
               item.name,
               parentId,
               item.script,
               bodyIds,
               item.color,
             )
-          : item.kind === 'reference'
+          : item.kind === 'sketch'
+            ? this.tree.createSketch(
+                item.name,
+                parentId,
+                item.script,
+                bodyIds,
+                item.color,
+              )
+            : item.kind === 'reference'
             ? this.tree.createReference(
                 item.name,
                 parentId,
@@ -6554,9 +7372,12 @@ private registerAssistantWorkspacePanel(): void {
       !event.ctrlKey &&
       !event.metaKey &&
       !event.shiftKey &&
-      (node?.type === 'pm' || node?.type === 'sketch')
+      (node?.type === 'pm' ||
+        node?.type === 'sketch' ||
+        node?.type === 'jsketch')
     ) {
       if (node.type === 'pm') this.openPmNodeDetails(id);
+      else if (node.type === 'jsketch') this.openJsketcherNodeById(id);
       else this.openSketchNodeById(id);
       return;
     }
@@ -6603,9 +7424,17 @@ private registerAssistantWorkspacePanel(): void {
     const id = row?.dataset.nodeId;
     if (!id) return;
     const node = this.tree.getScriptNode(id);
-    if (!node || (node.type !== 'pm' && node.type !== 'sketch')) return;
+    if (
+      !node ||
+      (node.type !== 'pm' &&
+        node.type !== 'sketch' &&
+        node.type !== 'jsketch')
+    ) {
+      return;
+    }
     event.preventDefault();
     if (node.type === 'pm') this.openPmNodeDetails(id);
+    else if (node.type === 'jsketch') this.openJsketcherNodeById(id);
     else this.openSketchNodeById(id);
   };
 
@@ -6963,15 +7792,23 @@ private registerAssistantWorkspacePanel(): void {
       );
     }
     const node =
-      document.kind === 'sketch'
-        ? this.tree.createSketch(
+      document.kind === 'jsketch'
+        ? this.tree.createJsketcher(
             document.name,
             parentId,
             document.script,
             bodyIds,
             document.color,
           )
-        : this.tree.createGeometry(
+        : document.kind === 'sketch'
+          ? this.tree.createSketch(
+              document.name,
+              parentId,
+              document.script,
+              bodyIds,
+              document.color,
+            )
+          : this.tree.createGeometry(
             document.name,
             parentId,
             document.script,
@@ -7052,6 +7889,19 @@ private registerAssistantWorkspacePanel(): void {
       }
     }
 
+    if (count === 1 && primary && primary.type !== 'folder') {
+      const scriptNode = primary;
+      items.push({
+        id: 'clip-node',
+        label: this.nodeClipPlanes.has(scriptNode.id)
+          ? t('tree.clipNodeOff')
+          : t('tree.clipNode'),
+        icon: 'clip',
+        disabled: !this.ready || this.busy,
+        action: () => this.toggleNodeClipping(scriptNode),
+      });
+    }
+
     if (primary?.type === 'reference') {
       const referenceNode = primary;
       items.push({
@@ -7088,6 +7938,34 @@ private registerAssistantWorkspacePanel(): void {
           badge: 'PM',
           disabled: this.isMutationBlocked() || !this.ready,
           action: () => void this.generatePmFromSketch(sketchNode),
+        },
+      );
+    }
+
+    if (primary?.type === 'jsketch') {
+      const jsketchNode = primary;
+      items.push(
+        {
+          id: 'edit-jsketch',
+          label: t('tree.jsketchEdit'),
+          icon: 'sketch',
+          disabled: this.isMutationBlocked(),
+          action: () => this.openJsketcherNodeById(jsketchNode.id),
+        },
+        {
+          id: 'edit-jsketch-script',
+          label: t('tree.sketchScript'),
+          icon: 'edit',
+          disabled: this.isMutationBlocked(),
+          action: () => this.openEditEditor(jsketchNode),
+        },
+        {
+          id: 'jsketch-generate-pm',
+          label: t('tree.jsketchGeneratePm'),
+          icon: 'pm',
+          badge: 'PM',
+          disabled: this.isMutationBlocked() || !this.ready,
+          action: () => void this.generatePmFromJsketcher(jsketchNode),
         },
       );
     }
@@ -7275,8 +8153,129 @@ private registerAssistantWorkspacePanel(): void {
         .filter((pick): pick is PickResult => Boolean(pick)),
     );
     this.observeSketchPlanePicks();
+    this.observeClipPlanePicks();
     this.renderPanels();
   };
+
+  /**
+   * Pick-tree context menu. Right-clicking an unselected row selects it first
+   * (like a normal click), then offers the Brep-loader shortcut for the
+   * current pick selection or selected pick category.
+   */
+  private onPickTreeContextMenu = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>('[data-pick-id]');
+    const category = target.closest<HTMLElement>('[data-category]');
+    if (!row && !category) return;
+    event.preventDefault();
+
+    if (row) {
+      const pickId = row.dataset.pickId ?? '';
+      const entry = this.picks.find((candidate) => candidate.id === pickId);
+      if (!entry) return;
+      if (!this.selectedPickIds.includes(entry.id)) {
+        this.selectedPickIds = [entry.id];
+        this.selectedPickId = entry.id;
+        this.selectedPickCategory = null;
+        this.expandedCategories.add(entry.pick.mode);
+        const owner = this.tree.nodeForBody(entry.pick.bodyId);
+        if (owner) {
+          this.applyNodeSelection([owner.id]);
+          this.selectedPrimitiveId = entry.pick.bodyId;
+          this.selectedPrimitiveIds = [entry.pick.bodyId];
+          this.tree.expandAncestors(owner.id);
+        }
+        this.viewer.setSelections([entry.pick]);
+        this.renderPanels();
+      }
+    } else if (category) {
+      const mode = category.dataset.category as PickCategory | undefined;
+      if (!mode) return;
+      if (this.selectedPickCategory !== mode || this.selectedPickIds.length > 0) {
+        this.selectedPickCategory = mode;
+        this.selectedPickIds = [];
+        this.selectedPickId = null;
+        this.viewer.setSelections(
+          this.picks
+            .filter((entry) => entry.pick.mode === mode)
+            .map((entry) => entry.pick),
+        );
+        this.renderPanels();
+      }
+    }
+
+    const refs = this.collectPickShapes();
+    const blocked = !this.ready || this.isMutationBlocked() || this.editor.isOpen;
+    this.pickTreeMenu.open(
+      event.clientX,
+      event.clientY,
+      [
+        {
+          id: 'pick-create-pm-brep',
+          label: t('pick.createBrepPm'),
+          icon: 'box',
+          disabled: blocked || refs.length === 0,
+          action: () => void this.createBrepPmFromPicks(refs),
+        },
+      ],
+      { anchor: row ?? category },
+    );
+  };
+
+  /**
+   * Shortcut for "Add PM" → Brep loader → add the picked shapes → confirm:
+   * writes every picked shape to a BREP file and creates one loader node per
+   * shape through the normal commit path.
+   */
+  private async createBrepPmFromPicks(refs: readonly PmShapeRef[]): Promise<void> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return;
+    try {
+      const definitions = await this.loadPmDefinitionsForUi();
+      const creators = definitions.groups.flatMap((group) => group.creators);
+      const loader =
+        creators.find(
+          (creator) =>
+            creator.group === 'loader' && creator.key.toLowerCase() === 'brep',
+        ) ??
+        creators.find(
+          (creator) =>
+            creator.group === 'loader' &&
+            loaderShapeWriterFormat(creator.define) === 'brep',
+        );
+      if (!loader) {
+        this.showToast(t('toast.pmNoBrepLoader'), 'error');
+        return;
+      }
+      const selection: PmModelSelection = {
+        creator_key: loader.key,
+        creator_group: loader.group,
+        creator_home: loader.home,
+        creator_define: loader.define,
+        serviceUrl: loader.serviceUrl,
+        serviceName: loader.serviceName,
+      };
+      this.logPanel.info(
+        'pm',
+        `Creating Brep loader node(s) from ${refs.length} pick-tree shape(s)`,
+      );
+      const init = await initPmCreator(selection);
+      const base = buildPmSettingsResult(init.editorInit, init.fc, loader.label);
+      await this.createLoaderNodesFromShapes(
+        init,
+        base,
+        [...refs],
+        selection,
+        this.tree.creationParent(this.selectedNodeId),
+      );
+    } catch (error) {
+      this.logPanel.fail(
+        'pm',
+        error,
+        'Creating a Brep loader PM node from the pick tree failed',
+      );
+      this.showToast(this.pmErrorMessage(error), 'error');
+    }
+  }
 
   private clearPicks(): void {
     if (this.picks.length === 0) return;
@@ -7321,6 +8320,9 @@ private registerAssistantWorkspacePanel(): void {
     // does not enter the pick tree.
     if (this.sketchPlanePicking) {
       this.observeSketchPlaneSelection(selections);
+    }
+    if (this.clipPlanePicking) {
+      this.observeClipPlaneSelection(selections);
     }
 
     const known = new Set(this.picks.map((entry) => entry.id));
@@ -7382,6 +8384,14 @@ private registerAssistantWorkspacePanel(): void {
           this.viewer.fit(true);
         },
       },
+      {
+        id: 'viewer-appearance',
+        label: t('viewer.editAppearance'),
+        icon: 'palette',
+        separatorBefore: true,
+        disabled: this.viewer.getSelections().length === 0,
+        action: () => this.openElementAppearance(),
+      },
     ];
     for (const extra of this.viewerMenuItems) {
       items.push({
@@ -7405,6 +8415,7 @@ private registerAssistantWorkspacePanel(): void {
     this.updateModeUI();
     this.renderPanels();
     this.pmServicesPanel.refreshLanguage();
+    this.renderSketchEngineSetting();
     this.renderPmSettingsMode();
     this.updatePmProgressUI();
     this.logPanel.refreshLanguage();
@@ -7420,7 +8431,10 @@ private registerAssistantWorkspacePanel(): void {
     this.fillPmQuickPanels();
     this.vtkViewer.refreshLanguage();
     this.sketchEditor.refreshLanguage();
+    this.jsketcherEditor.refreshLanguage();
     this.sketchPlaneDialog.refreshLanguage();
+    this.clipPlaneDialog.refreshLanguage();
+    this.elementAppearanceDialog.refreshLanguage();
     this.workspaceDialog.refreshLanguage();
     this.assistantSettingsPanel?.refreshLanguage();
     this.workspacePanel?.refreshLanguage();
@@ -7435,6 +8449,9 @@ private registerAssistantWorkspacePanel(): void {
     for (const body of scene) this.bodies.set(body.info.id, body);
     this.viewer.syncBodies(scene);
     this.refreshBodyAppearance();
+    // Body ids may have changed (PM re-evaluation, undo, paste); reattach
+    // node-level section planes to the current primitives.
+    this.applyAllNodeClipping();
 
     this.picks = this.picks.filter((entry) => this.bodies.has(entry.pick.bodyId));
     const knownPickIds = new Set(this.picks.map((entry) => entry.id));
@@ -7470,6 +8487,7 @@ private registerAssistantWorkspacePanel(): void {
     this.pmQuickEdit.setTarget(this.quickEditTarget());
     this.updateInspectorStatus();
     this.updateFileMenu();
+    this.updateClipUI();
     this.scheduleTreePersist();
   }
 
@@ -7568,7 +8586,11 @@ private registerAssistantWorkspacePanel(): void {
                 )
               : node.type === 'reference'
                 ? icon('file')
-                : icon(node.type === 'sketch' ? 'sketch' : 'script')
+                : icon(
+                    node.type === 'sketch' || node.type === 'jsketch'
+                      ? 'sketch'
+                      : 'script',
+                  )
         }</span>
         <span class="tree-name">${escapeHtml(node.name)}</span>
         <span class="tree-badge">${count}</span>
@@ -8235,9 +9257,13 @@ private registerAssistantWorkspacePanel(): void {
     // the capture phase); only plane-face picking is cancelled here.
     if (this.sketchPlaneDialog.isOpen) return;
     if (this.sketchEditor.isOpen()) return;
+    if (this.jsketcherEditor.isOpen) return;
     // The confirm dialog owns Escape/Enter while it is open and must not let
     // a stray Escape clear the geometry-tree selection behind it.
     if (this.confirmDialog.isOpen) return;
+    // The assistant question panel owns its keys (Escape cancels the question).
+    if (this.assistantQuestionDialog.isOpen) return;
+    if (this.clipPlaneDialog.isOpen || this.elementAppearanceDialog.isOpen) return;
     // The result viewers are non-modal tool windows: the editor behind them
     // keeps its shortcuts, while keys pressed inside a viewer belong to it.
     if (target?.closest('.floating-modal')) return;

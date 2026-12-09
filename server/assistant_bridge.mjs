@@ -1135,7 +1135,16 @@ function mockNotification(method, params) {
   return { method, params };
 }
 
-async function runMockTurn({ turn, sessionId, prompt, signal, route, attachments = [] }) {
+async function runMockTurn({
+  turn,
+  sessionId,
+  prompt,
+  signal,
+  route,
+  attachments = [],
+  questionHub = null,
+  workspaceRoot = '',
+}) {
   let seq = 0;
   let step = 0;
   let callIndex = 0;
@@ -1270,13 +1279,35 @@ async function runMockTurn({ turn, sessionId, prompt, signal, route, attachments
   const generatedArtifacts = prompt.includes('[mock:image]')
     ? '\n\nGenerated preview: ![Generated preview](artifacts/preview.png)\n\n[STEP model](artifacts/model.step)'
     : '';
+  let questionResult = '';
+  if (prompt.includes('[mock:question]') && questionHub) {
+    const answer = await questionHub.ask({
+      owner: 'mock',
+      workspaceRoot,
+      sessionId,
+      requestId: `mock-question-${Date.now()}-${++mockTurnCounter}`,
+      questions: [
+        {
+          id: 'mock-choice',
+          header: 'Mock question',
+          question: '请选择一个选项，测试智能助手的提问与回答流程。',
+          options: [
+            { label: '选项 A', description: '第一个可选项。' },
+            { label: '选项 B', description: '第二个可选项。' },
+          ],
+        },
+      ],
+      signal,
+    });
+    questionResult = `\n\nMock question answer: ${JSON.stringify(answer)}`;
+  }
   await streamText(
     sessionId,
     `${prompt.includes('[mock:slow]') ? 'Slow mock reply. ' : ''}This is a mock assistant reply. The bridge, streaming, tool cards and sub-agent cards are working.\n\nMock model: ${route ? `${route.provider}/${route.model}` : 'mock/default'}${
       attachments.length
         ? `\n\nMock attachments: ${attachments.map((entry) => entry.path).join(', ')}`
         : ''
-    }\n\nMock request: ${prompt.slice(0, 240)}${generatedArtifacts}`,
+    }\n\nMock request: ${prompt.slice(0, 240)}${generatedArtifacts}${questionResult}`,
   );
   emit('step/end', { turn: 1, step });
   emit('turn/end', { turn: 1, reason: { kind: 'completed' } });
@@ -1692,13 +1723,202 @@ function resolveRoute(body, catalog) {
 }
 
 // ---------------------------------------------------------------------------
+// User questions (DSH `user-questions/request` -> browser answer panel)
+// ---------------------------------------------------------------------------
+
+const MAX_QUESTION_COUNT = 20;
+const MAX_QUESTION_OPTIONS = 50;
+
+function questionText(value, limit) {
+  return typeof value === 'string' ? value.slice(0, limit) : '';
+}
+
+/** Validate the public DSH question shape before it reaches the browser. */
+function normaliseUserQuestions(value) {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  if (value.length > MAX_QUESTION_COUNT) return null;
+  const questions = [];
+  const ids = new Set();
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const id = questionText(entry.id, 200).trim();
+    const question = questionText(entry.question, 4000).trim();
+    if (!id || !question || ids.has(id)) return null;
+    ids.add(id);
+    const options = [];
+    if (Array.isArray(entry.options)) {
+      for (const option of entry.options.slice(0, MAX_QUESTION_OPTIONS)) {
+        if (!option || typeof option !== 'object' || Array.isArray(option)) continue;
+        const label = questionText(option.label, 500).trim();
+        if (!label) continue;
+        const description = questionText(option.description, 2000).trim();
+        options.push(description ? { label, description } : { label });
+      }
+    }
+    questions.push({
+      id,
+      question,
+      ...(questionText(entry.header, 200).trim()
+        ? { header: questionText(entry.header, 200).trim() }
+        : {}),
+      ...(questionText(entry.detail, 8000).trim()
+        ? { detail: questionText(entry.detail, 8000).trim() }
+        : {}),
+      ...(options.length ? { options } : {}),
+      ...(entry.multiSelect === true ? { multiSelect: true } : {}),
+      ...(entry.intent && typeof entry.intent === 'object' && !Array.isArray(entry.intent)
+        ? { intent: entry.intent }
+        : {}),
+    });
+  }
+  return questions;
+}
+
+/**
+ * Pending DSH user questions. The runtime blocks inside `user-question/ask`
+ * until the browser submits an answer or cancels; both the answerer bridge and
+ * the deterministic mock agent use this hub.
+ */
+class QuestionHub {
+  constructor(log) {
+    this.log = log;
+    this.pending = new Map();
+    this.serial = 0;
+  }
+
+  ask({ owner, workspaceRoot, sessionId, requestId, questions, signal }) {
+    const normalised = normaliseUserQuestions(questions);
+    if (!normalised) {
+      return Promise.reject(new Error('The assistant sent an invalid user question'));
+    }
+    const id =
+      typeof requestId === 'string' && requestId.trim()
+        ? requestId.trim()
+        : `question-${++this.serial}`;
+    if (this.pending.has(id)) {
+      return Promise.reject(new Error(`Duplicate assistant question ${id}`));
+    }
+    const entry = {
+      requestId: id,
+      sessionId: typeof sessionId === 'string' ? sessionId : '',
+      workspaceRoot: path.resolve(workspaceRoot || process.cwd()),
+      questions: normalised,
+      createdAt: Date.now(),
+      owner,
+      resolve: null,
+    };
+    return new Promise((resolve) => {
+      entry.resolve = resolve;
+      this.pending.set(id, entry);
+      this.log.info(
+        `assistant question ${id} is waiting for an answer (${normalised.length} question(s))`,
+      );
+      if (signal) {
+        const cancel = () => this.cancelRequest(id);
+        if (signal.aborted) cancel();
+        else signal.addEventListener('abort', cancel, { once: true });
+      }
+    });
+  }
+
+  /** Pending questions visible to one workspace, oldest first. */
+  list(workspaceRoot) {
+    const root = workspaceRoot ? path.resolve(workspaceRoot) : null;
+    return [...this.pending.values()]
+      .filter((entry) => !root || entry.workspaceRoot === root)
+      .sort((left, right) => left.createdAt - right.createdAt)
+      .map((entry) => ({
+        requestId: entry.requestId,
+        sessionId: entry.sessionId,
+        questions: entry.questions,
+        createdAt: entry.createdAt,
+      }));
+  }
+
+  /**
+   * Resolve one pending question. Returns `{ status, error? }` so the HTTP
+   * route can answer 400/404 without leaking other workspaces' questions.
+   */
+  answer(requestId, payload, workspaceRoot) {
+    const entry = this.pending.get(requestId);
+    if (!entry) return { status: 404, error: 'The question is no longer pending' };
+    if (
+      workspaceRoot &&
+      path.resolve(workspaceRoot) !== entry.workspaceRoot
+    ) {
+      return { status: 404, error: 'The question is no longer pending' };
+    }
+    if (payload && payload.cancelled === true) {
+      this.pending.delete(requestId);
+      entry.resolve({ cancelled: true });
+      this.log.info(`assistant question ${requestId} was cancelled by the user`);
+      return { status: 200 };
+    }
+    const answers = payload && Array.isArray(payload.answers) ? payload.answers : null;
+    if (!answers) {
+      return { status: 400, error: 'The answer must contain an "answers" array' };
+    }
+    const expected = entry.questions.map((question) => question.id);
+    const byId = new Map();
+    for (const answer of answers) {
+      if (!answer || typeof answer !== 'object' || Array.isArray(answer)) {
+        return { status: 400, error: 'Invalid answer item' };
+      }
+      const id = typeof answer.id === 'string' ? answer.id : '';
+      if (!expected.includes(id) || byId.has(id)) {
+        return { status: 400, error: 'Every question id must be answered exactly once' };
+      }
+      if (
+        !Array.isArray(answer.selected) ||
+        answer.selected.some((label) => typeof label !== 'string')
+      ) {
+        return { status: 400, error: 'Each answer needs a string "selected" array' };
+      }
+      if (answer.custom !== undefined && typeof answer.custom !== 'string') {
+        return { status: 400, error: 'The custom answer must be a string' };
+      }
+      byId.set(id, {
+        id,
+        selected: [...answer.selected],
+        ...(answer.custom !== undefined ? { custom: answer.custom } : {}),
+      });
+    }
+    if (byId.size !== expected.length) {
+      return { status: 400, error: 'Every question id must be answered exactly once' };
+    }
+    this.pending.delete(requestId);
+    entry.resolve({ answers: expected.map((id) => byId.get(id)) });
+    this.log.info(`assistant question ${requestId} was answered`);
+    return { status: 200 };
+  }
+
+  /** The runtime withdrew or timed out a question; just forget it. */
+  cancelRequest(requestId) {
+    const entry = this.pending.get(requestId);
+    if (!entry) return false;
+    this.pending.delete(requestId);
+    entry.resolve({ cancelled: true });
+    this.log.info(`assistant question ${requestId} was cancelled by the runtime`);
+    return true;
+  }
+
+  /** A runtime generation is going away; release every question it owns. */
+  cancelOwner(owner) {
+    for (const entry of [...this.pending.values()]) {
+      if (entry.owner === owner) this.cancelRequest(entry.requestId);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // DSH runtime wrapper
 // ---------------------------------------------------------------------------
 
 class DshRuntime {
-  constructor(config, log) {
+  constructor(config, log, questionHub) {
     this.config = config;
     this.log = log;
+    this.questionHub = questionHub;
     this.client = null;
     this.readyPromise = null;
     this.readyInfo = null;
@@ -1756,11 +1976,15 @@ class DshRuntime {
     const thisGeneration = ++this.generation;
     try {
       client.start();
+      this.attachQuestionHandler(client, path.resolve(cwd));
       const result = await client.initialize({
         cwd,
         ...(target.provider ? { provider: target.provider } : {}),
         ...(target.model ? { model: target.model } : {}),
         ...(this.config.maxTokens ? { maxTokens: this.config.maxTokens } : {}),
+        // Enables the SDK's user-question bridge; without this the runtime
+        // never forwards `ask_user_question` to the host.
+        capabilities: { userQuestions: true },
       });
       if (this.client !== client) {
         // A newer route replaced this client while it was starting.
@@ -1786,8 +2010,57 @@ class DshRuntime {
     }
   }
 
+  /**
+   * The SDK transport exposes incoming server requests through `onRequest`.
+   * Advertised `capabilities.userQuestions` makes DSH send `user-question/ask`
+   * here; the returned promise resolves with the browser's answer batch.
+   */
+  attachQuestionHandler(client, workspaceRoot) {
+    const transport = client.transport;
+    if (!transport || typeof transport.onRequest !== 'function') {
+      this.log.warn(
+        'the installed DSH SDK client cannot carry user questions; assistant prompts will not wait for the user',
+      );
+      return;
+    }
+    transport.onRequest(async (method, params) => {
+      if (method === 'user-question/ask') {
+        return this.questionHub.ask({
+          owner: this,
+          workspaceRoot,
+          sessionId: params?.sessionId,
+          requestId: params?.requestId,
+          questions: params?.questions,
+        });
+      }
+      throw new Error(`Unsupported assistant request: ${method}`);
+    });
+    // A timed DSH question may be withdrawn before the user answers; drop it
+    // so the browser panel closes on its next poll.
+    try {
+      const subscription = client.subscribe(
+        (notification) => notification.method === 'user-question.cancelled',
+      );
+      void (async () => {
+        try {
+          for await (const notification of subscription) {
+            const requestId = notification.params?.requestId;
+            if (typeof requestId === 'string') {
+              this.questionHub.cancelRequest(requestId);
+            }
+          }
+        } catch {
+          // The runtime closed; its pending questions were cancelled by owner.
+        }
+      })();
+    } catch {
+      // Older clients may not expose subscribe; questions still work.
+    }
+  }
+
   async stopClient() {
     const client = this.client;
+    this.questionHub.cancelOwner(this);
     this.client = null;
     this.readyInfo = null;
     this.route = null;
@@ -1883,7 +2156,8 @@ function createLogger(config) {
 
 export function startAssistantBridge(config) {
   const log = createLogger(config);
-  const runtime = new DshRuntime(config, log);
+  const questionHub = new QuestionHub(log);
+  const runtime = new DshRuntime(config, log, questionHub);
   const catalogService = createCatalogService(config);
   const activeTurns = new Set();
   const startedAt = Date.now();
@@ -1959,8 +2233,79 @@ export function startAssistantBridge(config) {
           workspace: true,
           uploads: true,
           skills: true,
+          questions: true,
         },
       });
+      return;
+    }
+
+    if (url.pathname === '/api/assistant/questions') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        return;
+      }
+      try {
+        const workspace = await resolveRequestWorkspace(
+          config,
+          req,
+          url.searchParams.get('workspace') ?? '',
+        );
+        sendJson(res, 200, {
+          ok: true,
+          questions: questionHub.list(workspace.root),
+        });
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/assistant/questions/answer') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        return;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+      if (!requestId) {
+        sendJson(res, 400, { ok: false, error: 'Missing question requestId' });
+        return;
+      }
+      let workspace;
+      try {
+        workspace = await resolveRequestWorkspace(
+          config,
+          req,
+          typeof body.workspace === 'string' ? body.workspace : '',
+        );
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const result = questionHub.answer(requestId, body, workspace.root);
+      if (result.status >= 400) {
+        sendJson(res, result.status, {
+          ok: false,
+          error: result.error ?? 'The question could not be answered',
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -2383,7 +2728,15 @@ export function startAssistantBridge(config) {
 
       try {
         if (config.mock) {
-          await runMockTurn({ turn, sessionId, prompt: promptText, route, attachments });
+          await runMockTurn({
+            turn,
+            sessionId,
+            prompt: promptText,
+            route,
+            attachments,
+            questionHub,
+            workspaceRoot: requestWorkspace.root,
+          });
         } else {
           const ready = await runtime.ensure(route, requestWorkspace.root);
           await ready.prepareSession(sessionId);

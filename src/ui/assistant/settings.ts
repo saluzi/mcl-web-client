@@ -450,6 +450,22 @@ export function assistantChatUrl(settings = getAssistantSettings()): string {
   return `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/chat`;
 }
 
+/** Pending DSH user questions for the selected workspace. */
+export function assistantQuestionsUrl(
+  settings = getAssistantSettings(),
+): string {
+  const base = `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/questions`;
+  const query = workspaceQuery(settings);
+  return query ? `${base}?${query}` : base;
+}
+
+/** Answer/cancel endpoint for one pending DSH user question. */
+export function assistantQuestionAnswerUrl(
+  settings = getAssistantSettings(),
+): string {
+  return `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/questions/answer`;
+}
+
 export function assistantModelsUrl(
   settings = getAssistantSettings(),
   refresh = false,

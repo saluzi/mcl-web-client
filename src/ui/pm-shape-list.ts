@@ -2,11 +2,12 @@
  * Shape list for the operator / writer advanced PM settings dialog.
  *
  * Unlike the creator vertex list this list accepts every OCC topology kind:
- * geometry-tree and primitive-list sources append whole body shapes, while the
- * pick tree appends the picked vertex/edge/wire/face/shell/body. Only vertex
- * rows participate in the `coordinates` substitution, but every row keeps the
- * live `TopoDS_*` handle so `assist_shapes_id_list` can be generated from the
- * ordered list.
+ * geometry-tree and primitive-list sources append each body's result shapes
+ * classified by their actual topology (solids, faces, edges, vertices, …;
+ * compound results are flattened), while the pick tree appends the picked
+ * vertex/edge/wire/face/shell/body. Only vertex rows participate in the
+ * `coordinates` substitution, but every row keeps the live `TopoDS_*` handle
+ * so `assist_shapes_id_list` can be generated from the ordered list.
  *
  * The list only deals with UI state; the dialog owns the JSON document and
  * decides when the substitutions apply.

@@ -246,7 +246,10 @@ export class FeatureTreeView {
 
   private nodeFromEvent(event: Event): PmFeatureNode | null {
     const target = event.target;
-    if (!(target instanceof HTMLElement)) return null;
+    // SVG icons inside the toggle/row are `SVGElement`, not `HTMLElement`.
+    // Accept any Element so the entire chevron and row stay clickable, like
+    // the geometry tree.
+    if (!(target instanceof Element)) return null;
     const row = target.closest<HTMLElement>('[data-feature-path]');
     if (!row || !this.host.contains(row)) return null;
     const path = row.dataset.featurePath;
@@ -271,7 +274,7 @@ export class FeatureTreeView {
   private onClick = (event: MouseEvent): void => {
     const node = this.nodeFromEvent(event);
     if (!node) return;
-    const target = event.target as HTMLElement;
+    const target = event.target as Element;
     if (target.closest('[data-feature-action="toggle"]')) {
       this.selectedPath = node.path;
       this.toggleNode(node);

@@ -1,5 +1,7 @@
 import { createInstance } from 'libcascade/single/init';
 import wasmUrl from 'libcascade/single/wasm?url';
+import { base64ToBytes } from './base64';
+import type { BrepWriteVersion } from './brep-settings';
 import { formatOcctError } from './errors';
 import {
   DEFAULT_KERNEL_MEMORY_MB,
@@ -30,14 +32,24 @@ import type {
 const LINEAR_DEFLECTION = 0.1;
 const ANGULAR_DEFLECTION = 0.22;
 
-// PythonOCC 7.9 writes the V3 header while OpenCascade.js 1.1.1 only accepts
-// V1. For the primitives exchanged here the payload is otherwise compatible,
-// so a failed read is retried with the legacy header.
+// The payload header must match the document body: a V3 document (the format
+// PythonOCC writes, including `PolygonOnTriangulations`) does not parse when
+// its header was downgraded to V1, and some services rewrite the header
+// without rewriting the body. Both versions are therefore tried explicitly.
 const BREP_V3_HEADER = 'CASCADE Topology V3, (c) Open Cascade';
+const BREP_V2_HEADER = 'CASCADE Topology V2, (c) Open Cascade';
 const BREP_V1_HEADER = 'CASCADE Topology V1, (c) Matra-Datavision';
 // The BREP reader receives this path as a bare C string through Embind, and
 // names longer than ~10 characters are mangled by the binding. Keep it short.
 const BREP_TEMP_PATH = '/in.brep';
+// Binary `BinTools` payloads are staged separately from ASCII BREP.
+const BREP_BINARY_TEMP_PATH = '/in.bin';
+/** Embind enum names for the ASCII BREP writer's format versions. */
+const BREP_FORMAT_VERSION_NAMES: Record<BrepWriteVersion, string> = {
+  v1: 'TopTools_FormatVersion_VERSION_1',
+  v2: 'TopTools_FormatVersion_VERSION_2',
+  v3: 'TopTools_FormatVersion_VERSION_3',
+};
 // Reader paths are passed to Embind as bare C strings, so keep them short for
 // the same reason as the export staging paths.
 const REFERENCE_READER_PATHS: Record<ReferenceFormat, string> = {
@@ -106,6 +118,23 @@ const round = (value: number, digits = 1): number => {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
 };
+
+/**
+ * Base64 content carried in a PM primitive's `brep` field.
+ *
+ * The documented contract is ASCII BREP text, but some services answer with
+ * the file content still base64-encoded (optionally as a `data:` URL). Only a
+ * payload made exclusively of the base64 alphabet is considered so a real
+ * BREP document - which always contains punctuation such as `(`, `,` or `-` -
+ * is never mistaken for one.
+ */
+function extractBase64Payload(value: string): string | null {
+  const trimmed = value.trim();
+  const dataUrl = /^data:[^,]*;base64,([\s\S]*)$/i.exec(trimmed);
+  const raw = (dataUrl ? dataUrl[1] : trimmed).replace(/\s+/g, '');
+  if (raw.length < 24 || raw.length % 4 !== 0) return null;
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(raw) ? raw : null;
+}
 
 export interface StoredBody {
   shape: any;
@@ -340,15 +369,22 @@ export class CadKernel {
   }
 
   /**
-   * Decode an ASCII BREP document returned by the PM service into a live
-   * TopoDS shape. The text is staged in the Emscripten filesystem because that
-   * is the only BREP reader this Embind build exposes, then uploaded normally
-   * through createBody.
+   * Decode a BREP document returned by the PM service into a live TopoDS shape.
+   *
+   * The payload is normally ASCII BREP text (`DBRep_DrawableShape`), but PM
+   * services in the wild also answer with a base64-encoded document or a
+   * binary `BinTools` stream, and some write a different CASCADE header
+   * version. Every form is tried in turn so a loader node can consume the
+   * service result regardless of those serialization choices. The text is
+   * staged in the Emscripten filesystem because that is the only BREP reader
+   * this Embind build exposes.
    */
   readBrep(brep: string): any {
     if (!brep.trim()) throw new Error('BREP data is empty');
+    const source = brep.replace(/^\uFEFF/, '');
     let lastError: unknown = null;
-    const attempt = (text: string): any | null => {
+
+    const attemptText = (text: string): any | null => {
       const oc = this.oc;
       oc.FS.writeFile(BREP_TEMP_PATH, text);
       const progress = new oc.Message_ProgressRange();
@@ -358,7 +394,7 @@ export class CadKernel {
         const ok = oc.BRepTools.Read(shape, BREP_TEMP_PATH, builder, progress);
         return ok && !shape.IsNull() ? shape : null;
       } catch (error) {
-        lastError = error;
+        lastError ??= error;
         return null;
       } finally {
         progress.delete();
@@ -370,18 +406,103 @@ export class CadKernel {
       }
     };
 
-    let shape = attempt(brep);
-    if (!shape && brep.includes(BREP_V3_HEADER)) {
-      shape = attempt(brep.replace(BREP_V3_HEADER, BREP_V1_HEADER));
+    const attemptBinary = (bytes: Uint8Array): any | null => {
+      const oc = this.oc;
+      if (typeof oc.BinTools?.Read !== 'function') return null;
+      try {
+        oc.FS.writeFile(BREP_BINARY_TEMP_PATH, bytes);
+        const progress = new oc.Message_ProgressRange();
+        try {
+          const shape = new oc.TopoDS_Shape();
+          const ok = oc.BinTools.Read(shape, BREP_BINARY_TEMP_PATH, progress);
+          return ok && !shape.IsNull() ? shape : null;
+        } finally {
+          progress.delete();
+        }
+      } catch (error) {
+        lastError ??= error;
+        return null;
+      } finally {
+        try {
+          oc.FS.unlink(BREP_BINARY_TEMP_PATH);
+        } catch {
+          // The file may not exist when reading failed early.
+        }
+      }
+    };
+
+    const attemptVariants = (text: string): any | null => {
+      const direct = attemptText(text);
+      if (direct) return direct;
+      // Normalise CRLF / stray CR line endings first; the reader expects the
+      // same line breaks the writer produced.
+      const unified = text.replace(/\r\n?/g, '\n');
+      if (unified !== text) {
+        const shape = attemptText(unified);
+        if (shape) return shape;
+      }
+      // The header and the document body must use the same format version.
+      // Some services rewrite a V3 body's header to V1 (or the reverse), which
+      // this reader rejects, so try both headers explicitly.
+      const body = unified === text ? text : unified;
+      for (const header of [BREP_V3_HEADER, BREP_V2_HEADER, BREP_V1_HEADER]) {
+        const normalized = body.replace(
+          /CASCADE Topology V\d+, \(c\)[^\r\n]*/g,
+          header,
+        );
+        if (normalized === body) continue;
+        const shape = attemptText(normalized);
+        if (shape) return shape;
+      }
+      // A payload that starts at the topology section (without the
+      // `DBRep_DrawableShape` line) is still recoverable.
+      const trimmed = text.replace(/^\s+/, '');
+      if (
+        !trimmed.startsWith('DBRep_DrawableShape') &&
+        /^CASCADE Topology V\d+/m.test(trimmed)
+      ) {
+        return attemptText(`DBRep_DrawableShape\n\n${trimmed}`);
+      }
+      return null;
+    };
+
+    let shape = attemptVariants(source);
+    if (shape) return shape;
+
+    // Some services put the file content into `brep` still base64-encoded.
+    // Decode it once and try both the text and binary readers.
+    const encoded = extractBase64Payload(source);
+    if (encoded) {
+      try {
+        const bytes = base64ToBytes(encoded);
+        const decoded = new TextDecoder('utf-8').decode(bytes);
+        if (/DBRep_DrawableShape|CASCADE Topology/.test(decoded.slice(0, 256))) {
+          shape = attemptVariants(decoded.replace(/^\uFEFF/, ''));
+          if (shape) return shape;
+        }
+        shape = attemptBinary(bytes);
+        if (shape) return shape;
+      } catch (error) {
+        lastError ??= error;
+      }
     }
-    if (!shape) {
-      throw new Error(
-        lastError
-          ? this.getErrorMessage(lastError)
-          : 'BREP data could not be parsed',
-      );
+
+    // A raw binary document carried through a Latin-1 string.
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(source)) {
+      const bytes = Uint8Array.from(source, (char) => char.charCodeAt(0) & 0xff);
+      shape = attemptBinary(bytes);
+      if (shape) return shape;
     }
-    return shape;
+
+    const head = source
+      .slice(0, 48)
+      .replace(/[^\x20-\x7e]+/g, '?')
+      .trim();
+    throw new Error(
+      lastError
+        ? this.getErrorMessage(lastError)
+        : `BREP data could not be parsed${head ? ` (payload starts with "${head}")` : ''}`,
+    );
   }
 
   /**
@@ -493,7 +614,11 @@ export class CadKernel {
    * concept and is generated from the shape's triangulation, so it requires
    * at least one face.
    */
-  exportShape(shape: any, format: ExportFormat): Uint8Array {
+  exportShape(
+    shape: any,
+    format: ExportFormat,
+    options: { brepVersion?: BrepWriteVersion } = {},
+  ): Uint8Array {
     if (!shape) throw new Error('No shape to export');
     if (format === 'stl') return this.exportShapeStl(shape);
 
@@ -534,7 +659,22 @@ export class CadKernel {
       } else {
         const progress = new oc.Message_ProgressRange();
         try {
-          ok = Boolean(oc.BRepTools.Write(shape, path, progress));
+          const versionName =
+            options.brepVersion !== undefined
+              ? BREP_FORMAT_VERSION_NAMES[options.brepVersion]
+              : null;
+          const version = versionName
+            ? oc.TopTools_FormatVersion?.[versionName]
+            : null;
+          if (version) {
+            // Store triangles and normals as the version supports; V1 omits
+            // UV points but keeps the exact topology.
+            ok = Boolean(
+              oc.BRepTools.Write(shape, path, true, true, version, progress),
+            );
+          } else {
+            ok = Boolean(oc.BRepTools.Write(shape, path, progress));
+          }
         } finally {
           progress.delete();
         }
@@ -600,6 +740,9 @@ export class CadKernel {
 
     for (const primitive of document.primitives) {
       try {
+        const rawType = String(
+          (primitive as unknown as { type?: unknown }).type ?? '',
+        );
         if (primitive.type === 'point') {
           add(new oc.BRepBuilderAPI_MakeVertex(gpPoint(primitive.x, primitive.y)).Vertex());
         } else if (primitive.type === 'line') {
@@ -639,6 +782,62 @@ export class CadKernel {
               new oc.BRepBuilderAPI_MakeEdge(circle, startAngle, endAngle).Edge(),
             );
           }
+        } else if (
+          rawType === 'ellipse' ||
+          rawType === 'elliptical_arc'
+        ) {
+          const ellipse = primitive as unknown as {
+            center_id: unknown;
+            rx: number;
+            ry: number;
+            rotation?: number;
+            start_angle?: number;
+            end_angle?: number;
+          };
+          const center = head(ellipse.center_id);
+          const rx = Math.abs(Number(ellipse.rx));
+          const ry = Math.abs(Number(ellipse.ry));
+          if (!center || !Number.isFinite(rx) || !Number.isFinite(ry)) continue;
+          if (rx < 1e-9 || ry < 1e-9) continue;
+          const rotation = Number(ellipse.rotation) || 0;
+          const cos = Math.cos(rotation);
+          const sin = Math.sin(rotation);
+          const xDir: Vec3 = [
+            plane.xAxis[0] * cos + plane.yAxis[0] * sin,
+            plane.xAxis[1] * cos + plane.yAxis[1] * sin,
+            plane.xAxis[2] * cos + plane.yAxis[2] * sin,
+          ];
+          const axis = new oc.gp_Ax2(
+            gpPoint(center.x, center.y),
+            new oc.gp_Dir(plane.normal[0], plane.normal[1], plane.normal[2]),
+            new oc.gp_Dir(xDir[0], xDir[1], xDir[2]),
+          );
+          const elips = new oc.gp_Elips(axis, rx, ry);
+          if (rawType === 'ellipse') {
+            add(new oc.BRepBuilderAPI_MakeEdge(elips).Edge());
+          } else {
+            let startAngle = Number(ellipse.start_angle);
+            let endAngle = Number(ellipse.end_angle);
+            if (!Number.isFinite(startAngle) || !Number.isFinite(endAngle)) continue;
+            while (endAngle <= startAngle) endAngle += Math.PI * 2;
+            if (endAngle - startAngle > Math.PI * 2) endAngle = startAngle + Math.PI * 2;
+            add(
+              new oc.BRepBuilderAPI_MakeEdge(elips, startAngle, endAngle).Edge(),
+            );
+          }
+        } else if (rawType === 'bezier') {
+          const bezier = primitive as unknown as {
+            points?: { x: number; y: number }[];
+          };
+          const points = bezier.points;
+          if (!Array.isArray(points) || points.length < 2) continue;
+          const poles = new oc.NCollection_Array1_gp_Pnt(1, points.length);
+          for (const [index, point] of points.entries()) {
+            if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+            poles.SetValue(index + 1, gpPoint(point.x, point.y));
+          }
+          const curve = new oc.Geom_BezierCurve(poles);
+          add(new oc.BRepBuilderAPI_MakeEdge(curve).Edge());
         }
       } catch {
         // One degenerate primitive (for example a zero-length line) must not
@@ -735,6 +934,8 @@ export class CadKernel {
   getOccObjects(
     bodyId: string,
   ): {
+    /** The original script/PM shape, before `solidHandle` normalisation. */
+    shape: any;
     solid: any;
     faces: any[];
     edges: any[];
@@ -745,6 +946,7 @@ export class CadKernel {
     const body = this.bodies.get(bodyId);
     if (!body) return null;
     return {
+      shape: body.shape,
       solid: body.solid,
       faces: body.occ.faces,
       edges: body.occ.edges,

@@ -14,6 +14,37 @@ import { ViewCube } from './ViewCube';
 export type ViewName = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
 export type RenderMode = 'solid' | 'wireframe' | 'triangles';
 
+/** One display-only section plane. The normal points at the kept half-space. */
+export interface ClipPlaneSpec {
+  id: string;
+  label: string;
+  origin: Vec3;
+  normal: Vec3;
+  /** Keep the opposite half-space (flips the normal at render time). */
+  reversed: boolean;
+}
+
+/** Live display override for one picked topology element. */
+export interface PickAppearance {
+  color: string;
+  opacity: number;
+}
+
+function clipPlanesOf(specs: readonly ClipPlaneSpec[]): THREE.Plane[] {
+  const planes: THREE.Plane[] = [];
+  for (const spec of specs) {
+    // The spec normal points at the half-space the user wants to KEEP.
+    // three.js discards fragments whose signed distance is negative, so a
+    // plane with this normal keeps exactly the positive side. `reversed`
+    // flips the normal (and therefore the kept side) first.
+    const kept = new THREE.Vector3(...spec.normal).normalize();
+    if (spec.reversed) kept.negate();
+    const origin = new THREE.Vector3(...spec.origin);
+    planes.push(new THREE.Plane(kept, -kept.dot(origin)));
+  }
+  return planes;
+}
+
 /** Camera pose captured when entering a modal view (e.g. the sketch editor). */
 export interface CameraPose {
   position: Vec3;
@@ -79,6 +110,17 @@ interface BodyRecord extends BodyView {
   /** Isolated vertices (not edge endpoints), kept visible for point sketches. */
   standalonePoints: THREE.Points;
   material: THREE.MeshStandardMaterial;
+  /** Per-face override materials (draw groups are rebuilt on demand). */
+  faceOverrides: Map<number, THREE.MeshStandardMaterial>;
+  /** Detached visuals for edge / wire / vertex / whole-body overrides. */
+  appearanceVisuals: Map<string, Visual>;
+  /** Container parented to this body's group; hidden with the body. */
+  appearanceGroup: THREE.Group;
+  /** Stencil/cap passes for the active section planes. */
+  sectionGroup: THREE.Group;
+  sectionCapMaterials: THREE.MeshStandardMaterial[];
+  /** Unique render-order range so caps from different bodies never interleave. */
+  sectionOrderBase: number;
   /** Per-body clone so transparency does not leak to other bodies. */
   edgeMaterial: LineMaterial;
   color: string;
@@ -176,6 +218,16 @@ export class Viewer {
   private readonly axisGizmo: AxisGizmo;
   private readonly bodies = new Map<string, BodyRecord>();
   private readonly lineMaterials = new Set<LineMaterial>();
+  /** Global section planes, display-only and applied to every body. */
+  private globalClipSpecs: ClipPlaneSpec[] = [];
+  /** Per-body section planes (from a geometry-tree node). */
+  private readonly bodyClipSpecs = new Map<string, ClipPlaneSpec[]>();
+  /** Display-only colour/opacity overrides keyed by pick. */
+  private readonly pickAppearances = new Map<
+    string,
+    PickAppearance & { bodyId: string; pick: PickResult }
+  >();
+  private bodySequence = 0;
   private readonly selectionBox: HTMLDivElement;
 
   private readonly edgeMaterial: LineMaterial;
@@ -254,11 +306,15 @@ export class Viewer {
       antialias: true,
       alpha: true,
       powerPreference: 'high-performance',
+      // Section caps use a stencil mask built from the clipped solid.
+      stencil: true,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // Material-level clipping planes power the display-only section feature.
+    this.renderer.localClippingEnabled = true;
 
     this.camera = new THREE.OrthographicCamera(-150, 150, 150, -150, 0.1, 5000);
     this.camera.up.copy(Z_UP);
@@ -454,6 +510,11 @@ export class Viewer {
       body.material.metalness = p.bodyMetalness;
       body.edgeMaterial.color.setHex(p.edge);
       body.edgeMaterial.opacity = p.edgeOpacity * body.opacity;
+      for (const capMaterial of body.sectionCapMaterials) {
+        capMaterial.roughness = p.bodyRoughness;
+        capMaterial.metalness = p.bodyMetalness;
+        capMaterial.needsUpdate = true;
+      }
     }
 
     this.edgeMaterial.color.setHex(p.edge);
@@ -574,8 +635,14 @@ export class Viewer {
   setBodyColor(bodyId: string, color: string): void {
     const body = this.bodies.get(bodyId);
     if (!body) return;
+    // A real node-level colour change supersedes per-element appearances.
+    if (body.color !== color) this.clearBodyAppearance(body);
     body.color = color;
     body.material.color.set(color);
+    for (const capMaterial of body.sectionCapMaterials) {
+      capMaterial.color.set(color);
+      capMaterial.needsUpdate = true;
+    }
     // Edge-only bodies (sketches) have no surface, so the wire itself carries
     // the node colour.
     if (body.data.faces.length === 0) body.edgeMaterial.color.set(color);
@@ -594,6 +661,8 @@ export class Viewer {
     const body = this.bodies.get(bodyId);
     if (!body) return;
     const value = Math.min(1, Math.max(0, opacity));
+    // A node-level opacity change also supersedes per-element appearances.
+    if (body.opacity !== value) this.clearBodyAppearance(body);
     body.opacity = value;
     body.material.opacity = value;
     body.material.transparent = value < 1;
@@ -626,6 +695,532 @@ export class Viewer {
     return this.bodies.get(bodyId)?.visible ?? null;
   }
 
+  // ---------- display-only section planes ----------
+
+  /** Apply (or clear, with `null`/empty) the global section planes. */
+  setGlobalClipping(specs: ClipPlaneSpec[] | null): void {
+    this.globalClipSpecs = (specs ?? []).map((spec) => ({
+      ...spec,
+      origin: [...spec.origin] as Vec3,
+      normal: [...spec.normal] as Vec3,
+    }));
+    this.applyClipping();
+    this.rebuildAllSectionCaps();
+  }
+
+  getGlobalClipping(): ClipPlaneSpec[] {
+    return this.globalClipSpecs.map((spec) => ({
+      ...spec,
+      origin: [...spec.origin] as Vec3,
+      normal: [...spec.normal] as Vec3,
+    }));
+  }
+
+  /** Section planes that apply only to the given bodies (a node's primitives). */
+  setBodyClipping(
+    bodyIds: readonly string[],
+    specs: ClipPlaneSpec[] | null,
+  ): void {
+    for (const bodyId of bodyIds) {
+      if (specs && specs.length > 0) {
+        this.bodyClipSpecs.set(
+          bodyId,
+          specs.map((spec) => ({
+            ...spec,
+            origin: [...spec.origin] as Vec3,
+            normal: [...spec.normal] as Vec3,
+          })),
+        );
+      } else {
+        this.bodyClipSpecs.delete(bodyId);
+      }
+      this.applyClippingToBody(bodyId);
+      const body = this.bodies.get(bodyId);
+      if (body) this.rebuildSectionCaps(body);
+    }
+  }
+
+  getBodyClipping(bodyId: string): ClipPlaneSpec[] | null {
+    const specs = this.bodyClipSpecs.get(bodyId);
+    if (!specs) return null;
+    return specs.map((spec) => ({
+      ...spec,
+      origin: [...spec.origin] as Vec3,
+      normal: [...spec.normal] as Vec3,
+    }));
+  }
+
+  // ---------- per-element display appearance ----------
+
+  getPickAppearance(pick: PickResult): PickAppearance | null {
+    const entry = this.pickAppearances.get(pickKey(pick));
+    return entry ? { color: entry.color, opacity: entry.opacity } : null;
+  }
+
+  getPickAppearances(): Array<{ pick: PickResult; color: string; opacity: number }> {
+    return [...this.pickAppearances.values()].map((entry) => ({
+      pick: entry.pick,
+      color: entry.color,
+      opacity: entry.opacity,
+    }));
+  }
+
+  /**
+   * Colour/opacity override for one picked element (vertex, edge, wire, face,
+   * shell or whole body). Purely visual; the kernel topology is untouched.
+   * Returns false when the body is missing.
+   */
+  setPickAppearance(pick: PickResult, color: string, opacity: number): boolean {
+    const body = this.bodies.get(pick.bodyId);
+    if (!body) return false;
+    const value = Math.min(1, Math.max(0, opacity));
+    const key = pickKey(pick);
+    this.pickAppearances.set(key, {
+      pick,
+      bodyId: pick.bodyId,
+      color,
+      opacity: value,
+    });
+
+    if (pick.mode === 'face') {
+      this.applyFaceAppearance(body, [pick.faceIndex], color, value);
+    } else if (pick.mode === 'shell') {
+      const shell = body.data.shells[pick.shellIndex];
+      if (shell) this.applyFaceAppearance(body, shell.faceIndices, color, value);
+    } else if (pick.mode === 'body') {
+      const faces = body.data.faces.map((_, index) => index);
+      this.applyFaceAppearance(body, faces, color, value);
+      // A body override also recolours its wireframe so the silhouette follows.
+      body.edgeMaterial.color.set(color);
+      body.edgeMaterial.opacity = this.palette.edgeOpacity * value;
+    } else if (pick.mode === 'edge') {
+      this.applyLineAppearance(body, [pick.edgeIndex], color, value, key);
+    } else if (pick.mode === 'wire') {
+      const wire = body.data.wires[pick.wireIndex];
+      if (wire) this.applyLineAppearance(body, wire.edgeIndices, color, value, key);
+    } else if (pick.mode === 'vertex') {
+      this.applyVertexAppearance(body, pick.vertexIndex, color, value, key);
+    }
+    return true;
+  }
+
+  /** Remove one pick's override, restoring the node-level appearance. */
+  clearPickAppearance(pick: PickResult): void {
+    const key = pickKey(pick);
+    if (!this.pickAppearances.delete(key)) return;
+    const body = this.bodies.get(pick.bodyId);
+    if (!body) return;
+    if (pick.mode === 'face' || pick.mode === 'shell' || pick.mode === 'body') {
+      // Overrides on one face are independent; clearing a shell/body override
+      // restores every face that was changed by it. Re-applying the node colour
+      // for the whole body keeps the operation predictable.
+      if (pick.mode === 'body') {
+        this.clearFaceAppearance(body);
+        this.resetBodyEdgeAppearance(body);
+      } else if (pick.mode === 'face') {
+        this.clearFaceAppearance(body, [pick.faceIndex]);
+      } else {
+        const shell = body.data.shells[pick.shellIndex];
+        if (shell) this.clearFaceAppearance(body, shell.faceIndices);
+      }
+    } else {
+      const visual = body.appearanceVisuals.get(key);
+      if (visual) {
+        visual.dispose();
+        body.appearanceVisuals.delete(key);
+      }
+    }
+  }
+
+  /** Remove every per-element override (e.g. before restoring a snapshot). */
+  clearAllPickAppearances(): void {
+    for (const bodyId of [...this.bodies.keys()]) {
+      const body = this.bodies.get(bodyId);
+      if (body) this.clearBodyAppearance(body);
+    }
+    this.pickAppearances.clear();
+  }
+
+  private createFaceOverrideMaterial(
+    body: BodyRecord,
+    color: string,
+    opacity: number,
+  ): THREE.MeshStandardMaterial {
+    const material = body.material.clone() as THREE.MeshStandardMaterial;
+    material.color.set(color);
+    material.opacity = opacity;
+    material.transparent = opacity < 1;
+    material.depthWrite = opacity >= 1;
+    material.wireframe = this.renderMode === 'triangles';
+    material.clippingPlanes = this.clipPlanesForBody(body.id);
+    return material;
+  }
+
+  private applyFaceAppearance(
+    body: BodyRecord,
+    faceIndices: readonly number[],
+    color: string,
+    opacity: number,
+  ): void {
+    let changed = false;
+    for (const faceIndex of faceIndices) {
+      if (faceIndex < 0 || faceIndex >= body.data.faces.length) continue;
+      let material = body.faceOverrides.get(faceIndex);
+      if (material) {
+        material.color.set(color);
+        material.opacity = opacity;
+        material.transparent = opacity < 1;
+        material.depthWrite = opacity >= 1;
+        material.needsUpdate = true;
+      } else {
+        material = this.createFaceOverrideMaterial(body, color, opacity);
+        body.faceOverrides.set(faceIndex, material);
+      }
+      changed = true;
+    }
+    if (changed) this.rebuildFaceGroups(body);
+  }
+
+  private clearFaceAppearance(body: BodyRecord, faceIndices?: readonly number[]): void {
+    const targets = faceIndices ?? [...body.faceOverrides.keys()];
+    let changed = false;
+    for (const faceIndex of targets) {
+      const material = body.faceOverrides.get(faceIndex);
+      if (!material) continue;
+      material.dispose();
+      body.faceOverrides.delete(faceIndex);
+      changed = true;
+    }
+    if (changed) this.rebuildFaceGroups(body);
+  }
+
+  /**
+   * Rebuild the mesh draw groups around the overridden faces.
+   *
+   * No groups exist until the first override, so an ordinary body keeps one
+   * draw call. Overrides split the index buffer into contiguous base runs plus
+   * one group per overridden face, giving the material array its materialIndex.
+   */
+  private rebuildFaceGroups(body: BodyRecord): void {
+    const geometry = body.mesh.geometry;
+    geometry.clearGroups();
+    if (body.faceOverrides.size === 0) {
+      body.mesh.material = body.material;
+      (geometry as THREE.BufferGeometry & { groupsNeedUpdate?: boolean }).groupsNeedUpdate =
+        true;
+      return;
+    }
+    const faceIndices = [...body.faceOverrides.keys()].sort((a, b) => a - b);
+    const materials: THREE.Material[] = [body.material];
+    const slots = new Map<number, number>();
+    for (const faceIndex of faceIndices) {
+      slots.set(faceIndex, materials.length);
+      materials.push(body.faceOverrides.get(faceIndex)!);
+    }
+    const ranges = body.mesh.userData.faceRanges as FaceRange[] | undefined;
+    if (ranges) {
+      let runStart = -1;
+      let runCount = 0;
+      const flush = (): void => {
+        if (runCount > 0) geometry.addGroup(runStart, runCount, 0);
+        runStart = -1;
+        runCount = 0;
+      };
+      ranges.forEach((range, faceIndex) => {
+        const slot = slots.get(faceIndex);
+        if (slot !== undefined) {
+          flush();
+          geometry.addGroup(range.start * 3, range.count * 3, slot);
+        } else {
+          if (runStart < 0) runStart = range.start * 3;
+          runCount += range.count * 3;
+        }
+      });
+      flush();
+    }
+    body.mesh.material = materials;
+    (geometry as THREE.BufferGeometry & { groupsNeedUpdate?: boolean }).groupsNeedUpdate =
+      true;
+  }
+
+  private applyLineAppearance(
+    body: BodyRecord,
+    edgeIndices: readonly number[],
+    color: string,
+    opacity: number,
+    key: string,
+  ): void {
+    const existing = body.appearanceVisuals.get(key);
+    if (existing) {
+      existing.dispose();
+      body.appearanceVisuals.delete(key);
+    }
+    const segments: number[] = [];
+    for (const edgeIndex of edgeIndices) {
+      const edge = body.data.edges[edgeIndex];
+      if (edge) segments.push(...polylineSegments(edge.points));
+    }
+    if (segments.length === 0) return;
+    const geometry = new LineSegmentsGeometry();
+    geometry.setPositions(segments);
+    const material = body.edgeMaterial.clone();
+    material.color.set(color);
+    material.opacity = this.palette.edgeOpacity * opacity;
+    material.transparent = material.opacity < 1;
+    material.clippingPlanes = this.clipPlanesForBody(body.id);
+    const lines = new LineSegments2(geometry, material);
+    lines.renderOrder = 4;
+    body.appearanceGroup.add(lines);
+    body.appearanceVisuals.set(key, {
+      object: lines,
+      dispose: () => {
+        body.appearanceGroup.remove(lines);
+        geometry.dispose();
+        material.dispose();
+      },
+    });
+  }
+
+  private applyVertexAppearance(
+    body: BodyRecord,
+    vertexIndex: number,
+    color: string,
+    opacity: number,
+    key: string,
+  ): void {
+    const existing = body.appearanceVisuals.get(key);
+    if (existing) {
+      existing.dispose();
+      body.appearanceVisuals.delete(key);
+    }
+    const vertex = body.data.vertices[vertexIndex];
+    if (!vertex) return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array(vertex.point), 3),
+    );
+    const material = this.vertexMaterial.clone();
+    material.color.set(color);
+    material.opacity = opacity;
+    material.transparent = opacity < 1;
+    material.clippingPlanes = this.clipPlanesForBody(body.id);
+    const points = new THREE.Points(geometry, material);
+    points.renderOrder = 4;
+    body.appearanceGroup.add(points);
+    body.appearanceVisuals.set(key, {
+      object: points,
+      dispose: () => {
+        body.appearanceGroup.remove(points);
+        geometry.dispose();
+        material.dispose();
+      },
+    });
+  }
+
+  /** Drop every per-element override of one body (node appearance wins). */
+  private clearBodyAppearance(body: BodyRecord): void {
+    this.clearFaceAppearance(body);
+    for (const visual of body.appearanceVisuals.values()) visual.dispose();
+    body.appearanceVisuals.clear();
+    for (const [key, entry] of [...this.pickAppearances]) {
+      if (entry.bodyId === body.id) this.pickAppearances.delete(key);
+    }
+    this.resetBodyEdgeAppearance(body);
+  }
+
+  /** Restore the node/palette edge look after a body override is dropped. */
+  private resetBodyEdgeAppearance(body: BodyRecord): void {
+    const color =
+      body.data.faces.length === 0
+        ? body.color
+        : `#${this.palette.edge.toString(16).padStart(6, '0')}`;
+    body.edgeMaterial.color.set(color);
+    body.edgeMaterial.opacity = this.palette.edgeOpacity * body.opacity;
+  }
+
+  /** Centre of the currently visible model, used to place standard planes. */
+  getSceneCenter(): Vec3 {
+    const bounds = this.computeBounds(true);
+    if (!bounds) return [0, 0, 0];
+    return [bounds.center.x, bounds.center.y, bounds.center.z];
+  }
+
+  private applyClipping(): void {
+    for (const bodyId of this.bodies.keys()) this.applyClippingToBody(bodyId);
+    // Shared hover/selection/marker materials have no per-body copy; apply
+    // the global planes so outlines and handles do not survive the cut.
+    const globalPlanes =
+      this.globalClipSpecs.length > 0 ? clipPlanesOf(this.globalClipSpecs) : null;
+    for (const material of [
+      this.vertexMaterial,
+      this.hoverFaceMaterial,
+      this.selectionFaceMaterial,
+      this.hoverBodyMaterial,
+      this.selectionBodyMaterial,
+      this.hoverEdgeMaterial,
+      this.selectionEdgeMaterial,
+      this.hoverBodyEdgeMaterial,
+      this.selectionBodyEdgeMaterial,
+    ]) {
+      material.clippingPlanes = globalPlanes;
+      material.needsUpdate = true;
+    }
+  }
+
+  /**
+   * Rebuild the material clipping planes of one body. Global and node planes
+   * are both half-space cuts; three.js discards the negative side of each
+   * plane, so reversing a spec flips its normal.
+   */
+  private clipPlanesForBody(bodyId: string): THREE.Plane[] | null {
+    const specs = [
+      ...this.globalClipSpecs,
+      ...(this.bodyClipSpecs.get(bodyId) ?? []),
+    ];
+    return specs.length > 0 ? clipPlanesOf(specs) : null;
+  }
+
+  private applyClippingToBody(bodyId: string): void {
+    const body = this.bodies.get(bodyId);
+    if (!body) return;
+    const planes = this.clipPlanesForBody(bodyId);
+    const apply = (material: THREE.Material | THREE.Material[] | undefined): void => {
+      if (!material) return;
+      if (Array.isArray(material)) {
+        material.forEach(apply);
+        return;
+      }
+      const target = material as THREE.Material & {
+        clippingPlanes?: THREE.Plane[] | null;
+      };
+      target.clippingPlanes = planes;
+      target.needsUpdate = true;
+    };
+    apply(body.material);
+    apply(body.edgeMaterial);
+    for (const material of body.faceOverrides.values()) apply(material);
+    body.appearanceGroup.traverse((object) => {
+      const material = (object as THREE.Mesh).material;
+      if (material) apply(material);
+    });
+  }
+
+  // ---------- stencil section caps ----------
+
+  private rebuildAllSectionCaps(): void {
+    for (const body of this.bodies.values()) this.rebuildSectionCaps(body);
+  }
+
+  private clearSectionCaps(body: BodyRecord): void {
+    for (const child of [...body.sectionGroup.children]) {
+      body.sectionGroup.remove(child);
+      if (child instanceof THREE.Mesh) {
+        if (child.geometry !== body.mesh.geometry) child.geometry.dispose();
+        const material = child.material;
+        if (Array.isArray(material)) material.forEach((entry) => entry.dispose());
+        else material.dispose();
+      }
+    }
+    body.sectionCapMaterials = [];
+  }
+
+  /**
+   * Rebuild the stencil/cap pass for a body.
+   *
+   * A clipped solid otherwise looks hollow because clipping only discards
+   * fragments. For every active half-space plane the body's clipped back and
+   * front faces are counted into the stencil, then a large quad lying on the
+   * plane is drawn where the stencil is non-zero. The quad is itself clipped by
+   * the other planes, so multi-plane cuts get overlapping caps. Each cap clears
+   * the stencil after rendering; per-body render-order ranges keep passes from
+   * interleaving.
+   */
+  private rebuildSectionCaps(body: BodyRecord): void {
+    this.clearSectionCaps(body);
+    if (body.data.faces.length === 0) return;
+    const specs = [
+      ...this.globalClipSpecs,
+      ...(this.bodyClipSpecs.get(body.id) ?? []),
+    ];
+    if (specs.length === 0) return;
+    const planes = clipPlanesOf(specs);
+    const size = Math.max(
+      1,
+      Math.hypot(
+        body.data.info.max[0] - body.data.info.min[0],
+        body.data.info.max[1] - body.data.info.min[1],
+        body.data.info.max[2] - body.data.info.min[2],
+      ) * 1.8,
+    );
+    const bodyCenter = new THREE.Vector3(...body.data.info.center);
+    const capColor = body.color;
+    specs.forEach((spec, index) => {
+      const plane = planes[index];
+      const keptNormal = new THREE.Vector3(...spec.normal).normalize();
+      if (spec.reversed) keptNormal.negate();
+      const origin = new THREE.Vector3(...spec.origin);
+      const offset = keptNormal.dot(bodyCenter.clone().sub(origin));
+      const capCenter = bodyCenter.clone().addScaledVector(keptNormal, -offset);
+      const order = body.sectionOrderBase + index * 3;
+
+      const stencilBase = {
+        colorWrite: false,
+        depthWrite: false,
+        depthTest: false,
+        stencilWrite: true,
+        stencilFunc: THREE.AlwaysStencilFunc,
+        clippingPlanes: planes,
+      };
+      const backMaterial = new THREE.MeshBasicMaterial({
+        ...stencilBase,
+        side: THREE.BackSide,
+        stencilFail: THREE.IncrementWrapStencilOp,
+        stencilZFail: THREE.IncrementWrapStencilOp,
+        stencilZPass: THREE.IncrementWrapStencilOp,
+      });
+      const frontMaterial = new THREE.MeshBasicMaterial({
+        ...stencilBase,
+        side: THREE.FrontSide,
+        stencilFail: THREE.DecrementWrapStencilOp,
+        stencilZFail: THREE.DecrementWrapStencilOp,
+        stencilZPass: THREE.DecrementWrapStencilOp,
+      });
+      const backFaces = new THREE.Mesh(body.mesh.geometry, backMaterial);
+      backFaces.renderOrder = order;
+      const frontFaces = new THREE.Mesh(body.mesh.geometry, frontMaterial);
+      frontFaces.renderOrder = order + 1;
+
+      const capGeometry = new THREE.PlaneGeometry(size, size);
+      const capMaterial = new THREE.MeshStandardMaterial({
+        color: capColor,
+        roughness: this.palette.bodyRoughness,
+        metalness: this.palette.bodyMetalness,
+        side: THREE.DoubleSide,
+        clippingPlanes: planes.filter((candidate) => candidate !== plane),
+        stencilWrite: true,
+        stencilRef: 0,
+        stencilFunc: THREE.NotEqualStencilFunc,
+        stencilFail: THREE.ReplaceStencilOp,
+        stencilZFail: THREE.ReplaceStencilOp,
+        stencilZPass: THREE.ReplaceStencilOp,
+      });
+      const cap = new THREE.Mesh(capGeometry, capMaterial);
+      cap.position.copy(capCenter);
+      cap.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 0, 1),
+        keptNormal,
+      );
+      cap.renderOrder = order + 2;
+      cap.onAfterRender = (renderer) => {
+        renderer.clearStencil();
+      };
+
+      body.sectionGroup.add(backFaces, frontFaces, cap);
+      body.sectionCapMaterials.push(capMaterial);
+    });
+  }
+
   /**
    * Arm the one-shot zoom-window gesture: the next left drag draws a rectangle
    * and zooms the camera so that rectangle fills the view. Arming again while
@@ -649,6 +1244,40 @@ export class Viewer {
     const up = new THREE.Vector3(...VIEW_UPS[name]);
     this.startTween(this.controls.target.clone(), this.camera.zoom, direction, up, 440);
     this.callbacks.onViewChange(name);
+  }
+
+  /**
+   * Roll the current view ±90° around the axis pointing out of the screen.
+   *
+   * The camera keeps its position (and therefore the view direction and
+   * zoom); only the up vector turns. `direction = -1` rotates counter-clockwise
+   * as seen by the viewer (left), `+1` clockwise (right). For the FRONT view
+   * this rotates around the FRONT plane's normal exactly as expected.
+   */
+  rotateViewQuarter(direction: 1 | -1): void {
+    const outward = this.camera.position
+      .clone()
+      .sub(this.controls.target)
+      .normalize();
+    const up = new THREE.Vector3()
+      .setFromMatrixColumn(this.camera.matrixWorld, 1)
+      .normalize();
+    if (up.lengthSq() < 1e-8) up.copy(this.camera.up).normalize();
+    // Positive rotation around the outward axis appears counter-clockwise
+    // from the viewer, hence the sign flip for the left button (-1).
+    const rotation = new THREE.Quaternion().setFromAxisAngle(
+      outward,
+      (-direction * Math.PI) / 2,
+    );
+    const toUp = up.applyQuaternion(rotation).normalize();
+    this.startTween(
+      this.controls.target.clone(),
+      this.camera.zoom,
+      outward,
+      toUp,
+      320,
+    );
+    this.callbacks.onViewChange(null);
   }
 
   /** Aim at any direction, including the 45° edge and corner axonometric views. */
@@ -679,6 +1308,10 @@ export class Viewer {
     for (const record of this.bodies.values()) {
       record.material.side = side;
       record.material.needsUpdate = true;
+      for (const material of record.faceOverrides.values()) {
+        material.side = side;
+        material.needsUpdate = true;
+      }
     }
   }
 
@@ -1017,11 +1650,23 @@ export class Viewer {
     vertexPoints.visible = showVertices;
     standalonePoints.visible = !showVertices && standalonePositions.length > 0;
 
+    const appearanceGroup = new THREE.Group();
+    appearanceGroup.renderOrder = 3;
+    const sectionGroup = new THREE.Group();
+
     const group = new THREE.Group();
-    group.add(mesh, baseEdges, vertexPoints, standalonePoints);
+    group.add(
+      mesh,
+      baseEdges,
+      vertexPoints,
+      standalonePoints,
+      appearanceGroup,
+      sectionGroup,
+    );
     this.scene.add(group);
 
-    this.bodies.set(bodyId, {
+    this.bodySequence += 1;
+    const record: BodyRecord = {
       id: bodyId,
       data: body,
       group,
@@ -1030,11 +1675,21 @@ export class Viewer {
       vertexPoints,
       standalonePoints,
       material,
+      faceOverrides: new Map(),
+      appearanceVisuals: new Map(),
+      appearanceGroup,
+      sectionGroup,
+      sectionCapMaterials: [],
+      sectionOrderBase: 1000 + this.bodySequence * 1000,
       edgeMaterial,
       color: `#${this.palette.body.toString(16).padStart(6, '0')}`,
       opacity: 1,
       visible: true,
-    });
+    };
+    this.bodies.set(bodyId, record);
+    sectionGroup.visible = this.renderMode === 'solid';
+    this.applyClippingToBody(bodyId);
+    this.rebuildSectionCaps(record);
   }
 
   private removeBody(bodyId: string, emit = true): void {
@@ -1055,15 +1710,21 @@ export class Viewer {
       if (emit) this.callbacks.onSelect(this.selections, 'programmatic');
     }
 
+    this.clearSectionCaps(body);
     this.scene.remove(body.group);
     body.mesh.geometry.dispose();
     body.material.dispose();
+    for (const material of body.faceOverrides.values()) material.dispose();
+    body.faceOverrides.clear();
+    for (const visual of body.appearanceVisuals.values()) visual.dispose();
+    body.appearanceVisuals.clear();
     body.baseEdgeGeometry.dispose();
     body.edgeMaterial.dispose();
     this.lineMaterials.delete(body.edgeMaterial);
     body.vertexPoints.geometry.dispose();
     body.standalonePoints.geometry.dispose();
     this.bodies.delete(bodyId);
+    this.bodyClipSpecs.delete(bodyId);
   }
 
   private updateVertexVisibility(): void {
@@ -1079,8 +1740,12 @@ export class Viewer {
   private applyRenderMode(): void {
     for (const body of this.bodies.values()) {
       body.material.wireframe = this.renderMode === 'triangles';
+      for (const material of body.faceOverrides.values()) {
+        material.wireframe = this.renderMode === 'triangles';
+      }
       body.mesh.visible =
         body.data.faces.length > 0 && this.renderMode !== 'wireframe';
+      body.sectionGroup.visible = this.renderMode === 'solid';
     }
   }
 

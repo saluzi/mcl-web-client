@@ -888,7 +888,8 @@ try {
       const session = requireSession(req, res);
       if (!session) return;
       if (
-        url.pathname === '/api/assistant/chat' &&
+        (url.pathname === '/api/assistant/chat' ||
+          url.pathname.startsWith('/api/assistant/questions')) &&
         session.user.permissions.download !== true
       ) {
         sendError(

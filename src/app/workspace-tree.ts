@@ -12,7 +12,7 @@ export const WORKSPACE_TREE_FORMAT = 'mcl-web-geometry-tree';
 export const WORKSPACE_TREE_VERSION = 1;
 export const WORKSPACE_FOLDER_MANIFEST = 'folder.json';
 
-export type WorkspaceNodeKind = 'geometry' | 'pm' | 'sketch';
+export type WorkspaceNodeKind = 'geometry' | 'pm' | 'sketch' | 'jsketch';
 
 export interface WorkspaceNodeDocument {
   format: typeof WORKSPACE_TREE_FORMAT;
@@ -76,7 +76,12 @@ function clampOpacity(value: unknown): number {
 }
 
 export function isWorkspaceNodeKind(value: unknown): value is WorkspaceNodeKind {
-  return value === 'geometry' || value === 'pm' || value === 'sketch';
+  return (
+    value === 'geometry' ||
+    value === 'pm' ||
+    value === 'sketch' ||
+    value === 'jsketch'
+  );
 }
 
 /** Serialise one non-folder node; reference nodes return null. */
