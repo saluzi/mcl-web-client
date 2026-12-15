@@ -49,6 +49,7 @@ import type {
   AssistShapesOptions,
 } from '../cad/assist-shapes';
 import { FloatingDialog } from './floating-dialog';
+import type { JsonValueDialogRequest } from './json-value-dialog';
 import { t, type MessageKey } from './i18n';
 import { icon } from './icons';
 import {
@@ -63,13 +64,17 @@ import {
   type PmReferenceSource,
 } from './pm-reference-list';
 import {
+  PmQuickFields,
+  type PmQuickFieldSection,
+} from './pm-quick-fields';
+import {
   PmVertexList,
   type PmVertexItem,
   type PmVertexRef,
   type PmVertexSource,
 } from './pm-vertex-list';
 
-export type PmSettingsView = 'visual' | 'source';
+export type PmSettingsView = 'quick' | 'visual' | 'source';
 export type PmSettingsVariant = 'basic' | 'advanced';
 /**
  * Which advanced side panels the dialog renders (chosen from the creator
@@ -135,6 +140,8 @@ export interface PmSettingsDialogOptions {
   variant?: PmSettingsVariant;
   /** Optional chrome overrides; default keys are restored on close. */
   labels?: PmSettingsDialogLabels;
+  /** Floating JSON editor used by the quick-edit tab's list/dictionary rows. */
+  openJsonValue?: (request: JsonValueDialogRequest) => void;
   /** Required for the creator/loader variant's three vertex source buttons. */
   vertexSources?: PmSettingsVertexSources;
   /** Required for the operator/writer variant's three shape source buttons. */
@@ -212,6 +219,16 @@ export class PmSettingsDialog {
   private readonly kickerHost = this.require<HTMLElement>('#pm-settings-kicker');
   private readonly hintHost = this.require<HTMLElement>('#pm-settings-hint');
   private readonly editorHost = this.require<HTMLElement>('#pm-settings-editor');
+  private readonly quickHost = this.require<HTMLElement>('#pm-settings-quick');
+  private readonly quickFields = new PmQuickFields(this.quickHost, {
+    openJsonValue: (request) => this.options?.openJsonValue?.(request),
+    onChange: () => this.quickChanged(),
+    onValidityChange: (valid) => {
+      this.quickInvalid = !valid;
+      this.renderStatus();
+      this.updateConfirmState();
+    },
+  });
   private readonly modelHost = this.require<HTMLElement>('#pm-settings-model');
   private readonly statusHost = this.require<HTMLElement>('#pm-settings-status');
   private readonly errorHost = this.require<HTMLElement>('#pm-settings-error');
@@ -295,6 +312,7 @@ export class PmSettingsDialog {
   private value: Record<string, unknown> = {};
   private contentError: string | null = null;
   private invalidJson = false;
+  private quickInvalid = false;
   private busy = false;
   private error: string | null = null;
   private returnFocus: HTMLElement | null = null;
@@ -308,7 +326,9 @@ export class PmSettingsDialog {
     for (const button of this.viewButtons) {
       button.addEventListener('click', () => {
         const view = button.dataset.pmSettingsView;
-        if (view === 'visual' || view === 'source') this.setView(view);
+        if (view === 'quick' || view === 'visual' || view === 'source') {
+          this.setView(view);
+        }
       });
     }
     for (const button of this.vertexSourceButtons) {
@@ -367,6 +387,9 @@ export class PmSettingsDialog {
       'keydown',
       (event) => {
         if (!this.isOpen || event.key !== 'Escape' || this.busy) return;
+        // The floating JSON value editor sits above this dialog and owns its
+        // own Escape handling.
+        if (document.querySelector('#json-value-modal.is-open')) return;
         event.preventDefault();
         event.stopPropagation();
         this.cancel();
@@ -448,9 +471,10 @@ export class PmSettingsDialog {
     this.variant = options.variant === 'advanced' ? 'advanced' : 'basic';
     this.applyChromeLabels();
     this.value = cloneJson(options.init.editorInit);
-    this.view = 'visual';
+    this.view = 'quick';
     this.contentError = null;
     this.invalidJson = false;
+    this.quickInvalid = false;
     this.busy = false;
     this.error = null;
     this.editorFailed = null;
@@ -467,6 +491,7 @@ export class PmSettingsDialog {
     this.floating.ensureFullyVisible();
     this.refreshTheme();
     this.applyEditorContent();
+    this.renderQuickView();
     this.refreshSubstitutions();
     void this.mountEditor();
     window.requestAnimationFrame(() => this.confirmButton.focus());
@@ -506,7 +531,7 @@ export class PmSettingsDialog {
     if (!this.isOpen || this.view === view || this.busy) return;
     // Carry the edited document across views without baking in the vertex
     // substitution: the list only replaces `coordinates` on output, so the
-    // user's own field value survives a visual/source round-trip.
+    // user's own field value survives a round-trip.
     const read = this.readEditorValue(false);
     if (read.error) {
       this.invalidJson = true;
@@ -516,10 +541,12 @@ export class PmSettingsDialog {
     }
     this.value = (read.value ?? {}) as Record<string, unknown>;
     this.view = view;
+    this.quickInvalid = false;
     this.invalidJson = false;
     this.contentError = null;
     this.error = null;
     this.renderChrome();
+    if (view === 'quick') this.renderQuickView();
     if (this.editor) {
       this.suppressChange = true;
       this.editor.updateProps({
@@ -530,7 +557,88 @@ export class PmSettingsDialog {
     }
     this.applyEditorMode();
     this.refreshSubstitutions();
-    if (this.editor) window.requestAnimationFrame(() => this.editor?.focus());
+    if (view === 'quick') {
+      const first = this.quickHost.querySelector<HTMLElement>(
+        'input, button:not([disabled])',
+      );
+      window.requestAnimationFrame(() => first?.focus());
+    } else {
+      if (this.editor) window.requestAnimationFrame(() => this.editor?.focus());
+    }
+  }
+
+  // ---------- quick-edit tab ----------
+
+  private renderQuickView(): void {
+    this.quickHost.hidden = this.view !== 'quick';
+    if (this.view !== 'quick') return;
+    this.quickFields.setSections(this.quickSections());
+  }
+
+  /**
+   * The settings dialog edits the whole `editor_init` template. Its quick tab
+   * therefore exposes every top-level key: objects become one section with a
+   * row per entry, scalars/arrays become a single typed row. Known PM fields
+   * keep their localized titles; unknown keys show their raw JSON name.
+   */
+  private quickSections(): PmQuickFieldSection[] {
+    // Only the first level gets friendly titles; nested record rows keep the
+    // raw field name so they stay unambiguous.
+    const labelKeys: Record<string, MessageKey> = {
+      name: 'pmQuickEdit.name',
+      use_vertexs_coordinates: 'pmQuickEdit.useVertexCoordinates',
+      coordinates: 'pmQuickEdit.rootCoordinates',
+      parameters: 'pmQuickEdit.parameters',
+      context: 'pmQuickEdit.context',
+      color: 'pmQuickEdit.color',
+      feature_properties: 'pmQuickEdit.featureProperties',
+      model_properties: 'pmQuickEdit.modelProperties',
+      model_global_param: 'pmQuickEdit.global',
+    };
+    return Object.keys(this.value).map((key) => {
+      const labelKey = labelKeys[key];
+      const base = {
+        id: key,
+        path: key,
+        ...(labelKey ? { labelKey } : { label: key }),
+      };
+      const value = this.value[key];
+      if (isRecord(value)) {
+        return {
+          ...base,
+          kind: 'record',
+          get: () =>
+            isRecord(this.value[key])
+              ? (this.value[key] as Record<string, unknown>)
+              : null,
+          set: (entryKey, entryValue) => {
+            const record = isRecord(this.value[key])
+              ? (this.value[key] as Record<string, unknown>)
+              : (this.value[key] = {});
+            record[entryKey] = cloneJson(entryValue);
+          },
+        } satisfies PmQuickFieldSection;
+      }
+      return {
+        ...base,
+        kind: 'value',
+        key,
+        get: () => this.value[key],
+        set: (next) => {
+          this.value[key] = cloneJson(next);
+        },
+      } satisfies PmQuickFieldSection;
+    });
+  }
+
+  private quickChanged(): void {
+    this.invalidJson = false;
+    this.contentError = null;
+    this.error = null;
+    this.renderStatus();
+    // `use_vertexs_coordinates` / assist flags are top-level quick fields; keep
+    // the side lists' substitution hints in sync with them.
+    this.refreshSubstitutions();
   }
 
   refreshLanguage(): void {
@@ -539,6 +647,7 @@ export class PmSettingsDialog {
     this.vertexList.refreshLanguage();
     this.shapeList.refreshLanguage();
     this.referenceList.refreshLanguage();
+    this.quickFields.refreshLanguage();
     this.applyChromeLabels();
     this.renderChrome();
   }
@@ -906,7 +1015,10 @@ export class PmSettingsDialog {
    * document so the flags themselves stay visible.
    */
   private readEditorValue(applyLists = true): { value?: unknown; error?: string } {
-    if (!this.editor) {
+    // The quick tab edits the same in-memory document and persists each field
+    // immediately, so it is authoritative while visible (the hidden JSON
+    // editor may still hold the content from the previous tab).
+    if (this.view === 'quick' || !this.editor) {
       return { value: applyLists ? this.applyAdvancedLists(this.value) : this.value };
     }
     const parsed = this.parseEditorContent(this.editor.get());
@@ -935,6 +1047,10 @@ export class PmSettingsDialog {
       button.tabIndex = active ? 0 : -1;
     }
     this.editorHost.classList.toggle('is-source', this.view === 'source');
+    this.editorHost.inert = this.view === 'quick';
+    this.quickHost.hidden = this.view !== 'quick';
+    this.dialog.classList.toggle('is-quick', this.view === 'quick');
+    if (this.view === 'quick') this.renderQuickView();
   }
 
   private renderModel(): void {
@@ -953,6 +1069,13 @@ export class PmSettingsDialog {
   }
 
   private renderStatus(): void {
+    if (this.view === 'quick') {
+      this.statusHost.textContent = this.quickInvalid
+        ? t('pmSettings.quickInvalid')
+        : t('pmSettings.quickStatus');
+      this.statusHost.classList.toggle('is-error', this.quickInvalid);
+      return;
+    }
     if (this.editorFailed) {
       this.statusHost.textContent = t('pmSettings.editorUnavailable');
       this.statusHost.classList.add('is-error');
@@ -985,8 +1108,12 @@ export class PmSettingsDialog {
   }
 
   private updateConfirmState(): void {
+    const blocked =
+      this.view === 'quick'
+        ? this.quickInvalid
+        : !this.editorReady || Boolean(this.editorFailed) || this.quickInvalid;
     this.confirmButton.disabled =
-      !this.isOpen || !this.editorReady || this.busy || Boolean(this.editorFailed);
+      !this.isOpen || this.busy || blocked;
     this.confirmButton.textContent = this.getConfirmLabel();
   }
 
@@ -1010,6 +1137,10 @@ export class PmSettingsDialog {
 
   private async confirm(): Promise<void> {
     if (!this.isOpen || this.busy || !this.options) return;
+    if (this.view === 'quick' && this.quickInvalid) {
+      this.renderStatus();
+      return;
+    }
     const options = this.options;
     const read = this.readEditorValue();
     if (read.error) {

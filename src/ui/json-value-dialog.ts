@@ -36,6 +36,8 @@ export interface JsonValueDialogRequest {
   value: unknown;
   /** Called with the parsed value when the user confirms. */
   onApply: (value: unknown) => void | Promise<void>;
+  /** Draw above an open modal editor (quick tabs inside the JSON dialogs). */
+  aboveModals?: boolean;
 }
 
 export class JsonValueDialog {
@@ -113,6 +115,7 @@ export class JsonValueDialog {
     this.busy = false;
     this.title.textContent = request.title;
     this.path.textContent = request.path;
+    this.modal.classList.toggle('is-above-modals', request.aboveModals === true);
     this.modal.classList.add('is-open');
     this.floating.attach();
     this.floating.ensureFullyVisible();
@@ -162,6 +165,7 @@ export class JsonValueDialog {
 
   private hide(): void {
     this.modal.classList.remove('is-open');
+    this.modal.classList.remove('is-above-modals');
     this.request = null;
     this.busy = false;
     this.applyError = null;

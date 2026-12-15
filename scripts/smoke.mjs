@@ -32,6 +32,22 @@ const page = await browser.newPage({
   colorScheme: 'light',
 });
 
+// Standard views live in one dropdown; open it before choosing an item.
+const selectView = async (view) => {
+  if (!(await page.locator('#view-menu').isVisible())) {
+    await page.click('#btn-view-mode');
+  }
+  await page.click(`[data-view="${view}"]`);
+};
+
+// PlaneGCS constraints also live in a dropdown.
+const applySketchConstraint = async (action) => {
+  if (!(await page.locator('#sketch-constraint-menu').isVisible())) {
+    await page.click('#btn-sketch-constraint');
+  }
+  await page.click(`[data-sketch-constraint="${action}"]`);
+};
+
 // This suite runs without the PM prototype service, but the app prefetches its
 // creator definitions at startup. Answer that one request locally so an
 // expected network failure does not fail the suite; `test:pm` exercises the
@@ -214,6 +230,49 @@ await page.goto(url, { waitUntil: 'domcontentloaded' });
 console.log('DOM ready');
 
 await step('kernel loads empty, then the suite seeds the sample script node', async () => {
+  const loadingIntro = await page.evaluate(() => {
+    const animation = document.querySelector('.loading-anim span');
+    const logo = document.querySelector('.loading-logo');
+    return {
+      animation: Boolean(animation),
+      animationName: animation ? getComputedStyle(animation).animationName : '',
+      logo: Boolean(logo),
+      logoSource: logo?.getAttribute('src') ?? '',
+    };
+  });
+  console.log('  loading intro:', loadingIntro);
+  if (
+    !loadingIntro.animation ||
+    loadingIntro.animationName !== 'loading-spin' ||
+    !loadingIntro.logo ||
+    !loadingIntro.logoSource.includes('logo.svg')
+  ) {
+    throw new Error('the loading overlay is missing its animation or logo');
+  }
+  const readyHandle = await page.waitForFunction(
+    () => {
+      const overlay = document.querySelector('#loading');
+      if (!overlay?.classList.contains('is-ready')) return false;
+      const logo = overlay.querySelector('.loading-logo');
+      const visibility = logo ? getComputedStyle(logo).visibility : 'hidden';
+      if (visibility !== 'visible') return false;
+      return {
+        ready: true,
+        logoVisible: true,
+        status: overlay.querySelector('#loading-status')?.textContent,
+      };
+    },
+    null,
+    { timeout: 120000, polling: 100 },
+  );
+  const loadingReady = await readyHandle.jsonValue();
+  console.log('  loading ready:', loadingReady);
+  if (
+    !loadingReady.ready ||
+    !['准备就绪', 'Ready'].includes(loadingReady.status ?? '')
+  ) {
+    throw new Error(`the loading logo was not revealed: ${JSON.stringify(loadingReady)}`);
+  }
   await page.waitForFunction(
     () =>
       !document.querySelector('#loading') ||
@@ -222,6 +281,19 @@ await step('kernel loads empty, then the suite seeds the sample script node', as
     { timeout: 120000 },
   );
   console.log('  loading overlay hidden');
+  const brand = await page.evaluate(() => {
+    const image = document.querySelector('.topbar-brand img');
+    return image
+      ? {
+          complete: image.complete,
+          naturalWidth: image.naturalWidth,
+          height: image.getBoundingClientRect().height,
+        }
+      : null;
+  });
+  if (!brand || !brand.complete || brand.naturalWidth === 0 || brand.height < 18) {
+    throw new Error(`the toolbar logo is missing or failed to load: ${JSON.stringify(brand)}`);
+  }
   await page.waitForFunction(
     () =>
       window.mcl_web.getTreeModel().roots().length === 0 &&
@@ -362,7 +434,7 @@ await step('merged top toolbar and modeling panels', async () => {
   if (state.views.join() !== 'iso,front,back,left,right,top,bottom') {
     throw new Error('view buttons are missing from the toolbar');
   }
-  if (state.renders.join() !== 'solid,wireframe,triangles') {
+  if (state.renders.join() !== 'solid,wireframe,triangles,no-edges') {
     throw new Error('display modes are missing from the toolbar');
   }
   if (state.grid !== 1) throw new Error('grid toggle is missing from the toolbar');
@@ -408,6 +480,80 @@ await step('merged top toolbar and modeling panels', async () => {
     throw new Error('pick tree category labels are not Chinese');
   }
   if (state.buttonsOut) throw new Error('toolbar overflows the viewport at 1440 px');
+});
+
+await step('toolbar view dropdown and collapse handle', async () => {
+  await page.click('#btn-view-mode');
+  const openMenu = await page.evaluate(() => ({
+    open: window.mcl_web.isViewMenuOpen(),
+    expanded: document.querySelector('#btn-view-mode')?.getAttribute('aria-expanded'),
+    items: [...document.querySelectorAll('#view-menu [data-view]')].map((item) => ({
+      view: item.dataset.view,
+      role: item.getAttribute('role'),
+      checked: item.getAttribute('aria-checked'),
+    })),
+  }));
+  if (!openMenu.open || openMenu.expanded !== 'true') {
+    throw new Error('the view dropdown did not open');
+  }
+  if (openMenu.items.length !== 7 || openMenu.items.some((item) => item.role !== 'menuitemradio')) {
+    throw new Error(`view menu entries are wrong: ${JSON.stringify(openMenu.items)}`);
+  }
+  await page.click('[data-view="front"]');
+  await wait(620);
+  const selected = await page.evaluate(() => ({
+    open: window.mcl_web.isViewMenuOpen(),
+    label: document.querySelector('#view-mode-label')?.textContent,
+    active: [...document.querySelectorAll('#view-menu [data-view].is-active')].map(
+      (item) => item.dataset.view,
+    ),
+    checked: document.querySelector('[data-view="front"]')?.getAttribute('aria-checked'),
+  }));
+  if (selected.open || selected.label !== '前' || selected.active.join() !== 'front') {
+    throw new Error(`view dropdown selection is wrong: ${JSON.stringify(selected)}`);
+  }
+  if (selected.checked !== 'true') throw new Error('selected view is not marked checked');
+  await selectView('iso');
+
+  await page.click('#btn-topbar-toggle');
+  await wait(420);
+  const collapsed = await page.evaluate(() => {
+    const topbar = document.querySelector('#topbar');
+    return {
+      open: window.mcl_web.isTopbarOpen(),
+      collapsed: topbar?.classList.contains('is-collapsed'),
+      inert: topbar?.inert,
+      ariaHidden: topbar?.getAttribute('aria-hidden'),
+      expanded: document.querySelector('#btn-topbar-toggle')?.getAttribute('aria-expanded'),
+      stored: localStorage.getItem('mcl_web_topbar_open'),
+      dataset: document.documentElement.dataset.topbar,
+      opacity: getComputedStyle(topbar).opacity,
+    };
+  });
+  console.log('  collapsed toolbar:', collapsed);
+  if (
+    collapsed.open ||
+    !collapsed.collapsed ||
+    !collapsed.inert ||
+    collapsed.ariaHidden !== 'true' ||
+    collapsed.expanded !== 'false' ||
+    collapsed.stored !== '0' ||
+    collapsed.dataset !== 'closed' ||
+    Number(collapsed.opacity) > 0.01
+  ) {
+    throw new Error(`toolbar did not collapse: ${JSON.stringify(collapsed)}`);
+  }
+  await page.click('#btn-topbar-toggle');
+  await wait(650);
+  const expanded = await page.evaluate(() => ({
+    open: window.mcl_web.isTopbarOpen(),
+    collapsed: document.querySelector('#topbar')?.classList.contains('is-collapsed'),
+    stored: localStorage.getItem('mcl_web_topbar_open'),
+    opacity: getComputedStyle(document.querySelector('#topbar')).opacity,
+  }));
+  if (!expanded.open || expanded.collapsed || expanded.stored !== '1' || Number(expanded.opacity) < 0.9) {
+    throw new Error(`toolbar did not expand: ${JSON.stringify(expanded)}`);
+  }
 });
 
 await step('dock panels are tabs and the active tab is remembered', async () => {
@@ -1008,6 +1154,178 @@ await step('resizable left, right and bottom sidebars', async () => {
   }
 });
 
+
+await step('dock tabs detach into movable floating panels and dock back', async () => {
+  await page.evaluate(() => window.mcl_web.getDocks().activatePanel('scene'));
+  await wait(180);
+  const tab = page.locator('#dock-bottom [data-dock-tab="scene"]');
+  const tabBox = await tab.boundingBox();
+  if (!tabBox) throw new Error('scene tab is not visible');
+  await page.mouse.move(tabBox.x + tabBox.width / 2, tabBox.y + tabBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    tabBox.x + tabBox.width / 2 + 150,
+    tabBox.y + tabBox.height / 2 - 80,
+    { steps: 8 },
+  );
+  await page.mouse.up();
+  await page.waitForFunction(
+    () => window.mcl_web.getDocks().isPanelFloating('scene'),
+    null,
+    { timeout: 5000 },
+  );
+  const floated = await page.evaluate(() => {
+    const host = document.querySelector('#dock-float-scene');
+    const panel = window.mcl_web.getDocks().getPanel('scene');
+    const rect = host?.getBoundingClientRect();
+    return {
+      floating: window.mcl_web.getDocks().isPanelFloating('scene'),
+      tabInDock: Boolean(document.querySelector('#dock-bottom [data-dock-tab="scene"]')),
+      host: Boolean(host),
+      resize: host ? getComputedStyle(host).resize : '',
+      title: host?.querySelector('.dock-float-title')?.textContent,
+      panelInFloat: panel?.element.parentElement?.classList.contains('dock-float-body') ?? false,
+      rect: rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null,
+      stored: localStorage.getItem('mcl_web_dock_floats') ?? '',
+      active: window.mcl_web.getDocks().getActivePanel('bottom', 'secondary')?.id ?? null,
+    };
+  });
+  console.log('  floating scene:', floated);
+  if (
+    !floated.floating ||
+    floated.tabInDock ||
+    !floated.host ||
+    floated.resize !== 'both' ||
+    floated.title !== '场景' ||
+    !floated.panelInFloat ||
+    !floated.stored.includes('"scene"') ||
+    floated.active === 'scene'
+  ) {
+    throw new Error(`scene panel did not float correctly: ${JSON.stringify(floated)}`);
+  }
+  if (!floated.rect || floated.rect.width < 200 || floated.rect.height < 150) {
+    throw new Error(`floating panel has no usable size: ${JSON.stringify(floated.rect)}`);
+  }
+
+  // The window header is a drag handle.
+  const head = page.locator('#dock-float-scene .dock-float-head');
+  const headBox = await head.boundingBox();
+  if (!headBox) throw new Error('floating panel header is missing');
+  await page.mouse.move(headBox.x + 28, headBox.y + headBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(headBox.x + 108, headBox.y + headBox.height / 2 + 55, {
+    steps: 8,
+  });
+  await page.mouse.up();
+  await wait(180);
+  const moved = await page.evaluate(() => {
+    const rect = document.querySelector('#dock-float-scene')?.getBoundingClientRect();
+    return rect ? { left: rect.left, top: rect.top } : null;
+  });
+  if (
+    !moved ||
+    Math.abs(moved.left - floated.rect.left) < 30 ||
+    Math.abs(moved.top - floated.rect.top) < 20
+  ) {
+    throw new Error(`floating panel did not move: ${JSON.stringify(moved)}`);
+  }
+
+  // The bottom-right corner is a native CSS resize grip.
+  await page.evaluate(() =>
+    window.mcl_web.getDocks().floatPanel('geometry', {
+      left: 220,
+      top: 150,
+      width: 400,
+      height: 300,
+    }),
+  );
+  await page.waitForFunction(
+    () => window.mcl_web.getDocks().isPanelFloating('geometry'),
+    null,
+    { timeout: 5000 },
+  );
+  const beforeResize = await page.evaluate(() => {
+    const rect = document.querySelector('#dock-float-geometry')?.getBoundingClientRect();
+    return rect ? { width: rect.width, height: rect.height } : null;
+  });
+  if (!beforeResize) throw new Error('geometry float window is missing');
+  const geometryRect = await page
+    .locator('#dock-float-geometry')
+    .boundingBox();
+  if (!geometryRect) throw new Error('geometry float geometry is unavailable');
+  await page.mouse.move(
+    geometryRect.x + geometryRect.width - 4,
+    geometryRect.y + geometryRect.height - 4,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    geometryRect.x + geometryRect.width + 56,
+    geometryRect.y + geometryRect.height + 36,
+    { steps: 8 },
+  );
+  await page.mouse.up();
+  await wait(180);
+  const afterResize = await page.evaluate(() => {
+    const rect = document.querySelector('#dock-float-geometry')?.getBoundingClientRect();
+    return rect ? { width: rect.width, height: rect.height } : null;
+  });
+  console.log('  float resize:', beforeResize, afterResize);
+  if (
+    !afterResize ||
+    afterResize.width < beforeResize.width + 25 ||
+    afterResize.height < beforeResize.height + 15
+  ) {
+    throw new Error(
+      `floating panel did not resize: ${JSON.stringify({ beforeResize, afterResize })}`,
+    );
+  }
+  await page.click('#dock-float-geometry .dock-float-dock');
+  await page.waitForFunction(
+    () => !window.mcl_web.getDocks().isPanelFloating('geometry'),
+    null,
+    { timeout: 5000 },
+  );
+
+  // Other sides use the same mechanism; float and dock them programmatically.
+  for (const id of ['geometry', 'inspector']) {
+    await page.evaluate((panelId) => window.mcl_web.getDocks().floatPanel(panelId), id);
+    await page.waitForFunction(
+      (panelId) => window.mcl_web.getDocks().isPanelFloating(panelId),
+      id,
+      { timeout: 5000 },
+    );
+    await page.click(`#dock-float-${id} .dock-float-dock`);
+    await page.waitForFunction(
+      (panelId) => !window.mcl_web.getDocks().isPanelFloating(panelId),
+      id,
+      { timeout: 5000 },
+    );
+  }
+
+  await page.click('#dock-float-scene .dock-float-dock');
+  await page.waitForFunction(
+    () => !window.mcl_web.getDocks().isPanelFloating('scene'),
+    null,
+    { timeout: 5000 },
+  );
+  const restored = await page.evaluate(() => ({
+    tabInDock: Boolean(document.querySelector('#dock-bottom [data-dock-tab="scene"]')),
+    host: Boolean(document.querySelector('#dock-float-scene')),
+    active: window.mcl_web.getDocks().getActivePanel('bottom', 'secondary')?.id ?? null,
+    stored: localStorage.getItem('mcl_web_dock_floats') ?? '',
+    docked: Boolean(document.querySelector('#dock-bottom .dock-panels [data-panel-id="scene"]')),
+  }));
+  if (
+    !restored.tabInDock ||
+    restored.host ||
+    restored.active !== 'scene' ||
+    restored.stored.includes('"scene"') ||
+    !restored.docked
+  ) {
+    throw new Error(`panel did not return to the dock: ${JSON.stringify(restored)}`);
+  }
+});
+
 await step('log panel shows structured entries, filters and clears with confirmation', async () => {
   const logState = () =>
     page.evaluate(() => {
@@ -1269,6 +1587,98 @@ await step('script editor creates a geometry node', async () => {
   if (!redone.treeText.includes('测试块')) throw new Error('redo did not restore the node');
   if (redone.primitiveRows !== 2) throw new Error('redo did not restore the primitive list');
   await page.screenshot({ path: `${OUT}/02-node-created.png` });
+});
+
+await step('primitive panel exports single, multiple and compound files', async () => {
+  await page.evaluate(() => window.mcl_web.getDocks().activatePanel('primitives'));
+  await wait(250);
+  const rows = page.locator('#primitive-list .primitive-row');
+  if ((await rows.count()) !== 2) throw new Error('expected two primitive rows');
+  await rows.nth(0).click();
+  await rows.nth(1).click({ modifiers: ['Control'] });
+  const selected = await page.evaluate(
+    () => document.querySelectorAll('#primitive-list .primitive-row.is-active').length,
+  );
+  if (selected !== 2) throw new Error('primitive multi-selection did not apply');
+
+  await rows.nth(0).click({ button: 'right' });
+  await page.waitForFunction(() => window.mcl_web.isPrimitiveMenuOpen(), null, {
+    timeout: 5000,
+  });
+  const menu = await page.evaluate(() =>
+    [...document.querySelectorAll('.context-menu [data-context-item]')].map((item) => ({
+      id: item.dataset.contextItem,
+      label: item.textContent?.trim(),
+      disabled: item.disabled,
+    })),
+  );
+  console.log('  primitive menu:', menu);
+  if (
+    menu.map((item) => item.id).join() !==
+    'primitive-export,primitive-export-compound'
+  ) {
+    throw new Error(`unexpected primitive context menu: ${JSON.stringify(menu)}`);
+  }
+  if (menu.some((item) => item.disabled)) {
+    throw new Error('both export actions should be enabled for a multi-selection');
+  }
+
+  const downloads = [];
+  const onDownload = (download) => downloads.push(download);
+  page.on('download', onDownload);
+
+  await page.click('.context-menu [data-context-item="primitive-export"]');
+  await page.waitForFunction(
+    () => window.mcl_web.getExportFormatDialog().isOpen,
+    null,
+    { timeout: 5000 },
+  );
+  const formats = await page.evaluate(() =>
+    [...document.querySelectorAll('#export-format-dialog [data-export-format]')].map(
+      (button) => button.dataset.exportFormat,
+    ),
+  );
+  if (formats.join() !== 'brep,step,iges,stl') {
+    throw new Error(`format chooser is incomplete: ${formats.join()}`);
+  }
+  await page.click('#export-format-dialog [data-export-format="step"]');
+  await page.waitForFunction(() => !window.mcl_web.getExportFormatDialog().isOpen, null, {
+    timeout: 5000,
+  });
+  const deadline = Date.now() + 5000;
+  while (downloads.length < 2 && Date.now() < deadline) await wait(100);
+  if (downloads.length !== 2) {
+    throw new Error(`separate export produced ${downloads.length} download(s)`);
+  }
+  const names = downloads.map((download) => download.suggestedFilename());
+  console.log('  primitive downloads:', names);
+  if (names.some((name) => !name.endsWith('.step'))) {
+    throw new Error(`separate export names are wrong: ${names.join()}`);
+  }
+
+  await rows.nth(0).click({ button: 'right' });
+  await page.waitForFunction(() => window.mcl_web.isPrimitiveMenuOpen(), null, {
+    timeout: 5000,
+  });
+  await page.click('.context-menu [data-context-item="primitive-export-compound"]');
+  await page.waitForFunction(
+    () => window.mcl_web.getExportFormatDialog().isOpen,
+    null,
+    { timeout: 5000 },
+  );
+  await page.click('#export-format-dialog [data-export-format="brep"]');
+  const compoundDeadline = Date.now() + 5000;
+  while (downloads.length < 3 && Date.now() < compoundDeadline) await wait(100);
+  if (downloads.length !== 3) {
+    throw new Error(`compound export produced ${downloads.length - 2} download(s)`);
+  }
+  const compoundName = downloads[2].suggestedFilename();
+  console.log('  compound download:', compoundName);
+  if (!compoundName.includes('-compound.brep')) {
+    throw new Error(`compound export file name is wrong: ${compoundName}`);
+  }
+  page.off('download', onDownload);
+  await page.evaluate(() => window.mcl_web.getDocks().activatePanel('geometry'));
 });
 
 await step('editing a node script reloads its primitives', async () => {
@@ -2001,7 +2411,7 @@ const settleCamera = async () => {
 await step('standard views and fit', async () => {
   await clearInspection();
   for (const view of ['front', 'top', 'right']) {
-    await page.click(`[data-view="${view}"]`);
+    await selectView(view);
     await wait(620);
     const active = await page.locator(`[data-view="${view}"]`).evaluate((el) =>
       el.classList.contains('is-active'),
@@ -2015,7 +2425,7 @@ await step('standard views and fit', async () => {
   });
   console.log('  right view direction:', direction);
   if (Math.abs(direction[0] - 1) > 0.01) throw new Error('camera not on +X');
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await wait(620);
   await page.click('#btn-fit');
   await wait(600);
@@ -2127,32 +2537,73 @@ const displayState = () =>
       wireframe: body.material.wireframe,
       visible: body.mesh.visible,
       groupVisible: body.group.visible,
+      baseEdges: body.baseEdges?.visible ?? null,
+      triangleEdges: body.triangleEdges?.visible ?? null,
+      triangleVertices:
+        body.triangleEdges?.geometry.getAttribute('position')?.count ?? 0,
       active: [...document.querySelectorAll('[data-render]')]
         .filter((el) => el.classList.contains('is-active'))
         .map((el) => el.dataset.render),
+      activeLabel: document.querySelector('#render-mode-label')?.textContent,
+      menuOpen: !document.querySelector('#render-menu')?.hasAttribute('hidden'),
     };
   });
 
+const selectRenderMode = async (mode) => {
+  const open = await page.evaluate(() => window.mcl_web.isRenderMenuOpen());
+  if (!open) await page.click('#btn-render-mode');
+  await page.click(`#render-menu [data-render="${mode}"]`);
+  await page.waitForFunction(
+    (m) =>
+      !window.mcl_web.isRenderMenuOpen() &&
+      document
+        .querySelector(`#render-menu [data-render="${m}"]`)
+        ?.classList.contains('is-active'),
+    mode,
+    { timeout: 5000 },
+  );
+  await wait(300);
+};
+
 await step('display modes', async () => {
-  await page.click('[data-render="wireframe"]');
-  await wait(800);
+  await page.click('#btn-render-mode');
+  const openState = await displayState();
+  if (!openState.menuOpen) throw new Error('display-mode dropdown did not open');
+  await page.keyboard.press('Escape');
+
+  await selectRenderMode('wireframe');
   let state = await displayState();
   console.log('  wireframe:', state);
   if (state.wireframe || state.visible) throw new Error('wireframe mode still draws surfaces');
+  if (!state.baseEdges) throw new Error('wireframe mode hides the B-Rep edges');
   if (state.active.join() !== 'wireframe') throw new Error('wireframe button not active');
+  if (state.activeLabel !== '线框') throw new Error('wireframe trigger label not updated');
   await clearInspection();
   await page.screenshot({ path: `${OUT}/12-wireframe.png` });
 
-  await page.click('[data-render="triangles"]');
-  await wait(800);
+  await selectRenderMode('triangles');
   state = await displayState();
   console.log('  triangles:', state);
-  if (!state.wireframe || !state.visible) throw new Error('triangle mode not applied');
+  if (state.wireframe || !state.visible) throw new Error('triangle mode did not draw surfaces');
+  if (state.baseEdges) throw new Error('triangle mode still draws B-Rep edges');
+  if (!state.triangleEdges || state.triangleVertices === 0) {
+    throw new Error('triangle edge overlay is missing');
+  }
   if (state.active.join() !== 'triangles') throw new Error('triangles button not active');
   await page.screenshot({ path: `${OUT}/13-triangles.png` });
 
+  await selectRenderMode('no-edges');
+  state = await displayState();
+  console.log('  edge-free:', state);
+  if (state.wireframe || !state.visible) throw new Error('edge-free mode did not draw surfaces');
+  if (state.baseEdges || state.triangleEdges) {
+    throw new Error('edge-free mode still draws edges');
+  }
+  if (state.active.join() !== 'no-edges') throw new Error('edge-free button not active');
+  await page.screenshot({ path: `${OUT}/13b-edge-free.png` });
+
   // Surfaces are hidden in wireframe mode, but picking must still work.
-  await page.click('[data-render="wireframe"]');
+  await selectRenderMode('wireframe');
   await selectPickMode('face');
   await wait(250);
   await clearInspection();
@@ -2172,13 +2623,216 @@ await step('display modes', async () => {
     throw new Error('edge picking failed while surfaces are hidden');
   }
 
-  await page.click('[data-render="solid"]');
-  await wait(300);
+  await selectRenderMode('solid');
   state = await displayState();
-  if (state.wireframe || !state.visible || state.active.join() !== 'solid') {
+  if (state.wireframe || !state.visible || !state.baseEdges || state.active.join() !== 'solid') {
     throw new Error('solid mode was not restored');
   }
   await clearInspection();
+});
+
+const selectOutput = async (action) => {
+  if (!(await page.evaluate(() => window.mcl_web.isOutputMenuOpen()))) {
+    await page.click('#btn-output');
+  }
+  await page.click(`#output-menu [data-output="${action}"]`);
+};
+
+await step('snapshots', async () => {
+  const selected = await page.evaluate(() => {
+    const app = window.mcl_web;
+    const root = app.getTreeModel().roots()[0];
+    if (root) app.applyNodeSelection([root.id]);
+    app.renderPanels();
+    return { id: root?.id ?? null, bodies: app.getBodies().size };
+  });
+  if (!selected.id || selected.bodies === 0) {
+    throw new Error('snapshot test needs a geometry node with bodies');
+  }
+  await wait(350);
+  await page.click('#btn-output');
+  if (!(await page.evaluate(() => window.mcl_web.isOutputMenuOpen()))) {
+    throw new Error('snapshot/drawing output dropdown did not open');
+  }
+  await page.keyboard.press('Escape');
+
+  const [modelDownload] = await Promise.all([
+    page.waitForEvent('download', { timeout: 40000 }),
+    selectOutput('model'),
+  ]);
+  const modelPath = await modelDownload.path();
+  if (!modelPath) throw new Error('model snapshot produced no file');
+  const modelData = await readFile(modelPath);
+  if (modelData.subarray(1, 4).toString() !== 'PNG') {
+    throw new Error('model snapshot is not a PNG');
+  }
+  const modelWidth = modelData.readUInt32BE(16);
+  const modelHeight = modelData.readUInt32BE(20);
+  console.log('  model snapshot:', modelDownload.suggestedFilename(), modelWidth, modelHeight);
+  if (modelWidth < 2000 || modelHeight !== modelWidth) {
+    throw new Error('model snapshot is not a square four-view grid');
+  }
+  if (!modelDownload.suggestedFilename().includes('-views-')) {
+    throw new Error('model snapshot file name is not descriptive');
+  }
+
+  const [screenDownload] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    selectOutput('screen'),
+  ]);
+  const screenPath = await screenDownload.path();
+  if (!screenPath) throw new Error('full-screen snapshot produced no file');
+  const screenData = await readFile(screenPath);
+  if (screenData.subarray(1, 4).toString() !== 'PNG') {
+    throw new Error('full-screen snapshot is not a PNG');
+  }
+  console.log(
+    '  full-screen snapshot:',
+    screenDownload.suggestedFilename(),
+    screenData.readUInt32BE(16),
+    screenData.readUInt32BE(20),
+  );
+  if (screenData.length < 5000) throw new Error('full-screen snapshot is empty');
+});
+
+await step('engineering drawing generates SVG and DXF with an optional preview', async () => {
+  const node = await page.evaluate(() => {
+    const app = window.mcl_web;
+    const info = app
+      .getTreeModel()
+      .roots()
+      .find((candidate) => candidate.type === 'geometry');
+    if (!info) throw new Error('no geometry node for the drawing test');
+    app.applyNodeSelection([info.id]);
+    app.renderPanels();
+    return { id: info.id, name: info.name };
+  });
+  await wait(250);
+  await selectOutput('drawing');
+  await page.waitForFunction(
+    () => window.mcl_web.getDrawingDialog().isOpen,
+    null,
+    { timeout: 10000 },
+  );
+  let state = await page.evaluate(() => ({
+    stage: window.mcl_web.getDrawingDialog().getStage(),
+    selected: window.mcl_web.getDrawingDialog().getSelectedNodeIds(),
+  }));
+  console.log('  drawing selection:', state);
+  if (state.stage !== 'selection' || !state.selected.includes(node.id ?? '')) {
+    throw new Error(`drawing dialog did not start with the selected node: ${JSON.stringify(state)}`) ;
+  }
+  await page.click('#drawing-select-none');
+  if (!(await page.locator('#drawing-next').isDisabled())) {
+    throw new Error('drawing Next stayed enabled with no nodes selected');
+  }
+  await page.check(`#drawing-node-list input[data-drawing-node="${node.id}"]`);
+  if (await page.locator('#drawing-next').isDisabled()) {
+    throw new Error('drawing Next stayed disabled after selecting a node');
+  }
+  await page.click('#drawing-next');
+  await page.waitForFunction(
+    () => window.mcl_web.getDrawingDialog().getStage() === 'settings',
+    null,
+    { timeout: 5000 },
+  );
+  await page.uncheck('#drawing-preview');
+  await page.selectOption('#drawing-format', 'svg');
+  let [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 120000 }),
+    page.click('#drawing-generate'),
+  ]);
+  let path = await download.path();
+  if (!path) throw new Error('SVG drawing download produced no file');
+  let data = await readFile(path);
+  console.log('  drawing SVG:', download.suggestedFilename(), data.length);
+  if (!download.suggestedFilename().endsWith('.svg') || !data.toString().includes('<svg')) {
+    throw new Error('the drawing SVG was not generated');
+  }
+
+  await selectOutput('drawing');
+  await page.waitForFunction(
+    () => window.mcl_web.getDrawingDialog().isOpen,
+    null,
+    { timeout: 10000 },
+  );
+  await page.click('#drawing-next');
+  await page.selectOption('#drawing-format', 'dxf');
+  await page.check('#drawing-preview');
+  [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 120000 }),
+    page.click('#drawing-generate'),
+  ]);
+  path = await download.path();
+  if (!path) throw new Error('DXF drawing download produced no file');
+  data = await readFile(path);
+  console.log('  drawing DXF:', download.suggestedFilename(), data.length);
+  if (!download.suggestedFilename().endsWith('.dxf') || !data.toString().includes('SECTION')) {
+    throw new Error('the drawing DXF was not generated');
+  }
+  await page.waitForFunction(
+    () => window.mcl_web.getDrawingPreviewDialog().isOpen,
+    null,
+    { timeout: 10000 },
+  );
+  await page.waitForFunction(
+    () => {
+      const image = document.querySelector('#drawing-preview-image');
+      return Boolean(image && !image.hidden && image.naturalWidth > 0);
+    },
+    null,
+    { timeout: 10000 },
+  );
+  await wait(250);
+  const initialZoom = await page.evaluate(
+    () => window.mcl_web.getDrawingPreviewDialog().getZoom(),
+  );
+  await page.click('#drawing-preview-zoom-in');
+  await wait(120);
+  const zoomedIn = await page.evaluate(
+    () => window.mcl_web.getDrawingPreviewDialog().getZoom(),
+  );
+  if (!(zoomedIn > initialZoom)) {
+    throw new Error(`drawing preview did not zoom in: ${initialZoom} -> ${zoomedIn}`);
+  }
+  await page.click('#drawing-preview-fit');
+  await wait(120);
+  const fitted = await page.evaluate(
+    () => window.mcl_web.getDrawingPreviewDialog().getZoom(),
+  );
+  if (Math.abs(fitted - initialZoom) > 1) {
+    throw new Error(`drawing preview fit did not restore the fitted zoom: ${initialZoom} -> ${fitted}`);
+  }
+  const beforePan = await page.evaluate(
+    () => document.querySelector('#drawing-preview-image')?.style.transform,
+  );
+  const previewBox = await page.locator('#drawing-preview-canvas').boundingBox();
+  if (!previewBox) throw new Error('the drawing preview canvas has no bounds');
+  await page.mouse.move(previewBox.x + previewBox.width / 2, previewBox.y + previewBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(previewBox.x + previewBox.width / 2 + 40, previewBox.y + previewBox.height / 2 + 25);
+  await page.mouse.up();
+  const afterPan = await page.evaluate(
+    () => document.querySelector('#drawing-preview-image')?.style.transform,
+  );
+  if (beforePan === afterPan) {
+    throw new Error('dragging the drawing preview did not pan it');
+  }
+  await page.click('#drawing-preview-reset');
+  await wait(120);
+  const actualZoom = await page.evaluate(
+    () => window.mcl_web.getDrawingPreviewDialog().getZoom(),
+  );
+  if (Math.abs(actualZoom - 100) > 1) {
+    throw new Error(`drawing preview actual-size zoom is ${actualZoom}`);
+  }
+  await page.screenshot({ path: `${OUT}/drawing-preview.png` });
+  await page.click('#drawing-preview-close');
+  await page.waitForFunction(
+    () => !window.mcl_web.getDrawingPreviewDialog().isOpen,
+    null,
+    { timeout: 5000 },
+  );
 });
 
 await step('professional shading and grid toggle', async () => {
@@ -2289,7 +2943,7 @@ const cameraDirection = () =>
   });
 
 await step('view cube switches standard views', async () => {
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await waitForViewSettled('iso');
   let faces = await viewCubeFaces();
   console.log('  visible cube faces:', Object.keys(faces));
@@ -2320,7 +2974,7 @@ await step('view cube switches standard views', async () => {
     throw new Error('clicking the FRONT face did not select the front view');
   }
 
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await waitForViewSettled('iso');
   faces = await viewCubeFaces();
   await page.mouse.click(faces.top.x, faces.top.y);
@@ -2338,14 +2992,14 @@ await step('view cube switches standard views', async () => {
     throw new Error('clicking the TOP face did not select the top view');
   }
 
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await waitForViewSettled('iso');
   await page.click('#btn-fit');
   await wait(500);
 });
 
 await step('view cube edge and corner axonometric views', async () => {
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await waitForViewSettled('iso');
   const corner = await viewCubeFeaturePoint('front', 0.55, 0.55);
   if (!corner) throw new Error('could not locate the front-top-right cube corner');
@@ -2369,7 +3023,7 @@ await step('view cube edge and corner axonometric views', async () => {
   if (active !== 0) throw new Error('corner click kept a named view active');
   if (Math.abs(dot - 1) > 0.005) throw new Error('corner click did not reach the isometric view');
 
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await waitForViewSettled('iso');
   const edge = await viewCubeFeaturePoint('front', 0, 0.55);
   if (!edge) throw new Error('could not locate the front-top cube edge');
@@ -2387,7 +3041,7 @@ await step('view cube edge and corner axonometric views', async () => {
     throw new Error('edge click did not reach the 45-degree axonometric view');
   }
 
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await waitForViewSettled('iso');
   await page.click('#btn-fit');
   await wait(500);
@@ -2421,7 +3075,7 @@ await step('quarter-turn view rotation buttons', async () => {
   const roll = (before, after) =>
     dot(cross(before.up, after.up), before.direction);
 
-  await page.click('[data-view="front"]');
+  await selectView('front');
   await waitForViewSettled('front');
   const before = await frame();
 
@@ -2487,7 +3141,7 @@ await step('quarter-turn view rotation buttons', async () => {
     throw new Error('cube right rotation did not undo the left rotation');
   }
 
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await waitForViewSettled('iso');
   await page.click('#btn-fit');
   await wait(400);
@@ -2522,6 +3176,7 @@ await step('display section planes and per-element appearance', async () => {
             (child) => child.material?.stencilWrite === true,
           ),
         ),
+        capsVisible: record?.sectionGroup?.visible ?? null,
         pressed: document.querySelector('#btn-clip')?.getAttribute('aria-pressed'),
       };
     });
@@ -2562,6 +3217,26 @@ await step('display section planes and per-element appearance', async () => {
   ) {
     throw new Error(`global section was not applied: ${JSON.stringify(clip)}`);
   }
+  // The section-cap switch hides the stencil caps without removing the cut.
+  await page.evaluate(() => window.mcl_web.getDocks().activatePanel('settings'));
+  await page.waitForSelector('#section-caps-enabled', { state: 'visible' });
+  if (!(await page.isChecked('#section-caps-enabled'))) {
+    throw new Error('section caps should be enabled by default');
+  }
+  await page.uncheck('#section-caps-enabled');
+  await wait(150);
+  clip = await clipState();
+  if (clip.capsVisible !== false || clip.capPasses !== 3) {
+    throw new Error(`section caps were not hidden: ${JSON.stringify(clip)}`);
+  }
+  await page.check('#section-caps-enabled');
+  await wait(150);
+  clip = await clipState();
+  if (clip.capsVisible !== true) {
+    throw new Error(`section caps were not restored: ${JSON.stringify(clip)}`);
+  }
+  await page.evaluate(() => window.mcl_web.getDocks().activatePanel('geometry'));
+
   await page.click('#btn-clip');
   await wait(200);
   clip = await clipState();
@@ -2700,6 +3375,55 @@ await step('display section planes and per-element appearance', async () => {
     node.color = color;
     window.mcl_web.refreshBodyAppearance();
   }, { nodeId: sampleId, color: originalColor });
+
+  // Reference planes and origin triad, with their Settings switches.
+  await page.evaluate(() => window.mcl_web.getDocks().activatePanel('settings'));
+  await page.waitForSelector('#reference-planes-enabled', { state: 'visible' });
+  const referenceState = () =>
+    page.evaluate(() => ({
+      planes: window.mcl_web.viewer.isReferencePlanesVisible(),
+      axes: window.mcl_web.viewer.isOriginAxesVisible(),
+      planeChildren: window.mcl_web.viewer.referencePlanes.children.length,
+      axisChildren: window.mcl_web.viewer.originAxes.children.length,
+      labels: window.mcl_web.viewer.referenceLabels.children.length,
+      planesChecked: document.querySelector('#reference-planes-enabled')?.checked,
+      axesChecked: document.querySelector('#origin-axes-enabled')?.checked,
+      planesStored: localStorage.getItem('mcl_web_reference_planes'),
+      axesStored: localStorage.getItem('mcl_web_origin_axes'),
+    }));
+  let refs = await referenceState();
+  console.log('  reference helpers:', refs);
+  if (
+    !refs.planes ||
+    !refs.axes ||
+    refs.planeChildren !== 6 ||
+    refs.axisChildren !== 3 ||
+    refs.labels !== 3 ||
+    !refs.planesChecked ||
+    !refs.axesChecked
+  ) {
+    throw new Error(`reference helpers are not shown by default: ${JSON.stringify(refs)}`);
+  }
+  await page.uncheck('#reference-planes-enabled');
+  await wait(150);
+  refs = await referenceState();
+  if (refs.planes || refs.planesStored !== '0') {
+    throw new Error(`reference planes were not hidden: ${JSON.stringify(refs)}`);
+  }
+  await page.check('#reference-planes-enabled');
+  await page.uncheck('#origin-axes-enabled');
+  await wait(150);
+  refs = await referenceState();
+  if (refs.axes || refs.axesStored !== '0') {
+    throw new Error(`origin axes were not hidden: ${JSON.stringify(refs)}`);
+  }
+  await page.check('#origin-axes-enabled');
+  await wait(150);
+  refs = await referenceState();
+  if (!refs.planes || !refs.axes) {
+    throw new Error(`reference helpers were not restored: ${JSON.stringify(refs)}`);
+  }
+  await page.evaluate(() => window.mcl_web.getDocks().activatePanel('geometry'));
 });
 
 await step('view cube toggle and axis triad', async () => {
@@ -2867,7 +3591,7 @@ await step('CAD mouse navigation', async () => {
 
   // Trackball rotation must keep moving past the poles; OrbitControls used to
   // clamp after the first vertical drag and then stop responding.
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await wait(620);
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     before = await cameraState();
@@ -2894,7 +3618,7 @@ await step('CAD mouse navigation', async () => {
 
   // A standard top view swaps camera.up to +Y; horizontal dragging must still
   // orbit instead of being cancelled by the up-vector change.
-  await page.click('[data-view="top"]');
+  await selectView('top');
   await wait(650);
   before = await cameraState();
   await page.mouse.move(760, 430);
@@ -2908,7 +3632,7 @@ await step('CAD mouse navigation', async () => {
   }
 
   // Restore a known view for the screenshots that follow.
-  await page.click('[data-view="iso"]');
+  await selectView('iso');
   await wait(600);
   await page.click('#btn-fit');
   await wait(500);
@@ -2917,11 +3641,31 @@ await step('CAD mouse navigation', async () => {
 await step('theme switching', async () => {
   await page.click('[data-theme-mode="dark"]');
   await wait(500);
-  const dark = await page.evaluate(() => ({
-    theme: document.documentElement.dataset.theme,
-    mode: document.documentElement.dataset.themeMode,
-  }));
+  const dark = await page.evaluate(() => {
+    const scrollTargets = [
+      '#dock-left .settings-body',
+      '#dock-left .pm-services-body',
+      '#dock-bottom .log-list',
+      '#dock-right .inspector-body',
+    ];
+    return {
+      theme: document.documentElement.dataset.theme,
+      mode: document.documentElement.dataset.themeMode,
+      colorScheme: getComputedStyle(document.documentElement).colorScheme,
+      scrollbars: scrollTargets.map((selector) => ({
+        selector,
+        color: getComputedStyle(document.querySelector(selector)).scrollbarColor,
+      })),
+    };
+  });
+  console.log('  dark scrollbars:', dark.colorScheme, dark.scrollbars);
   if (dark.theme !== 'dark') throw new Error('dark theme not applied');
+  if (dark.colorScheme !== 'dark') {
+    throw new Error(`dark color-scheme not applied: ${dark.colorScheme}`);
+  }
+  if (dark.scrollbars.some((entry) => !entry.color || entry.color.startsWith('auto'))) {
+    throw new Error(`scrollbars are not themed in dark mode: ${JSON.stringify(dark.scrollbars)}`);
+  }
   await page.mouse.move(720, 60);
   await wait(250);
   await page.screenshot({ path: `${OUT}/08-dark.png` });
@@ -2973,6 +3717,8 @@ await step('English / Chinese interface switch', async () => {
       langCode: document.querySelector('#lang-code')?.textContent,
       modeLabel: document.querySelector('[data-mode="wire"] .tool-label')?.textContent,
       triggerLabel: document.querySelector('#pick-mode-label')?.textContent,
+      renderTriggerLabel: document.querySelector('#render-mode-label')?.textContent,
+      snapshotLabel: document.querySelector('#btn-output-model .tool-label')?.textContent,
       viewLabel: document.querySelector('[data-view="iso"] .tool-label')?.textContent,
       menuLabel: document.querySelector('#menu-trigger-file .tool-label')?.textContent,
       uploadLabel: document.querySelector('[data-menu-item="upload-source"] .menu-item-label')
@@ -2989,6 +3735,8 @@ await step('English / Chinese interface switch', async () => {
       tip: document.querySelector('[data-mode="face"]')?.dataset.tip,
       hint: document.querySelector('#hint-mode')?.textContent,
       cubeTitle: document.querySelector('#view-cube')?.getAttribute('title'),
+      settingsTimeoutHint: document.querySelector('#pm-timeout-hint')?.textContent ?? '',
+      settingsMemoryHint: document.querySelector('#kernel-memory-hint')?.textContent ?? '',
     }));
 
   if ((await languageState()).dataset !== 'zh') throw new Error('Chinese is not the default');
@@ -3006,6 +3754,14 @@ await step('English / Chinese interface switch', async () => {
   // The dropdown trigger follows the active mode's localized label.
   if (english.triggerLabel !== 'Edge') {
     throw new Error(`pick trigger label was not translated: ${english.triggerLabel}`);
+  }
+  if (english.renderTriggerLabel !== 'Solid' || english.snapshotLabel !== 'Model four views') {
+    throw new Error(
+      `display/snapshot labels were not translated: ${JSON.stringify({
+        render: english.renderTriggerLabel,
+        snapshot: english.snapshotLabel,
+      })}`,
+    );
   }
   if (english.menuLabel !== 'File' || english.uploadLabel !== 'Upload source…') {
     throw new Error('File menu labels were not translated');
@@ -3028,6 +3784,17 @@ await step('English / Chinese interface switch', async () => {
   if (!english.cubeTitle?.startsWith('View cube:')) {
     throw new Error('view cube title was not translated');
   }
+  if (
+    !english.settingsTimeoutHint.includes('Current response timeout') ||
+    !english.settingsMemoryHint.includes('Current pre-allocation target')
+  ) {
+    throw new Error(
+      `dynamic settings hints were not translated: ${JSON.stringify({
+        timeout: english.settingsTimeoutHint,
+        memory: english.settingsMemoryHint,
+      })}`,
+    );
+  }
   await page.mouse.move(700, 450);
   await wait(250);
   await page.screenshot({ path: `${OUT}/17-english.png` });
@@ -3038,8 +3805,19 @@ await step('English / Chinese interface switch', async () => {
   if (chinese.lang !== 'zh-CN' || chinese.dataset !== 'zh' || chinese.stored !== 'zh') {
     throw new Error('switching back to Chinese failed');
   }
-  if (chinese.modeLabel !== '线环' || chinese.inspectorHeading !== '属性') {
+  if (
+    chinese.modeLabel !== '线环' ||
+    chinese.renderTriggerLabel !== '实体' ||
+    chinese.snapshotLabel !== '模型四视图' ||
+    chinese.inspectorHeading !== '属性'
+  ) {
     throw new Error('Chinese labels were not restored');
+  }
+  if (
+    !chinese.settingsTimeoutHint.includes('当前响应超时') ||
+    !chinese.settingsMemoryHint.includes('当前预分配目标')
+  ) {
+    throw new Error('Chinese dynamic settings hints were not restored');
   }
 });
 
@@ -3072,6 +3850,12 @@ await step('settings tab edits the PM service address and auto-execute switch', 
       backfaceSides: [...window.mcl_web.viewer.bodies.values()].map(
         (record) => record.material.side,
       ),
+      sketchProjectionChecked:
+        document.querySelector('#sketch-high-precision-projection')?.checked ?? null,
+      sketchProjectionStored: localStorage.getItem(
+        'mcl_web_sketch_high_precision_projection',
+      ),
+      sketchProjectionMode: window.mcl_web.getSketchProjectionMode(),
     }));
 
   await activateDockTab('settings');
@@ -3112,6 +3896,15 @@ await step('settings tab edits the PM service address and auto-execute switch', 
     initial.backfaceStored !== null
   ) {
     throw new Error('back-face colour should default to off without a stored override');
+  }
+  if (
+    !initial.sketchProjectionChecked ||
+    initial.sketchProjectionStored !== null ||
+    initial.sketchProjectionMode !== 'smlib'
+  ) {
+    throw new Error(
+      `high-precision sketch projection should default to on: ${JSON.stringify(initial)}`,
+    );
   }
   if (
     initial.backfaceSides.length === 0 ||
@@ -3442,6 +4235,31 @@ await step('settings tab edits the PM service address and auto-execute switch', 
     backfaceOff.backfaceSides.some((side) => side !== 0)
   ) {
     throw new Error(`back-face colour did not turn off: ${JSON.stringify(backfaceOff)}`);
+  }
+
+  await page.uncheck('#sketch-high-precision-projection');
+  await wait(200);
+  const projectionOff = await readSettings();
+  if (
+    projectionOff.sketchProjectionChecked ||
+    projectionOff.sketchProjectionStored !== '0' ||
+    projectionOff.sketchProjectionMode !== 'mesh'
+  ) {
+    throw new Error(
+      `high-precision sketch projection did not turn off: ${JSON.stringify(projectionOff)}`,
+    );
+  }
+  await page.check('#sketch-high-precision-projection');
+  await wait(200);
+  const projectionOn = await readSettings();
+  if (
+    !projectionOn.sketchProjectionChecked ||
+    projectionOn.sketchProjectionStored !== '1' ||
+    projectionOn.sketchProjectionMode !== 'smlib'
+  ) {
+    throw new Error(
+      `high-precision sketch projection did not turn back on: ${JSON.stringify(projectionOn)}`,
+    );
   }
   await activateDockTab('geometry');
 });
@@ -4467,11 +5285,16 @@ await step('sketch nodes reopen interactively and generate PlanegcsScript PM nod
     const script = JSON.parse(node.script);
     const geometry = script.features?.[0]?.geometry;
     const document = JSON.parse(sketch.script);
+    const scriptValue = geometry?.parameters?.script;
     let embedded = null;
-    try {
-      embedded = JSON.parse(geometry?.parameters?.script ?? 'null');
-    } catch {
-      embedded = null;
+    if (typeof scriptValue === 'string') {
+      try {
+        embedded = JSON.parse(scriptValue);
+      } catch {
+        embedded = null;
+      }
+    } else if (scriptValue && typeof scriptValue === 'object') {
+      embedded = scriptValue;
     }
     return {
       id: node.id,
@@ -4488,9 +5311,15 @@ await step('sketch nodes reopen interactively and generate PlanegcsScript PM nod
       expected: document.primitives.length,
       hasPlane: Boolean(embedded?.plane),
       isArray: Array.isArray(embedded),
-      returnWire: geometry?.parameters?.return_wire,
-      edgeSort: geometry?.parameters?.edge_sort,
-      linearTolerance: geometry?.parameters?.linear_to_lerance,
+      scriptIsObject: Boolean(
+        scriptValue && typeof scriptValue === 'object' && !Array.isArray(scriptValue),
+      ),
+      returnPoints: geometry?.parameters?.return_points,
+      returnEdges: geometry?.parameters?.return_edges,
+      returnWires: geometry?.parameters?.return_wires,
+      returnClosedWires: geometry?.parameters?.return_closed_wires,
+      returnFaces: geometry?.parameters?.return_faces,
+      tolerance: geometry?.parameters?.tolerance,
     };
   }, id);
   console.log('  generated PM node:', pm);
@@ -4501,9 +5330,13 @@ await step('sketch nodes reopen interactively and generate PlanegcsScript PM nod
     !pm.same ||
     !pm.hasPlane ||
     pm.isArray ||
-    pm.returnWire !== true ||
-    pm.edgeSort !== true ||
-    pm.linearTolerance !== 0.000001 ||
+    !pm.scriptIsObject ||
+    pm.returnPoints !== false ||
+    pm.returnEdges !== true ||
+    pm.returnWires !== true ||
+    pm.returnClosedWires !== false ||
+    pm.returnFaces !== false ||
+    pm.tolerance !== 0.000001 ||
     pm.count !== pm.expected
   ) {
     throw new Error(`the PlanegcsScript PM node is wrong: ${JSON.stringify(pm)}`);
@@ -4575,9 +5408,8 @@ await step('sketch nodes reopen interactively and generate PlanegcsScript PM nod
         if (!node || node.type !== 'pm') return false;
         try {
           const script = JSON.parse(node.script);
-          const embedded = JSON.parse(
-            script.features?.[0]?.geometry?.parameters?.script ?? 'null',
-          );
+          const value = script.features?.[0]?.geometry?.parameters?.script;
+          const embedded = typeof value === 'string' ? JSON.parse(value) : value;
           return embedded?.primitives?.length === count;
         } catch {
           return false;
@@ -4592,9 +5424,9 @@ await step('sketch nodes reopen interactively and generate PlanegcsScript PM nod
       let length = null;
       try {
         const script = JSON.parse(node.script);
-        length = JSON.parse(
-          script.features?.[0]?.geometry?.parameters?.script ?? 'null',
-        )?.primitives?.length;
+        const value = script.features?.[0]?.geometry?.parameters?.script;
+        const embedded = typeof value === 'string' ? JSON.parse(value) : value;
+        length = embedded?.primitives?.length;
       } catch {
         length = null;
       }
@@ -4613,12 +5445,12 @@ await step('sketch nodes reopen interactively and generate PlanegcsScript PM nod
   const synced = await page.evaluate((nodeId) => {
     const node = window.mcl_web.getTreeModel().get(nodeId);
     const script = JSON.parse(node.script);
+    const value = script.features?.[0]?.geometry?.parameters?.script;
+    const embedded = typeof value === 'string' ? JSON.parse(value) : value;
     return {
       type: node.type,
       name: node.name,
-      primitives: JSON.parse(
-        script.features?.[0]?.geometry?.parameters?.script ?? 'null',
-      )?.primitives?.length,
+      primitives: embedded?.primitives?.length,
     };
   }, pm.id);
   console.log('  Planegcs sketch sync:', synced);
@@ -4851,7 +5683,12 @@ await step('projected model edges can be selected and projected into fixed geome
     return { info, screen, count: info.lines };
   });
   console.log('  projection:', projection);
-  if (!projection.info.lines || !projection.info.points || !projection.screen) {
+  if (
+    !projection.info.lines ||
+    !projection.info.points ||
+    !projection.screen ||
+    projection.info.source !== 'smlib'
+  ) {
     throw new Error(`the model was not projected into the sketch: ${JSON.stringify(projection)}`);
   }
   await page.click('[data-sketch-tool="select"]');
@@ -5303,7 +6140,7 @@ await step('constraint actions preserve already-valid geometry', async () => {
   await page.keyboard.down('Control');
   await page.mouse.click(before[1].screen.x, before[1].screen.y);
   await page.keyboard.up('Control');
-  await page.click('[data-sketch-constraint="parallel"]');
+  await applySketchConstraint('parallel');
   await page.waitForTimeout(800);
   const after = await page.evaluate(() => {
     const editor = window.mcl_web.getSketchEditor();
@@ -5351,7 +6188,7 @@ await step('constraint actions preserve already-valid geometry', async () => {
     };
   });
   await page.mouse.click(point.screen.x, point.screen.y);
-  await page.click('[data-sketch-constraint="fix"]');
+  await applySketchConstraint('fix');
   await page.waitForTimeout(800);
   const fixed = await page.evaluate((targetId) => {
     const doc = JSON.parse(window.mcl_web.getSketchEditor().getScript());
@@ -5454,6 +6291,41 @@ await step('sketch snapping finds line midpoints and circle quadrants', async ()
     Math.abs(quadrantPoint.y - circle.quadrant.y) > 1e-6
   ) {
     throw new Error(`circle quadrant snapping failed: ${JSON.stringify({ circle, quadrantPoint })}`);
+  }
+
+  // Arc quadrants use the same 0°/90°/180°/270° points, filtered by the arc span.
+  await page.click('[data-sketch-tool="arc"]');
+  await page.mouse.click(350, 250);
+  await page.mouse.click(400, 300);
+  await page.mouse.click(400, 200);
+  await page.waitForTimeout(500);
+  const arc = await page.evaluate(() => {
+    const editor = window.mcl_web.getSketchEditor();
+    const doc = JSON.parse(editor.getScript());
+    const entity = doc.primitives.find((primitive) => primitive.type === 'arc');
+    const center = doc.primitives.find((point) => point.id === entity.c_id);
+    const quadrant = { x: center.x + entity.radius, y: center.y };
+    return {
+      start: entity.start_angle,
+      end: entity.end_angle,
+      quadrant,
+      screen: editor.sketchToScreen(quadrant.x, quadrant.y),
+    };
+  });
+  await page.click('[data-sketch-tool="point"]');
+  await page.mouse.click(arc.screen.x - 2, arc.screen.y + 1);
+  await page.waitForTimeout(450);
+  const arcQuadrantPoint = await page.evaluate(() => {
+    const doc = JSON.parse(window.mcl_web.getSketchEditor().getScript());
+    return doc.primitives.filter((primitive) => primitive.type === 'point').at(-1);
+  });
+  console.log('  arc quadrant snap:', { arc, arcQuadrantPoint });
+  if (
+    !arcQuadrantPoint ||
+    Math.abs(arcQuadrantPoint.x - arc.quadrant.x) > 1e-6 ||
+    Math.abs(arcQuadrantPoint.y - arc.quadrant.y) > 1e-6
+  ) {
+    throw new Error(`arc quadrant snapping failed: ${JSON.stringify({ arc, arcQuadrantPoint })}`);
   }
   await page.click('#sketch-cancel');
   await page.waitForFunction(() => !window.mcl_web.getSketchEditor().isOpen(), null, {
@@ -5565,6 +6437,402 @@ await step('trim recognises a tangent circle contact and leaves an arc', async (
   await page.waitForFunction(() => !window.mcl_web.getSketchEditor().isOpen(), null, {
     timeout: 5000,
   });
+});
+
+await step('sketch new drawing tools create polygons, three-point circles, ellipses and arcs', async () => {
+  await closeSketchEditor();
+  await page.click('#btn-new-sketch');
+  await page.waitForFunction(
+    () => document.querySelector('#sketch-plane-modal')?.classList.contains('is-open'),
+    null,
+    { timeout: 5000 },
+  );
+  await page.click('#sketch-plane-confirm');
+  await page.waitForFunction(() => window.mcl_web.getSketchEditor().isOpen(), null, {
+    timeout: 10000,
+  });
+  const click = async (x, y) => {
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(150);
+  };
+
+  await page.click('[data-sketch-tool="polygon"]');
+  await page.fill('#sketch-polygon-sides', '6');
+  await click(450, 250);
+  await click(520, 250);
+  await page.waitForTimeout(500);
+
+  await page.click('[data-sketch-tool="circle3"]');
+  await click(750, 220);
+  await click(850, 220);
+  await click(800, 310);
+  await page.waitForTimeout(500);
+
+  await page.click('[data-sketch-tool="ellipse"]');
+  await click(950, 420);
+  await click(1050, 420);
+  await click(950, 370);
+  await page.waitForTimeout(500);
+
+  await page.click('[data-sketch-tool="ellipseArc"]');
+  await click(550, 470);
+  await click(650, 470);
+  await click(550, 420);
+  await click(650, 470);
+  await click(550, 520);
+  await page.waitForTimeout(700);
+
+  const state = await page.evaluate(() => {
+    const editor = window.mcl_web.getSketchEditor();
+    const document = JSON.parse(editor.getScript());
+    const primitives = document.primitives;
+    const ellipse = primitives.find((primitive) => primitive.type === 'ellipse');
+    const ellipseArc = primitives.find((primitive) => primitive.type === 'arc_of_ellipse');
+    return {
+      lines: primitives.filter((primitive) => primitive.type === 'line').length,
+      circles: primitives.filter((primitive) => primitive.type === 'circle').length,
+      ellipse,
+      ellipseArc,
+      equalLength: primitives.filter((primitive) => primitive.type === 'equal_length').length,
+      solver: editor.getSolverStatus(),
+      status: editor.getStatusText(),
+    };
+  });
+  console.log('  new sketch tools:', {
+    lines: state.lines,
+    circles: state.circles,
+    ellipse: state.ellipse && {
+      radmin: state.ellipse.radmin,
+      c: state.ellipse.c_id,
+      focus: state.ellipse.focus1_id,
+    },
+    ellipseArc: state.ellipseArc && {
+      radmin: state.ellipseArc.radmin,
+      start: state.ellipseArc.start_angle,
+      end: state.ellipseArc.end_angle,
+    },
+    equalLength: state.equalLength,
+    solver: state.solver,
+  });
+  if (state.lines < 6 || state.equalLength < 5) {
+    throw new Error('the regular polygon was not created with six equal sides');
+  }
+  if (state.circles < 1) throw new Error('the three-point circle was not created');
+  if (!state.ellipse || !state.ellipse.c_id || !state.ellipse.focus1_id || state.ellipse.radmin <= 0) {
+    throw new Error(`the ellipse is incomplete: ${JSON.stringify(state.ellipse)}`);
+  }
+  if (
+    !state.ellipseArc ||
+    !Number.isFinite(state.ellipseArc.start_angle) ||
+    !Number.isFinite(state.ellipseArc.end_angle)
+  ) {
+    throw new Error(`the elliptical arc is incomplete: ${JSON.stringify(state.ellipseArc)}`);
+  }
+  if (state.solver !== 'ok' || state.status) {
+    throw new Error(`new drawing tools did not solve cleanly: ${JSON.stringify(state)}`);
+  }
+  await page.screenshot({ path: `${OUT}/sketch-new-tools.png` });
+
+  await page.click('#sketch-finish');
+  await page.waitForFunction(() => !window.mcl_web.getSketchEditor().isOpen(), null, {
+    timeout: 30000,
+  });
+  await page.waitForFunction(
+    () => window.mcl_web.getTreeModel().roots().some((node) => node.type === 'sketch'),
+    null,
+    { timeout: 10000 },
+  );
+  const built = await page.evaluate(() => {
+    const node = window.mcl_web.getTreeModel().roots().find((item) => item.type === 'sketch');
+    const body = node?.bodyIds?.[0] ? window.mcl_web.getBodies().find((item) => item.info.id === node.bodyIds[0]) : null;
+    return {
+      bodyIds: node?.bodyIds ?? [],
+      edges: body?.info.edgeCount ?? 0,
+      faces: body?.info.faceCount ?? 0,
+    };
+  });
+  console.log('  new sketch body:', built);
+  if (built.bodyIds.length !== 1 || built.edges < 8 || built.faces !== 0) {
+    throw new Error(`new sketch geometry did not build a wire body: ${JSON.stringify(built)}`);
+  }
+});
+
+await step('sketch fillet and chamfer trim two selected lines', async () => {
+  await closeSketchEditor();
+  await page.click('#btn-new-sketch');
+  await page.waitForFunction(
+    () => document.querySelector('#sketch-plane-modal')?.classList.contains('is-open'),
+    null,
+    { timeout: 5000 },
+  );
+  await page.click('#sketch-plane-confirm');
+  await page.waitForFunction(() => window.mcl_web.getSketchEditor().isOpen(), null, {
+    timeout: 10000,
+  });
+  const click = async (x, y) => {
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(150);
+  };
+  const drawCorner = async (x, y) => {
+    await page.click('[data-sketch-tool="line"]');
+    await click(x, y);
+    await click(x + 250, y);
+    await page.click('[data-sketch-tool="line"]');
+    await click(x, y);
+    await click(x, y + 250);
+    await page.waitForTimeout(450);
+  };
+  const selectLastTwoLines = async () => {
+    const screens = await page.evaluate(() => {
+      const editor = window.mcl_web.getSketchEditor();
+      const document = JSON.parse(editor.getScript());
+      return document.primitives
+        .filter((primitive) => primitive.type === 'line')
+        .slice(-2)
+        .map((line) => {
+          const a = document.primitives.find((item) => item.id === line.p1_id);
+          const b = document.primitives.find((item) => item.id === line.p2_id);
+          return editor.sketchToScreen((a.x + b.x) / 2, (a.y + b.y) / 2);
+        });
+    });
+    await page.click('[data-sketch-tool="select"]');
+    await click(screens[0].x, screens[0].y);
+    await page.keyboard.down('Control');
+    await click(screens[1].x, screens[1].y);
+    await page.keyboard.up('Control');
+    await page.waitForFunction(
+      () => window.mcl_web.getSketchEditor().getSelectionIds().length === 2,
+      null,
+      { timeout: 5000 },
+    );
+  };
+
+  await drawCorner(400, 300);
+  const filletRadius = await page.evaluate(() => {
+    const document = JSON.parse(window.mcl_web.getSketchEditor().getScript());
+    const lines = document.primitives.filter((primitive) => primitive.type === 'line').slice(-2);
+    const lengths = lines.map((line) => {
+      const a = document.primitives.find((point) => point.id === line.p1_id);
+      const b = document.primitives.find((point) => point.id === line.p2_id);
+      return Math.hypot(b.x - a.x, b.y - a.y);
+    });
+    return Math.max(0.5, Math.min(25, Math.min(...lengths) * 0.2));
+  });
+  await selectLastTwoLines();
+  await page.fill('#sketch-fillet-radius', String(filletRadius));
+  await page.click('#sketch-fillet');
+  await page.waitForTimeout(900);
+  let state = await page.evaluate(() => {
+    const editor = window.mcl_web.getSketchEditor();
+    const document = JSON.parse(editor.getScript());
+    const arc = document.primitives.find((primitive) => primitive.type === 'arc');
+    return {
+      arc: arc ? { radius: arc.radius, start: arc.start_angle, end: arc.end_angle } : null,
+      solver: editor.getSolverStatus(),
+      status: editor.getStatusText(),
+      diagnostics: editor.getConstraintDiagnostics(),
+    };
+  });
+  console.log('  fillet:', state);
+  if (!state.arc || Math.abs(state.arc.radius - filletRadius) > 1e-6) {
+    throw new Error(`the fillet arc is missing or has the wrong radius: ${JSON.stringify(state)}`);
+  }
+  if (state.solver !== 'ok' || state.status) {
+    throw new Error(`the fillet created a solver conflict: ${JSON.stringify(state)}`);
+  }
+
+  await drawCorner(760, 300);
+  const chamferDistance = await page.evaluate(() => {
+    const document = JSON.parse(window.mcl_web.getSketchEditor().getScript());
+    const lines = document.primitives.filter((primitive) => primitive.type === 'line').slice(-2);
+    const lengths = lines.map((line) => {
+      const a = document.primitives.find((point) => point.id === line.p1_id);
+      const b = document.primitives.find((point) => point.id === line.p2_id);
+      return Math.hypot(b.x - a.x, b.y - a.y);
+    });
+    return Math.max(0.5, Math.min(25, Math.min(...lengths) * 0.2));
+  });
+  await selectLastTwoLines();
+  await page.fill('#sketch-fillet-radius', String(chamferDistance));
+  const linesBefore = await page.evaluate(
+    () => JSON.parse(window.mcl_web.getSketchEditor().getScript()).primitives.filter((primitive) => primitive.type === 'line').length,
+  );
+  await page.click('#sketch-chamfer');
+  await page.waitForTimeout(900);
+  state = await page.evaluate(() => {
+    const editor = window.mcl_web.getSketchEditor();
+    const document = JSON.parse(editor.getScript());
+    return {
+      lines: document.primitives.filter((primitive) => primitive.type === 'line').length,
+      solver: editor.getSolverStatus(),
+      status: editor.getStatusText(),
+    };
+  });
+  console.log('  chamfer:', state, 'lines before', linesBefore);
+  if (state.lines !== linesBefore + 1) {
+    throw new Error(`the chamfer did not add one line: ${JSON.stringify(state)}`);
+  }
+  if (state.solver !== 'ok' || state.status) {
+    throw new Error(`the chamfer created a solver conflict: ${JSON.stringify(state)}`);
+  }
+  await page.screenshot({ path: `${OUT}/sketch-fillet-chamfer.png` });
+  await closeSketchEditor();
+});
+
+await step('trimming a constrained corner keeps the visible result', async () => {
+  await closeSketchEditor();
+  await page.click('#btn-new-sketch');
+  await page.waitForFunction(
+    () => document.querySelector('#sketch-plane-modal')?.classList.contains('is-open'),
+    null,
+    { timeout: 5000 },
+  );
+  await page.click('#sketch-plane-confirm');
+  await page.waitForFunction(() => window.mcl_web.getSketchEditor().isOpen(), null, {
+    timeout: 10000,
+  });
+  await page.click('[data-sketch-tool="rectangle"]');
+  await page.mouse.click(500, 300);
+  await page.mouse.click(850, 600);
+  await page.waitForTimeout(600);
+  const fixture = await page.evaluate(() => {
+    const editor = window.mcl_web.getSketchEditor();
+    const document = JSON.parse(editor.getScript());
+    const points = document.primitives.filter((primitive) => primitive.type === 'point');
+    const xs = points.map((point) => point.x);
+    const ys = points.map((point) => point.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const r = Math.min(maxX - minX, maxY - minY) / 4;
+    return {
+      maxX,
+      maxY,
+      r,
+      center: editor.sketchToScreen(maxX - r, maxY - r),
+      rim: editor.sketchToScreen(maxX, maxY - r),
+      topTrim: editor.sketchToScreen(maxX - r / 2, maxY),
+      rightTrim: editor.sketchToScreen(maxX, maxY - r / 2),
+    };
+  });
+  await page.click('[data-sketch-tool="circle"]');
+  await page.mouse.click(fixture.center.x, fixture.center.y);
+  await page.mouse.click(fixture.rim.x, fixture.rim.y);
+  await page.waitForTimeout(600);
+  await page.click('[data-sketch-tool="trim"]');
+  await page.mouse.click(fixture.topTrim.x, fixture.topTrim.y);
+  await page.waitForTimeout(700);
+  await page.mouse.click(fixture.rightTrim.x, fixture.rightTrim.y);
+  await page.waitForTimeout(900);
+  const result = await page.evaluate((corner) => {
+    const editor = window.mcl_web.getSketchEditor();
+    const document = JSON.parse(editor.getScript());
+    const lines = document.primitives.filter((primitive) => primitive.type === 'line');
+    const endpoints = [];
+    for (const line of lines) {
+      const a = document.primitives.find((point) => point.id === line.p1_id);
+      const b = document.primitives.find((point) => point.id === line.p2_id);
+      endpoints.push({ line: line.id, a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y } });
+    }
+    return {
+      endpoints,
+      solver: editor.getSolverStatus(),
+      status: editor.getStatusText(),
+      diagnostics: editor.getConstraintDiagnostics(),
+      corner,
+    };
+  }, { x: fixture.maxX, y: fixture.maxY, r: fixture.r });
+  console.log('  constrained corner trim:', JSON.stringify(result.endpoints));
+  const atCorner = result.endpoints.filter(
+    ({ a, b }) =>
+      (Math.abs(a.x - result.corner.x) < 1e-6 && Math.abs(a.y - result.corner.y) < 1e-6) ||
+      (Math.abs(b.x - result.corner.x) < 1e-6 && Math.abs(b.y - result.corner.y) < 1e-6),
+  );
+  if (atCorner.length > 0) {
+    throw new Error(`the trimmed corner is still referenced by a line: ${JSON.stringify(atCorner)}`);
+  }
+  const topLine = result.endpoints.find(
+    ({ a, b }) =>
+      Math.abs(a.y - result.corner.y) < 1e-6 || Math.abs(b.y - result.corner.y) < 1e-6,
+  );
+  const rightLine = result.endpoints.find(
+    ({ a, b }) =>
+      Math.abs(a.x - result.corner.x) < 1e-6 || Math.abs(b.x - result.corner.x) < 1e-6,
+  );
+  if (!topLine || !rightLine) {
+    throw new Error(`the rectangle edges disappeared after trimming: ${JSON.stringify(result.endpoints)}`);
+  }
+  if (result.solver === 'conflict' || result.status) {
+    throw new Error(`trimming the corner left a solver conflict: ${JSON.stringify(result)}`);
+  }
+  await page.screenshot({ path: `${OUT}/sketch-trim-constrained-corner.png` });
+  await closeSketchEditor();
+});
+
+await step('intersection snapping locks a line start to two crossing entities', async () => {
+  await closeSketchEditor();
+  await page.click('#btn-new-sketch');
+  await page.waitForFunction(
+    () => document.querySelector('#sketch-plane-modal')?.classList.contains('is-open'),
+    null,
+    { timeout: 5000 },
+  );
+  await page.click('#sketch-plane-confirm');
+  await page.waitForFunction(() => window.mcl_web.getSketchEditor().isOpen(), null, {
+    timeout: 10000,
+  });
+  const click = async (x, y) => {
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(150);
+  };
+  await page.click('[data-sketch-tool="line"]');
+  await click(500, 350);
+  await click(850, 350);
+  await page.click('[data-sketch-tool="line"]');
+  await click(680, 220);
+  await click(680, 500);
+  await page.waitForTimeout(500);
+  const crossing = await page.evaluate(() => {
+    const editor = window.mcl_web.getSketchEditor();
+    const document = JSON.parse(editor.getScript());
+    const lines = document.primitives.filter((primitive) => primitive.type === 'line');
+    const horizontal = lines.find((line) => {
+      const a = document.primitives.find((point) => point.id === line.p1_id);
+      const b = document.primitives.find((point) => point.id === line.p2_id);
+      return Math.abs(a.y - b.y) < 1e-6;
+    });
+    const vertical = lines.find((line) => {
+      const a = document.primitives.find((point) => point.id === line.p1_id);
+      const b = document.primitives.find((point) => point.id === line.p2_id);
+      return Math.abs(a.x - b.x) < 1e-6;
+    });
+    const ha = document.primitives.find((point) => point.id === horizontal.p1_id);
+    const va = document.primitives.find((point) => point.id === vertical.p1_id);
+    const x = va.x;
+    const y = ha.y;
+    return { x, y, screen: editor.sketchToScreen(x, y) };
+  });
+  await page.click('[data-sketch-tool="line"]');
+  await page.mouse.click(crossing.screen.x + 4, crossing.screen.y + 4);
+  await page.mouse.click(crossing.screen.x + 150, crossing.screen.y + 80);
+  await page.waitForTimeout(700);
+  const snapped = await page.evaluate((expected) => {
+    const document = JSON.parse(window.mcl_web.getSketchEditor().getScript());
+    const lines = document.primitives.filter((primitive) => primitive.type === 'line');
+    const line = lines.at(-1);
+    const start = document.primitives.find((point) => point.id === line.p1_id);
+    return { start, expected };
+  }, { x: crossing.x, y: crossing.y });
+  console.log('  intersection snap:', snapped);
+  if (
+    !snapped.start ||
+    Math.abs(snapped.start.x - snapped.expected.x) > 1e-6 ||
+    Math.abs(snapped.start.y - snapped.expected.y) > 1e-6
+  ) {
+    throw new Error(`the line start did not snap to the intersection: ${JSON.stringify(snapped)}`);
+  }
+  await closeSketchEditor();
 });
 
 await step('closing a sketch early restores camera navigation', async () => {
@@ -5788,7 +7056,9 @@ await step('sketch pure helpers parse documents and build PlanegcsScript payload
     };
     const pm = JSON.parse(sketch.buildPlanegcsOperatorDocument('Demo', document));
     const feature = pm.features[0].geometry;
-    const embedded = JSON.parse(feature.parameters.script);
+    const scriptValue = feature.parameters.script;
+    const embedded =
+      typeof scriptValue === 'string' ? JSON.parse(scriptValue) : scriptValue;
     return {
       normal: xy.normal,
       xzNormal: xz.normal,
@@ -5798,15 +7068,22 @@ await step('sketch pure helpers parse documents and build PlanegcsScript payload
       creator: feature.creator_type,
       group: feature.creator_group,
       script: feature.parameters.script,
+      scriptIsObject: Boolean(
+        scriptValue && typeof scriptValue === 'object' && !Array.isArray(scriptValue),
+      ),
+      scriptJson: JSON.stringify(scriptValue),
       serialized: sketch.serializeSketchDocument(document),
       scriptType: embedded.type,
       scriptVersion: embedded.version,
       scriptPlane: embedded.plane.type,
       scriptPrimitives: embedded.primitives.length,
       scriptIsArray: Array.isArray(embedded),
-      returnWire: feature.parameters.return_wire,
-      edgeSort: feature.parameters.edge_sort,
-      linearTolerance: feature.parameters.linear_to_lerance,
+      returnPoints: feature.parameters.return_points,
+      returnEdges: feature.parameters.return_edges,
+      returnWires: feature.parameters.return_wires,
+      returnClosedWires: feature.parameters.return_closed_wires,
+      returnFaces: feature.parameters.return_faces,
+      tolerance: feature.parameters.tolerance,
       type: pm.type,
       roots: pm.features.length,
     };
@@ -5825,15 +7102,19 @@ await step('sketch pure helpers parse documents and build PlanegcsScript payload
     pure.parsed !== 1 ||
     pure.creator !== 'PlanegcsScript' ||
     pure.group !== 'operator' ||
-    pure.script !== pure.serialized ||
+    !pure.scriptIsObject ||
+    pure.scriptJson !== JSON.stringify(JSON.parse(pure.serialized)) ||
     pure.scriptType !== 'sketch' ||
     pure.scriptVersion !== 1 ||
     pure.scriptPlane !== 'XY' ||
     pure.scriptPrimitives !== 1 ||
     pure.scriptIsArray ||
-    pure.returnWire !== true ||
-    pure.edgeSort !== true ||
-    pure.linearTolerance !== 0.000001 ||
+    pure.returnPoints !== false ||
+    pure.returnEdges !== true ||
+    pure.returnWires !== true ||
+    pure.returnClosedWires !== false ||
+    pure.returnFaces !== false ||
+    pure.tolerance !== 0.000001 ||
     pure.type !== 'FeatureCollection' ||
     pure.roots !== 1
   ) {

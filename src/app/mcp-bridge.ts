@@ -1,3 +1,9 @@
+import type {
+  DrawingFormat,
+  DrawingProjection,
+  DrawingViewName,
+} from '../ui/drawing-dialog';
+
 /**
  * Browser half of the CAD MCP endpoint.
  *
@@ -29,8 +35,74 @@ export interface McpRunOptions {
   highlight?: boolean;
 }
 
+/** One rendered view returned by `pm_snapshot` (PNG base64, no data prefix). */
+export interface McpPmSnapshotImage {
+  view: string;
+  name: string;
+  mimeType: 'image/png';
+  width: number;
+  height: number;
+  /** Raw base64 PNG bytes. */
+  data: string;
+}
+
+/**
+ * Result of `pm_snapshot`. The browser never adds a node: it evaluates the PM
+ * script into detached bodies, captures the requested views and discards them.
+ */
+export interface McpPmOutputFile {
+  format: string;
+  name: string;
+  mimeType: string;
+  /** Raw base64 file bytes (no data: prefix). */
+  data: string;
+}
+
+export interface McpPmDrawingOptions {
+  formats?: DrawingFormat[];
+  views?: DrawingViewName[];
+  projection?: DrawingProjection;
+  hidden?: boolean;
+  tangentEdges?: boolean;
+  gap?: number | null;
+}
+
+export interface McpPmSnapshotResult {
+  name: string;
+  /** `views` = one image per requested view; `quad` = one 2×2 image. */
+  layout: 'views' | 'quad';
+  size: number;
+  bodyCount: number;
+  primitiveCount: number;
+  elapsedMs: number;
+  images: McpPmSnapshotImage[];
+  drawings: McpPmOutputFile[];
+  files: McpPmOutputFile[];
+}
+
+export interface McpPmSnapshotOptions {
+  /** Return PNG snapshots (default true). */
+  snapshots?: boolean;
+  /** View keys (front/back/left/right/top/bottom/iso). */
+  views?: string[];
+  /** `quad` renders front/top/left/iso into one shared-scale 2×2 image. */
+  layout?: 'views' | 'quad';
+  /** Square PNG size in pixels (per tile for `quad`). */
+  size?: number;
+  /** Base snapshot/file name; falls back to the PM document name. */
+  name?: string;
+  /** SMLib engineering drawings. */
+  drawing?: McpPmDrawingOptions;
+  /** Model file formats: brep, step, iges, stl. */
+  modelFiles?: string[];
+}
+
 export interface McpBridgeOptions {
   runPmScript: (script: string, options?: McpRunOptions) => Promise<McpPmScriptResult>;
+  snapshotPmScript: (
+    script: string,
+    options?: McpPmSnapshotOptions,
+  ) => Promise<McpPmSnapshotResult>;
   loadReferenceFile: (name: string, content: string) => Promise<McpNodeResult>;
   runOcctScript: (name: string, script: string) => Promise<McpNodeResult>;
   runSmlibScript: (name: string, script: string) => Promise<McpNodeResult>;
@@ -44,6 +116,12 @@ interface McpCommand {
   highlight?: unknown;
   name?: unknown;
   content?: unknown;
+  views?: unknown;
+  layout?: unknown;
+  size?: unknown;
+  snapshots?: unknown;
+  drawing?: unknown;
+  model_files?: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -133,13 +211,81 @@ export class McpBridge {
     }
     const command = message as unknown as McpCommand;
     try {
-      let result: McpPmScriptResult | McpNodeResult;
+      let result: McpPmScriptResult | McpPmSnapshotResult | McpNodeResult;
       if (command.tool === 'run_pm_script') {
         if (typeof command.script !== 'string' || command.script.trim().length === 0) {
           throw new Error('run_pm_script requires a non-empty "script" string.');
         }
         result = await this.options.runPmScript(command.script, {
           highlight: command.highlight === true,
+        });
+      } else if (command.tool === 'pm_snapshot') {
+        if (typeof command.script !== 'string' || command.script.trim().length === 0) {
+          throw new Error('pm_snapshot requires a non-empty "script" string.');
+        }
+        if (
+          command.views !== undefined &&
+          (!Array.isArray(command.views) ||
+            command.views.some((view) => typeof view !== 'string'))
+        ) {
+          throw new Error('pm_snapshot "views" must be an array of strings.');
+        }
+        if (
+          command.size !== undefined &&
+          (typeof command.size !== 'number' || !Number.isFinite(command.size))
+        ) {
+          throw new Error('pm_snapshot "size" must be a number.');
+        }
+        if (
+          command.layout !== undefined &&
+          command.layout !== 'views' &&
+          command.layout !== 'quad'
+        ) {
+          throw new Error('pm_snapshot "layout" must be "views" or "quad".');
+        }
+        if (command.name !== undefined && typeof command.name !== 'string') {
+          throw new Error('pm_snapshot "name" must be a string.');
+        }
+        if (
+          command.snapshots !== undefined &&
+          typeof command.snapshots !== 'boolean'
+        ) {
+          throw new Error('pm_snapshot "snapshots" must be a boolean.');
+        }
+        if (
+          command.drawing !== undefined &&
+          (command.drawing === null ||
+            typeof command.drawing !== 'object' ||
+            Array.isArray(command.drawing))
+        ) {
+          throw new Error('pm_snapshot "drawing" must be an object.');
+        }
+        if (
+          command.model_files !== undefined &&
+          (!Array.isArray(command.model_files) ||
+            command.model_files.some((format) => typeof format !== 'string'))
+        ) {
+          throw new Error('pm_snapshot "model_files" must be an array of strings.');
+        }
+        result = await this.options.snapshotPmScript(command.script, {
+          snapshots:
+            typeof command.snapshots === 'boolean' ? command.snapshots : undefined,
+          views: Array.isArray(command.views) ? command.views : undefined,
+          layout:
+            command.layout === 'quad' || command.layout === 'views'
+              ? command.layout
+              : undefined,
+          size: typeof command.size === 'number' ? command.size : undefined,
+          name: typeof command.name === 'string' ? command.name : undefined,
+          drawing:
+            command.drawing &&
+            typeof command.drawing === 'object' &&
+            !Array.isArray(command.drawing)
+              ? (command.drawing as McpPmSnapshotOptions['drawing'])
+              : undefined,
+          modelFiles: Array.isArray(command.model_files)
+            ? (command.model_files as string[])
+            : undefined,
         });
       } else if (command.tool === 'load_ref_cad_file') {
         if (typeof command.name !== 'string' || command.name.trim().length === 0) {

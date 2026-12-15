@@ -216,9 +216,57 @@ const icons: Record<string, string> = {
     <circle cx="4" cy="17" r="1.6" fill="currentColor" stroke="none"/>
     <circle cx="19.3" cy="10.6" r="1.6" fill="currentColor" stroke="none"/>
   </svg>`,
+  sketchPolygon: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="m12 3 7.8 5.7-3 9.3H7.2l-3-9.3L12 3Z"/>
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+  </svg>`,
+  sketchCircle3: `<svg viewBox="0 0 24 24" ${stroke}>
+    <circle cx="12" cy="12" r="7.2" opacity=".8"/>
+    <circle cx="12" cy="4.8" r="1.8" fill="currentColor" stroke="none"/>
+    <circle cx="6.2" cy="17.2" r="1.8" fill="currentColor" stroke="none"/>
+    <circle cx="17.8" cy="17.2" r="1.8" fill="currentColor" stroke="none"/>
+  </svg>`,
+  sketchEllipse: `<svg viewBox="0 0 24 24" ${stroke}>
+    <ellipse cx="12" cy="12" rx="8.2" ry="5.2"/>
+    <path d="M3.8 12h16.4M12 6.8v10.4" opacity=".35"/>
+    <circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/>
+  </svg>`,
+  sketchEllipseArc: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M3.8 12a8.2 5.2 0 0 1 16.4 0"/>
+    <circle cx="3.8" cy="12" r="1.6" fill="currentColor" stroke="none"/>
+    <circle cx="20.2" cy="12" r="1.6" fill="currentColor" stroke="none"/>
+    <path d="M7 18.5h10" opacity=".35"/>
+  </svg>`,
+  sketchFillet: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M4 20V9a5 5 0 0 1 5-5h11" opacity=".75"/>
+    <path d="M14 20a10 10 0 0 0-4-8 10 10 0 0 0-6-3" stroke-dasharray="3 2.5"/>
+  </svg>`,
+  sketchChamfer: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M4 20V11l7-7h9" opacity=".75"/>
+    <path d="M11 20h9M4 11v9" opacity=".35"/>
+  </svg>`,
+  sketchConstraint: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M4 7h16M4 17h16M8 7v10M16 7v10"/>
+    <path d="M12 4v3M12 17v3" opacity=".55"/>
+  </svg>`,
   sketchConstruction: `<svg viewBox="0 0 24 24" ${stroke}>
     <path d="M4 19 20 5" stroke-dasharray="3 3"/>
     <path d="M4 5h4M16 19h4" opacity=".65"/>
+  </svg>`,
+  sketchArrayRect: `<svg viewBox="0 0 24 24" ${stroke}>
+    <rect x="3.5" y="3.5" width="6" height="6" rx="1"/>
+    <rect x="14.5" y="3.5" width="6" height="6" rx="1" opacity=".55"/>
+    <rect x="3.5" y="14.5" width="6" height="6" rx="1" opacity=".55"/>
+    <rect x="14.5" y="14.5" width="6" height="6" rx="1" opacity=".35"/>
+  </svg>`,
+  sketchArrayCircle: `<svg viewBox="0 0 24 24" ${stroke}>
+    <circle cx="12" cy="12" r="2.2"/>
+    <circle cx="12" cy="4" r="1.7"/>
+    <circle cx="19" cy="8" r="1.7"/>
+    <circle cx="19" cy="16" r="1.7"/>
+    <circle cx="12" cy="20" r="1.7"/>
+    <circle cx="5" cy="16" r="1.7"/>
+    <circle cx="5" cy="8" r="1.7"/>
   </svg>`,
   sketchTrim: `<svg viewBox="0 0 24 24" ${stroke}>
     <path d="M4 18 11 6M13 18 20 6" opacity=".7"/>
@@ -234,6 +282,9 @@ const icons: Record<string, string> = {
   </svg>`,
   plus: `<svg viewBox="0 0 24 24" ${stroke}>
     <path d="M12 5v14M5 12h14"/>
+  </svg>`,
+  minus: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M5 12h14"/>
   </svg>`,
   search: `<svg viewBox="0 0 24 24" ${stroke}>
     <circle cx="11" cy="11" r="6.2"/>
@@ -296,6 +347,11 @@ const icons: Record<string, string> = {
   copy: `<svg viewBox="0 0 24 24" ${stroke}>
     <rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2"/>
     <path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5" opacity=".65"/>
+  </svg>`,
+  mirror: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M10 4 4 20h6V4Z" fill="currentColor" fill-opacity=".16"/>
+    <path d="M14 4v16h6L14 4Z" fill="currentColor" fill-opacity=".3"/>
+    <path d="M12 3v18" stroke-dasharray="2 2.2"/>
   </svg>`,
   cut: `<svg viewBox="0 0 24 24" ${stroke}>
     <circle cx="6.5" cy="17.5" r="2.7"/>
@@ -375,6 +431,38 @@ const icons: Record<string, string> = {
     <path d="M14.5 5.5h3.3c.8 0 1.4.6 1.4 1.4v10.2c0 .8-.6 1.4-1.4 1.4h-3.3"/>
     <path d="M10.4 8.2 6.6 12l3.8 3.8"/>
     <path d="M6.8 12h8.4"/>
+  </svg>`,
+  renderNoEdges: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M12 3 20 7.5v9L12 21l-8-4.5v-9L12 3Z" fill="currentColor" fill-opacity=".28"/>
+    <path d="m4 7.5 8 4.5 8-4.5M12 12v9" opacity=".35"/>
+  </svg>`,
+  snapshotScreen: `<svg viewBox="0 0 24 24" ${stroke}>
+    <rect x="3.2" y="4.4" width="17.6" height="13" rx="2"/>
+    <path d="M8.4 20.4h7.2M12 17.4v3"/>
+    <circle cx="12" cy="10.9" r="3.1"/>
+    <path d="M12 9.4v3M10.5 10.9h3" opacity=".6"/>
+  </svg>`,
+  snapshotViews: `<svg viewBox="0 0 24 24" ${stroke}>
+    <rect x="3.2" y="3.2" width="7.4" height="7.4" rx="1.4"/>
+    <rect x="13.4" y="3.2" width="7.4" height="7.4" rx="1.4"/>
+    <rect x="3.2" y="13.4" width="7.4" height="7.4" rx="1.4"/>
+    <rect x="13.4" y="13.4" width="7.4" height="7.4" rx="1.4"/>
+    <path d="m5.2 8.2 1.7-1.7 1.7 1.7M15.4 8.2l1.7-1.7 1.7 1.7" opacity=".7"/>
+  </svg>`,
+  image: `<svg viewBox="0 0 24 24" ${stroke}>
+    <rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2"/>
+    <circle cx="8.4" cy="9.3" r="1.6"/>
+    <path d="m4.4 17.4 4.7-4.4 3.4 3.1 3.1-2.9 4.2 4.2"/>
+  </svg>`,
+  drawing: `<svg viewBox="0 0 24 24" ${stroke}>
+    <rect x="3.4" y="3.4" width="17.2" height="17.2" rx="1.6"/>
+    <path d="M7 7h4v4H7zM13 7h4v4h-4zM7 13h4v4H7z" opacity=".75"/>
+    <path d="M13 13h4M13 17h4M15 13v4" opacity=".45"/>
+  </svg>`,
+  modelRef: `<svg viewBox="0 0 24 24" ${stroke}>
+    <path d="M10 3.6 16.6 7.3v7.2L10 18.2 3.4 14.5V7.3L10 3.6Z"/>
+    <path d="m3.4 7.3 6.6 3.7 6.6-3.7M10 11v7.2" opacity=".55"/>
+    <path d="M15.2 17.2h3.2a2 2 0 0 0 2-2v-2.4M18 20.4l2.4-3.2-2.4-3.2" opacity=".9"/>
   </svg>`,
 };
 

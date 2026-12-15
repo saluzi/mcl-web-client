@@ -22,3 +22,57 @@ export function setBackfaceColored(enabled: boolean): void {
     // Storage may be unavailable in private contexts.
   }
 }
+const SECTION_CAPS_STORAGE_KEY = 'mcl_web_section_caps';
+const REFERENCE_PLANES_STORAGE_KEY = 'mcl_web_reference_planes';
+const ORIGIN_AXES_STORAGE_KEY = 'mcl_web_origin_axes';
+
+/** Section caps are on unless the user explicitly turned them off. */
+export function getSectionCapsVisible(): boolean {
+  try {
+    return localStorage.getItem(SECTION_CAPS_STORAGE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function setSectionCapsVisible(enabled: boolean): void {
+  try {
+    localStorage.setItem(SECTION_CAPS_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Storage may be unavailable in private contexts.
+  }
+}
+
+/** The origin reference planes are visible by default. */
+export function getReferencePlanesVisible(): boolean {
+  try {
+    return localStorage.getItem(REFERENCE_PLANES_STORAGE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function setReferencePlanesVisible(enabled: boolean): void {
+  try {
+    localStorage.setItem(REFERENCE_PLANES_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Storage may be unavailable in private contexts.
+  }
+}
+
+/** The origin coordinate triad is visible by default. */
+export function getOriginAxesVisible(): boolean {
+  try {
+    return localStorage.getItem(ORIGIN_AXES_STORAGE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function setOriginAxesVisible(enabled: boolean): void {
+  try {
+    localStorage.setItem(ORIGIN_AXES_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Storage may be unavailable in private contexts.
+  }
+}

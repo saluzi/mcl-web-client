@@ -427,14 +427,19 @@ export function jsketcherCurveCount(document: JsketcherSketch): number {
  *
  * Mirrors `buildPlanegcsOperatorDocument()`: one operator root feature whose
  * `geometry.parameters.script` is the complete native JSketcher document
- * (including its `metadata.mclPlane`), plus the same wire/edge tolerance
- * defaults used by the Planegcs operator.
+ * (including its `metadata.mclPlane`) stored as a JSON object (the service
+ * also accepts a JSON string), plus the same wire/edge tolerance defaults
+ * used by the Planegcs operator.
  */
 export function buildJsketcherOperatorDocument(
   name: string,
   document: JsketcherSketch,
 ): string {
-  const script = serializeJsketcherDocument(document, jsketcherPlane(document));
+  // `parameters.script` accepts both a JSON object and a JSON string; store the
+  // object form so the operator document stays readable.
+  const script = JSON.parse(
+    serializeJsketcherDocument(document, jsketcherPlane(document)),
+  ) as JsketcherSketch;
   return JSON.stringify(
     {
       type: 'FeatureCollection',
@@ -448,9 +453,12 @@ export function buildJsketcherOperatorDocument(
             coordinates: [],
             parameters: {
               script,
-              return_wire: true,
-              edge_sort: true,
-              linear_to_lerance: 0.000001,
+              return_points: false,
+              return_edges: true,
+              return_wires: true,
+              return_closed_wires: false,
+              return_faces: false,
+              tolerance: 0.000001,
             },
             properties: { name },
           },

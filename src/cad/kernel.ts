@@ -606,6 +606,29 @@ export class CadKernel {
   }
 
   /**
+   * Serialize several detached OCCT shapes as one file. Multiple shapes are
+   * wrapped in a compound first, so STEP/IGES/BREP/STL all describe one model.
+   */
+  exportShapes(
+    shapes: any[],
+    format: ExportFormat,
+    options: { brepVersion?: BrepWriteVersion } = {},
+  ): Uint8Array {
+    if (shapes.length === 0) throw new Error('No shapes to export');
+    const shape = shapes.length === 1 ? shapes[0] : this.compoundOfShapes(shapes);
+    return this.exportShape(shape, format, options);
+  }
+
+  private compoundOfShapes(shapes: any[]): any {
+    const oc = this.oc;
+    const builder = new oc.BRep_Builder();
+    const compound = new oc.TopoDS_Compound();
+    builder.MakeCompound(compound);
+    for (const shape of shapes) builder.Add(compound, shape);
+    return compound;
+  }
+
+  /**
    * Serialize any live OCCT shape as a file.
    *
    * Unlike `exportBodies` this accepts detached topology (a face, edge or
@@ -704,10 +727,11 @@ export class CadKernel {
    * Build one world-space `TopoDS_Compound` from a sketch document.
    *
    * The PlaneGCS primitives are 2D; the sketch plane maps them into the model.
-   * Only display-relevant geometry is built (points, lines, circles and arcs);
-   * constraints, construction metadata and unsupported analytic curves
-   * (ellipse, hyperbola, parabola, B-splines) are skipped. The resulting shape
-   * has edges and vertices but no faces, which the body pipeline supports.
+   * Only display-relevant geometry is built (points, lines, circles, arcs,
+   * ellipses and elliptical arcs); constraints, construction metadata and
+   * remaining unsupported analytic curves (hyperbola, parabola, B-splines) are
+   * skipped. The resulting shape has edges and vertices but no faces, which
+   * the body pipeline supports.
    */
   buildSketchShape(document: SketchDocument): any {
     const oc = this.oc;
@@ -783,6 +807,51 @@ export class CadKernel {
             );
           }
         } else if (
+          (rawType === 'ellipse' || rawType === 'arc_of_ellipse') &&
+          'c_id' in (primitive as unknown as Record<string, unknown>)
+        ) {
+          // PlaneGCS ellipse: centre + one focus + semi-minor radius.
+          const gcs = primitive as unknown as {
+            c_id: unknown;
+            focus1_id: unknown;
+            radmin: number;
+            start_angle?: number;
+            end_angle?: number;
+          };
+          const center = head(gcs.c_id);
+          const focus = head(gcs.focus1_id);
+          const ry = Math.abs(Number(gcs.radmin));
+          if (!center || !focus || !Number.isFinite(ry) || ry < 1e-9) continue;
+          const focal = Math.hypot(focus.x - center.x, focus.y - center.y);
+          const rx = Math.hypot(focal, ry);
+          if (!Number.isFinite(rx) || rx < 1e-9) continue;
+          const rotation = focal < 1e-9 ? 0 : Math.atan2(focus.y - center.y, focus.x - center.x);
+          const cos = Math.cos(rotation);
+          const sin = Math.sin(rotation);
+          const xDir: Vec3 = [
+            plane.xAxis[0] * cos + plane.yAxis[0] * sin,
+            plane.xAxis[1] * cos + plane.yAxis[1] * sin,
+            plane.xAxis[2] * cos + plane.yAxis[2] * sin,
+          ];
+          const axis = new oc.gp_Ax2(
+            gpPoint(center.x, center.y),
+            new oc.gp_Dir(plane.normal[0], plane.normal[1], plane.normal[2]),
+            new oc.gp_Dir(xDir[0], xDir[1], xDir[2]),
+          );
+          const elips = new oc.gp_Elips(axis, rx, ry);
+          if (rawType === 'ellipse') {
+            add(new oc.BRepBuilderAPI_MakeEdge(elips).Edge());
+          } else {
+            let startAngle = Number(gcs.start_angle);
+            let endAngle = Number(gcs.end_angle);
+            if (!Number.isFinite(startAngle) || !Number.isFinite(endAngle)) continue;
+            while (endAngle <= startAngle) endAngle += Math.PI * 2;
+            if (endAngle - startAngle > Math.PI * 2) endAngle = startAngle + Math.PI * 2;
+            add(
+              new oc.BRepBuilderAPI_MakeEdge(elips, startAngle, endAngle).Edge(),
+            );
+          }
+        } else if (
           rawType === 'ellipse' ||
           rawType === 'elliptical_arc'
         ) {
@@ -851,12 +920,7 @@ export class CadKernel {
   }
 
   private makeCompound(bodies: StoredBody[]): any {
-    const oc = this.oc;
-    const builder = new oc.BRep_Builder();
-    const compound = new oc.TopoDS_Compound();
-    builder.MakeCompound(compound);
-    for (const body of bodies) builder.Add(compound, body.shape);
-    return compound;
+    return this.compoundOfShapes(bodies.map((body) => body.shape));
   }
 
   /** ASCII STL from the kernel's world-space, outward-wound triangulation. */

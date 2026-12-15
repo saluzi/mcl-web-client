@@ -34,6 +34,17 @@ interface ScriptNodeBase {
   bodyIds: string[];
   /** Per-primitive visibility, keyed by body id. */
   primitiveVisible: Record<string, boolean>;
+  /**
+   * User colour overrides for individual primitives, keyed by the 0-based
+   * primitive index (`"0"`, `"1"`, …). Index keys survive re-evaluation and
+   * reloads even though body ids change.
+   */
+  primitiveColors: Record<string, string>;
+  /**
+   * Colours returned by the PM service in the last evaluation, keyed by the
+   * same 0-based primitive index. Ignored by the node-unified colour logic.
+   */
+  pmPrimitiveColors: Record<string, string>;
 }
 
 export interface GeometryNode extends ScriptNodeBase {
@@ -89,6 +100,8 @@ function cloneNode(node: TreeNode): TreeNode {
     ...node,
     bodyIds: [...node.bodyIds],
     primitiveVisible: { ...node.primitiveVisible },
+    primitiveColors: { ...node.primitiveColors },
+    pmPrimitiveColors: { ...node.pmPrimitiveColors },
   };
 }
 
@@ -217,6 +230,8 @@ export class TreeModel {
       visible: true,
       bodyIds: [...bodyIds],
       primitiveVisible: Object.fromEntries(bodyIds.map((id) => [id, true])),
+      primitiveColors: {},
+      pmPrimitiveColors: {},
     } as Extract<ScriptNode, { type: T }>;
     this.nodes.set(node.id, node);
     return node;

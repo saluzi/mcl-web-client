@@ -980,9 +980,33 @@ function ComposerAttachments() {
   );
 }
 
-function Composer({ disabled }: { disabled: boolean }) {
+function Composer({
+  disabled,
+  onModelReference,
+}: {
+  disabled: boolean;
+  onModelReference?: () => Promise<File[]>;
+}) {
   const tr = useLabel();
+  const aui = useAui();
   const isRunning = useAuiState((state) => state.thread.isRunning);
+  const [referenceBusy, setReferenceBusy] = useState(false);
+  const [referenceError, setReferenceError] = useState<string | null>(null);
+
+  const addModelReference = async (): Promise<void> => {
+    if (!onModelReference || referenceBusy) return;
+    setReferenceError(null);
+    setReferenceBusy(true);
+    try {
+      const files = await onModelReference();
+      for (const file of files) await aui.composer.addAttachment(file);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setReferenceError(tr('assistant.modelReferenceFailed', { message }));
+    } finally {
+      setReferenceBusy(false);
+    }
+  };
 
   return (
     <ComposerPrimitive.Root className="assistant-composer" data-assistant="composer">
@@ -1009,7 +1033,26 @@ function Composer({ disabled }: { disabled: boolean }) {
           >
             <Icon name="upload" />
           </ComposerPrimitive.AddAttachment>
-          <span className="assistant-composer-hint">{tr('assistant.composerHint')}</span>
+          {onModelReference ? (
+            <button
+              type="button"
+              className="assistant-icon-btn assistant-model-reference"
+              title={tr('assistant.modelReferenceTip')}
+              aria-label={tr('assistant.modelReference')}
+              disabled={disabled || referenceBusy}
+              data-assistant="model-reference"
+              onClick={() => void addModelReference()}
+            >
+              <Icon name="modelRef" />
+            </button>
+          ) : null}
+          {referenceError ? (
+            <span className="assistant-composer-error" role="alert">
+              {referenceError}
+            </span>
+          ) : (
+            <span className="assistant-composer-hint">{tr('assistant.composerHint')}</span>
+          )}
           {isRunning ? (
             <ComposerPrimitive.Cancel
               className="assistant-send is-stop"
@@ -1342,6 +1385,7 @@ interface ShellProps {
   onReconnect: () => void;
   onStreamError: (message: string | null) => void;
   onThreadState: (state: Partial<AssistantRuntimeState>) => void;
+  onModelReference?: () => Promise<File[]>;
 }
 
 function AssistantShell({
@@ -1356,6 +1400,7 @@ function AssistantShell({
   onReconnect,
   onStreamError,
   onThreadState,
+  onModelReference,
 }: ShellProps) {
   const tr = useLabel();
   const isEmpty = useAuiState((state) => state.thread.messages.length === 0);
@@ -1405,7 +1450,10 @@ function AssistantShell({
             }}
           />
         </ThreadPrimitive.Viewport>
-        <Composer disabled={offline || !settings.enabled} />
+        <Composer
+          disabled={offline || !settings.enabled}
+          onModelReference={onModelReference}
+        />
       </ThreadPrimitive.Root>
       <ThreadStateReporter onThreadState={onThreadState} />
     </div>
@@ -1493,6 +1541,7 @@ function AssistantRuntimeHost({
         onReconnect={onReconnect}
         onStreamError={onStreamError}
         onThreadState={onThreadState}
+        onModelReference={options.selectModelReferences}
       />
     </AssistantRuntimeProvider>
   );

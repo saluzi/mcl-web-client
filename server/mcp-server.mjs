@@ -9,9 +9,12 @@
  * a normal MCP server.
  *
  * Mounted by `vite.config.ts` in both dev and preview. The tools create PM
- * nodes, reference CAD nodes, OCCT JS script nodes and SMLib JS script nodes.
+ * nodes, reference CAD nodes, OCCT JS script nodes and SMLib JS script nodes,
+ * and render side-effect-free PM snapshots (`pm_snapshot`).
  */
 import { randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import {
   McpServer,
   createMcpHandler,
@@ -212,6 +215,190 @@ const RUN_SMLIB_SCRIPT = {
   outputSchema: NODE_TOOL_OUTPUT_SCHEMA,
 };
 
+const PM_SNAPSHOT_VIEW_NAMES = [
+  'front',
+  'back',
+  'left',
+  'right',
+  'top',
+  'bottom',
+  'iso',
+];
+const PM_SNAPSHOT_VIEW_SCHEMA = z.enum(PM_SNAPSHOT_VIEW_NAMES);
+const PM_SNAPSHOT_OUTPUT_VIEW_NAMES = [...PM_SNAPSHOT_VIEW_NAMES, 'quad'];
+const PM_DRAWING_VIEW_NAMES = [
+  'front',
+  'back',
+  'left',
+  'right',
+  'top',
+  'bottom',
+];
+const PM_DRAWING_FORMATS = ['svg', 'dxf'];
+const PM_MODEL_FILE_FORMATS = ['brep', 'step', 'iges', 'stl'];
+
+const PM_SNAPSHOT_IMAGE_SCHEMA = z
+  .object({
+    view: z.enum(PM_SNAPSHOT_OUTPUT_VIEW_NAMES),
+    name: z.string(),
+    mimeType: z.literal('image/png'),
+    width: z.number(),
+    height: z.number(),
+    /** Inline mode */
+    encoding: z.literal('base64').optional(),
+    data: z.string().optional(),
+    /** File mode */
+    path: z.string().optional(),
+    bytes: z.number().optional(),
+  })
+  .passthrough();
+
+const PM_OUTPUT_FILE_SCHEMA = z
+  .object({
+    format: z.string(),
+    name: z.string(),
+    mimeType: z.string(),
+    /** Inline mode */
+    encoding: z.literal('base64').optional(),
+    data: z.string().optional(),
+    /** File mode */
+    path: z.string().optional(),
+    bytes: z.number().optional(),
+  })
+  .passthrough();
+
+const PM_DRAWING_SETTINGS_SCHEMA = z
+  .object({
+    formats: z
+      .array(z.enum(PM_DRAWING_FORMATS))
+      .min(1)
+      .optional()
+      .default(['svg'])
+      .describe('Engineering-drawing output formats. Default ["svg"].'),
+    views: z
+      .array(z.enum(PM_DRAWING_VIEW_NAMES))
+      .min(1)
+      .optional()
+      .default(['front', 'top', 'left'])
+      .describe('Drawing views (front/back/left/right/top/bottom). Default front/top/left.'),
+    projection: z
+      .enum(['first-angle', 'third-angle'])
+      .optional()
+      .default('first-angle')
+      .describe('First-angle (ISO) or third-angle (ASME) projection.'),
+    hidden: z.boolean().optional().default(true).describe('Include hidden lines.'),
+    tangentEdges: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe('Include tangent/fillet edges.'),
+    gap: z
+      .number()
+      .min(0)
+      .nullable()
+      .optional()
+      .describe('Space between views in model units; null/omitted lets SMLib decide.'),
+  })
+  .strict();
+
+const PM_SNAPSHOT_OUTPUT_SCHEMA = z
+  .object({
+    name: z.string(),
+    mode: z.enum(['inline', 'file']),
+    layout: z.enum(['views', 'quad']),
+    size: z.number(),
+    bodyCount: z.number(),
+    primitiveCount: z.number(),
+    elapsedMs: z.number(),
+    directory: z.string().optional(),
+    images: z.array(PM_SNAPSHOT_IMAGE_SCHEMA),
+    drawings: z.array(PM_OUTPUT_FILE_SCHEMA),
+    files: z.array(PM_OUTPUT_FILE_SCHEMA),
+  })
+  .strict();
+
+const PM_SNAPSHOT = {
+  name: 'pm_snapshot',
+  title: 'Render PM snapshots, drawings and model files',
+  description: `Evaluate a PM (parametric model) JSON document without creating a node, body, selection or history entry, and return one or more of three output groups:
+
+1. PNG SNAPSHOTS (default): UI-free renders of the evaluated primitives. "layout": "views" returns one PNG per requested view; "layout": "quad" returns one shared-scale 2×2 PNG (front top-left, top top-right, left bottom-left, isometric bottom-right). Views: front, back, left, right, top, bottom, iso; default ["iso"]; size 256–2048 (default 1024, per tile for quad).
+2. ENGINEERING DRAWINGS (optional): set "drawing" to generate SMLib drawingViews output. Choose "formats" (["svg"] default, "dxf" or both), "views" (front/back/left/right/top/bottom, default front/top/left), "projection" (first-angle default or third-angle), "hidden" (default true), "tangentEdges" (default false) and optional "gap".
+3. MODEL FILES (optional): set "model_files" to any of "brep", "step", "iges" and "stl". Each selected format is returned as one file of the evaluated model.
+
+The "script" argument has the same accepted formats as run_pm_script: a full FeatureCollection document, or a lite PM document whose root node has type/features/group/coordinates/parameters. Lite documents are converted automatically.
+
+Set "snapshots": false to omit PNG snapshots when only drawings/files are wanted. At least one of snapshots, drawing or model_files must be requested.
+
+OUTPUT MODES:
+- Inline (default): structuredContent.images / drawings / files carry the file bytes as base64 in "data" (no data: URL prefix), plus name, mimeType and format/view metadata. Decode each value and write it with its stated name.
+- Server file: set "save_dir" (absolute, or relative to the MCP server process working directory). One uniquely named file per image/drawing/model file is written there without overwriting existing files; the response contains mode "file", the resolved "directory", and per-item path/bytes metadata instead of base64. This mode is only useful when caller and server share the filesystem.
+
+Optional "name" sets the base file name; otherwise the PM document's top-level "name" or "pm-snapshot" is used. Service-provided primitive colors are used for snapshots.`,
+  inputSchema: z
+    .object({
+      script: z
+        .string()
+        .min(1)
+        .describe(
+          'PM node JSON document content (not a file path): either a full FeatureCollection or a lite PM document. Evaluated once and never added to the geometry tree.',
+        ),
+      snapshots: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe('Return PNG snapshots. Default true.'),
+      layout: z
+        .enum(['views', 'quad'])
+        .optional()
+        .default('views')
+        .describe(
+          'Snapshot layout: views = one PNG per requested view; quad = one shared-scale 2×2 PNG (front top-left, top top-right, left bottom-left, iso bottom-right).',
+        ),
+      views: z
+        .array(PM_SNAPSHOT_VIEW_SCHEMA)
+        .min(1)
+        .max(PM_SNAPSHOT_VIEW_NAMES.length)
+        .optional()
+        .default(['iso'])
+        .describe(
+          'Snapshot views in "views" layout: front, back, left, right, top, bottom, iso. Default ["iso"]. Ignored by "quad".',
+        ),
+      size: z
+        .number()
+        .int()
+        .min(256)
+        .max(2048)
+        .optional()
+        .default(1024)
+        .describe('Snapshot PNG size in pixels (256–2048). Default 1024; per tile for quad.'),
+      drawing: PM_DRAWING_SETTINGS_SCHEMA.optional().describe(
+        'Generate engineering drawings (SVG and/or DXF) from the evaluated model.',
+      ),
+      model_files: z
+        .array(z.enum(PM_MODEL_FILE_FORMATS))
+        .min(1)
+        .optional()
+        .describe('Return model files in these formats: brep, step, iges, stl.'),
+      name: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          'Base file name for snapshots/drawings/model files. Defaults to the PM document name or "pm-snapshot".',
+        ),
+      save_dir: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          'Server-local output directory. When set, files are written there and only file metadata is returned. Relative paths resolve against the MCP server process working directory; generated file names never overwrite existing files. Omit for inline base64 data.',
+        ),
+    })
+    .strict(),
+  outputSchema: PM_SNAPSHOT_OUTPUT_SCHEMA,
+};
+
 function toolTimeoutMs() {
   const raw = Number.parseInt(process.env.MCL_MCP_TOOL_TIMEOUT_MS ?? '', 10);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TOOL_TIMEOUT_MS;
@@ -302,6 +489,164 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function sanitizeSnapshotName(value, fallback) {
+  const base = String(value ?? '')
+    .replace(/\.png$/i, '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+    .replace(/^[. ]+|[. ]+$/g, '')
+    .trim()
+    .slice(0, 120);
+  return base || fallback;
+}
+
+function sanitizeFileBase(value, fallback) {
+  const base = String(value ?? '')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+    .replace(/^[. ]+|[. ]+$/g, '')
+    .trim()
+    .slice(0, 120);
+  return base || fallback;
+}
+
+function outputExtension(kind, item) {
+  if (kind === 'images') return 'png';
+  const format = String(item?.format ?? '').toLowerCase();
+  const extensions = {
+    brep: 'brep',
+    step: 'step',
+    stp: 'step',
+    iges: 'igs',
+    igs: 'igs',
+    stl: 'stl',
+    svg: 'svg',
+    dxf: 'dxf',
+  };
+  if (extensions[format]) return extensions[format];
+  const match = /\.([a-z0-9]{1,8})$/i.exec(String(item?.name ?? ''));
+  return match ? match[1].toLowerCase() : 'bin';
+}
+
+function outputMime(format) {
+  const value = String(format ?? '').toLowerCase();
+  if (value === 'svg') return 'image/svg+xml';
+  if (value === 'dxf') return 'application/dxf';
+  if (value === 'step' || value === 'stp') return 'application/step';
+  if (value === 'iges' || value === 'igs') return 'model/iges';
+  if (value === 'stl') return 'model/stl';
+  return 'application/octet-stream';
+}
+
+function outputFileExtension(format) {
+  const value = String(format ?? '').toLowerCase();
+  if (value === 'stp') return 'step';
+  if (value === 'igs') return 'igs';
+  return outputExtension('files', { format: value });
+}
+
+function decodeSnapshotPng(image, index) {
+  const data = typeof image?.data === 'string' ? image.data.trim() : '';
+  if (!data) {
+    throw new Error(`Snapshot image ${index + 1} has no base64 data.`);
+  }
+  const bytes = Buffer.from(data, 'base64');
+  if (
+    bytes.length < 8 ||
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47
+  ) {
+    throw new Error(`Snapshot image ${index + 1} is not a valid PNG.`);
+  }
+  return bytes;
+}
+
+function decodeOutputFile(item, index, label) {
+  const data = typeof item?.data === 'string' ? item.data.trim() : '';
+  if (!data) throw new Error(`${label} ${index + 1} has no base64 data.`);
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.length === 0) throw new Error(`${label} ${index + 1} is empty.`);
+  return bytes;
+}
+
+async function writeUniqueOutput(directory, base, extension, bytes) {
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    const name =
+      attempt === 0
+        ? `${base}.${extension}`
+        : `${base}-${attempt}.${extension}`;
+    const candidate = join(directory, name);
+    try {
+      await writeFile(candidate, bytes, { flag: 'wx' });
+      return { name, path: candidate, bytes: bytes.length };
+    } catch (error) {
+      if (error?.code === 'EEXIST') continue;
+      throw error;
+    }
+  }
+  throw new Error(`Could not choose a unique file name for "${base}".`);
+}
+
+async function writeOutputFiles(saveDir, output) {
+  const directory = resolve(process.cwd(), saveDir);
+  await mkdir(directory, { recursive: true });
+  const result = { images: [], drawings: [], files: [] };
+  const created = [];
+  try {
+    for (const kind of ['images', 'drawings', 'files']) {
+      const items = Array.isArray(output?.[kind]) ? output[kind] : [];
+      for (const [index, item] of items.entries()) {
+        const isImage = kind === 'images';
+        const bytes = isImage
+          ? decodeSnapshotPng(item, index)
+          : decodeOutputFile(
+              item,
+              index,
+              kind === 'drawings' ? 'Drawing' : 'Model file',
+            );
+        const extension = outputExtension(kind, item);
+        const base = sanitizeFileBase(
+          item?.name,
+          `${output?.name ?? 'pm-snapshot'}-${kind}-${index + 1}`,
+        );
+        const target = await writeUniqueOutput(
+          directory,
+          base,
+          extension,
+          bytes,
+        );
+        created.push(target.path);
+        if (isImage) {
+          result.images.push({
+            view: item.view,
+            name: target.name,
+            mimeType: 'image/png',
+            width: item.width,
+            height: item.height,
+            path: target.path,
+            bytes: target.bytes,
+          });
+        } else {
+          result[kind].push({
+            format: String(item.format || extension),
+            name: target.name,
+            mimeType: String(item.mimeType || 'application/octet-stream'),
+            path: target.path,
+            bytes: target.bytes,
+          });
+        }
+      }
+    }
+    return { directory, ...result };
+  } catch (error) {
+    await Promise.all(
+      created.map((path) => rm(path, { force: true }).catch(() => {})),
+    );
+    throw error;
+  }
+}
+
 /**
  * @param {{ log?: (message: string) => void }} [options]
  */
@@ -381,6 +726,178 @@ export function createCadMcpMiddleware(options = {}) {
           }
         },
       );
+      server.registerTool(
+        PM_SNAPSHOT.name,
+        {
+          title: PM_SNAPSHOT.title,
+          description: PM_SNAPSHOT.description,
+          inputSchema: PM_SNAPSHOT.inputSchema,
+          outputSchema: PM_SNAPSHOT.outputSchema,
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: false,
+            openWorldHint: false,
+          },
+        },
+        async ({
+          script,
+          snapshots = true,
+          layout = 'views',
+          views = ['iso'],
+          size = 1024,
+          drawing,
+          model_files,
+          name,
+          save_dir,
+        }) => {
+          try {
+            if (!snapshots && !drawing && !(model_files && model_files.length)) {
+              throw new Error('Request at least one of snapshots, drawing or model_files.');
+            }
+            const result = await dispatchToBrowser('pm_snapshot', {
+              script,
+              snapshots,
+              layout,
+              views,
+              size,
+              ...(drawing ? { drawing } : {}),
+              ...(model_files ? { model_files } : {}),
+              ...(name ? { name } : {}),
+            });
+            const images = Array.isArray(result?.images) ? result.images : [];
+            const drawings = Array.isArray(result?.drawings) ? result.drawings : [];
+            const files = Array.isArray(result?.files) ? result.files : [];
+            if (snapshots && images.length === 0) {
+              throw new Error('The CAD application returned no snapshot images.');
+            }
+            if (drawing && drawings.length === 0) {
+              throw new Error('The CAD application returned no engineering drawings.');
+            }
+            if (model_files && model_files.length > 0 && files.length === 0) {
+              throw new Error('The CAD application returned no model files.');
+            }
+            const snapshot = {
+              name: sanitizeSnapshotName(result?.name ?? name, 'pm-snapshot'),
+              layout: result?.layout === 'quad' ? 'quad' : layout,
+              size:
+                typeof result?.size === 'number' && Number.isFinite(result.size)
+                  ? result.size
+                  : size,
+              bodyCount:
+                typeof result?.bodyCount === 'number' ? result.bodyCount : 0,
+              primitiveCount:
+                typeof result?.primitiveCount === 'number'
+                  ? result.primitiveCount
+                  : 0,
+              elapsedMs:
+                typeof result?.elapsedMs === 'number' ? result.elapsedMs : 0,
+              images,
+              drawings,
+              files,
+            };
+
+            if (save_dir) {
+              const saved = await writeOutputFiles(save_dir, snapshot);
+              const structured = {
+                ...snapshot,
+                mode: 'file',
+                directory: saved.directory,
+                images: saved.images,
+                drawings: saved.drawings,
+                files: saved.files,
+              };
+              const savedCount = `${saved.images.length} PNG, ${saved.drawings.length} drawing, ${saved.files.length} model file`;
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text:
+                      `Rendered PM output "${snapshot.name}" (${snapshot.bodyCount} bodies) without creating a node. ` +
+                      `Saved ${savedCount}(s) to ${saved.directory}.`,
+                  },
+                ],
+                structuredContent: structured,
+              };
+            }
+
+            for (const [index, image] of images.entries()) {
+              if (!PM_SNAPSHOT_OUTPUT_VIEW_NAMES.includes(image.view)) {
+                throw new Error(
+                  `Snapshot image ${index + 1} has unsupported view "${image.view}".`,
+                );
+              }
+              decodeSnapshotPng(image, index);
+            }
+            const inlineImages = images.map((image) => ({
+              view: image.view,
+              name: String(image.name || `${snapshot.name}-${image.view}.png`),
+              mimeType: 'image/png',
+              width: Number(image.width) || snapshot.size,
+              height: Number(image.height) || snapshot.size,
+              encoding: 'base64',
+              data: image.data,
+            }));
+
+            const inlineOutputFiles = (items, allowedFormats, label) =>
+              items.map((item, index) => {
+                const format = String(item?.format ?? '').toLowerCase();
+                if (!allowedFormats.includes(format)) {
+                  throw new Error(
+                    `${label} ${index + 1} has unsupported format "${format}".`,
+                  );
+                }
+                decodeOutputFile(item, index, label);
+                return {
+                  format,
+                  name: String(
+                    item.name ||
+                      `${snapshot.name}-${label.toLowerCase().replace(/\s+/g, '-')}-${index + 1}.${outputFileExtension(format)}`,
+                  ),
+                  mimeType: String(item.mimeType || outputMime(format)),
+                  encoding: 'base64',
+                  data: item.data,
+                };
+              });
+            const inlineDrawings = inlineOutputFiles(
+              drawings,
+              PM_DRAWING_FORMATS,
+              'Drawing',
+            );
+            const inlineFiles = inlineOutputFiles(
+              files,
+              PM_MODEL_FILE_FORMATS,
+              'Model file',
+            );
+            const structured = {
+              ...snapshot,
+              mode: 'inline',
+              images: inlineImages,
+              drawings: inlineDrawings,
+              files: inlineFiles,
+            };
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text:
+                    `Rendered PM output "${snapshot.name}" (${snapshot.bodyCount} bodies) without creating a node: ` +
+                    `${inlineImages.length} PNG, ${inlineDrawings.length} drawing, ${inlineFiles.length} model file(s). ` +
+                    'Decode each data field from base64 according to its declared format/name.',
+                },
+              ],
+              structuredContent: structured,
+            };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+              content: [{ type: 'text', text: `pm_snapshot failed: ${message}` }],
+              isError: true,
+            };
+          }
+        },
+      );
+
       server.registerTool(
         LOAD_REF_CAD_FILE.name,
         {

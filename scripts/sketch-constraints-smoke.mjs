@@ -27,6 +27,14 @@ await server.listen();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const errors = [];
 
+// Constraints live in one dropdown; open it before choosing an entry.
+const applySketchConstraint = async (action) => {
+  if (!(await page.locator('#sketch-constraint-menu').isVisible())) {
+    await page.click('#btn-sketch-constraint');
+  }
+  await page.click(`[data-sketch-constraint="${action}"]`);
+};
+
 await page.addInitScript(() => {
   const originalFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
@@ -472,7 +480,7 @@ await step('editor: automatic constraints, context availability and selection hi
   assert(availability.vertical === false, 'vertical should be enabled for one line');
   assert(availability.parallel === true, 'parallel should need two lines');
   assert(availability.fix === false, 'fix should be enabled for a line');
-  assert(availability.distance === true, 'distance should need two points or point+line');
+  assert(availability.distance === false, 'distance should be enabled for a single selected line');
   assert(availability.radius === true, 'radius should need a circle/arc');
   assert(/已选择|selected/i.test(availability.hint), `selection hint: ${availability.hint}`);
 });
@@ -487,7 +495,7 @@ await step('editor: redundant constraint is rejected with no undo entry', async 
       undo: editor.undoStack.length,
     };
   });
-  await page.click('[data-sketch-constraint="horizontal"]');
+  await applySketchConstraint('horizontal');
   await wait(700);
   const stateAfter = await page.evaluate(() => {
     const editor = window.mcl_web.getSketchEditor();
@@ -523,7 +531,7 @@ await step('editor: a constraint that would collapse a line is rejected', async 
     };
   });
   await selectLine(before.id);
-  await page.click('[data-sketch-constraint="vertical"]');
+  await applySketchConstraint('vertical');
   await wait(900);
   const after = await page.evaluate((lineId) => {
     const editor = window.mcl_web.getSketchEditor();
@@ -664,7 +672,7 @@ await step('editor: conflicting constraint highlights existing constraints', asy
     };
   });
   await selectLine(line);
-  await page.click('[data-sketch-constraint="vertical"]');
+  await applySketchConstraint('vertical');
   await wait(1000);
   const state = await page.evaluate(() => {
     const editor = window.mcl_web.getSketchEditor();
@@ -717,7 +725,7 @@ await step('editor: point-on-object moves the point and keeps the target fixed',
     () => !document.querySelector('[data-sketch-constraint="pointOn"]')?.disabled,
   );
   assert(enabled, 'point-on-object is not enabled for a point and a line');
-  await page.click('[data-sketch-constraint="pointOn"]');
+  await applySketchConstraint('pointOn');
   await wait(900);
   const state = await page.evaluate(({ pointId, lineId }) => {
     const editor = window.mcl_web.getSketchEditor();
@@ -844,7 +852,7 @@ await step('editor: drag keeps DOF diagnostics and fixing both endpoints reports
       .map((point) => point.id),
   );
   await selectPoints(pointIds);
-  await page.click('[data-sketch-constraint="fix"]');
+  await applySketchConstraint('fix');
   await wait(900);
   const fixed = await page.evaluate(() => {
     const editor = window.mcl_web.getSketchEditor();
@@ -857,6 +865,336 @@ await step('editor: drag keeps DOF diagnostics and fixing both endpoints reports
   assert(fixed.dof === 0, `fixed endpoints left DOF ${fixed.dof}`);
   assert(fixed.solver === 'ok', `fixed endpoints solver ${fixed.solver}`);
   assert(/完全约束|Fully constrained/i.test(fixed.status), `fully constrained prompt: ${fixed.status}`);
+  await closeSketch();
+});
+
+await step('editor: copy and mirror commands duplicate selected geometry', async () => {
+  await openSketch();
+  await drawLine(420, 360, 660, 360);
+  const readDoc = () =>
+    page.evaluate(() => JSON.parse(window.mcl_web.getSketchEditor().getScript()));
+  const pointOf = (doc, id) => doc.primitives.find((item) => item.id === id);
+  const linePoints = (doc, line) => [
+    pointOf(doc, line.p1_id),
+    pointOf(doc, line.p2_id),
+  ];
+
+  let doc = await readDoc();
+  let lines = doc.primitives.filter((item) => item.type === 'line');
+  assert(lines.length === 1, `expected one source line, got ${lines.length}`);
+  const originalId = lines[0].id;
+  const [beforeStart, beforeEnd] = linePoints(doc, lines[0]);
+
+  await selectLine(originalId);
+  await page.click('#sketch-copy');
+  const copyBase = await canvasPoint(420, 360);
+  const copyTarget = await canvasPoint(540, 480);
+  await page.mouse.click(copyBase.x, copyBase.y);
+  await page.mouse.click(copyTarget.x, copyTarget.y);
+  await wait(800);
+
+  doc = await readDoc();
+  lines = doc.primitives.filter((item) => item.type === 'line');
+  assert(lines.length === 2, `copy created ${lines.length - 1} lines`);
+  const copyLine = lines.find((item) => item.id !== originalId);
+  const [copyStart, copyEnd] = linePoints(doc, copyLine);
+  const deltaStart = { x: copyStart.x - beforeStart.x, y: copyStart.y - beforeStart.y };
+  const deltaEnd = { x: copyEnd.x - beforeEnd.x, y: copyEnd.y - beforeEnd.y };
+  assert(
+    Math.hypot(deltaStart.x, deltaStart.y) > 1e-3,
+    'copy was not translated to the target point',
+  );
+  assert(
+    Math.abs(deltaStart.x - deltaEnd.x) < 1e-6 &&
+      Math.abs(deltaStart.y - deltaEnd.y) < 1e-6,
+    `copy moved the endpoints differently: ${JSON.stringify({ deltaStart, deltaEnd })}`,
+  );
+  const copyStatus = await page.evaluate(
+    () => document.querySelector('#sketch-status')?.textContent ?? '',
+  );
+  assert(/已复制|Copied/.test(copyStatus), `copy status: ${copyStatus}`);
+
+  await page.click('#sketch-undo');
+  await wait(800);
+  doc = await readDoc();
+  lines = doc.primitives.filter((item) => item.type === 'line');
+  assert(lines.length === 1, `undo left ${lines.length} lines after copy`);
+
+  // Mirror the same source line across a vertical sketch line.
+  await drawLine(700, 300, 700, 600);
+  await wait(600);
+  doc = await readDoc();
+  lines = doc.primitives.filter((item) => item.type === 'line');
+  assert(lines.length === 2, `expected source + axis, got ${lines.length}`);
+  const axis = lines.find((item) => item.id !== originalId);
+  await selectLine(originalId);
+  await page.click('#sketch-mirror');
+  const axisPoint = await page.evaluate((axisId) => {
+    const editor = window.mcl_web.getSketchEditor();
+    const doc = JSON.parse(editor.getScript());
+    const line = doc.primitives.find((item) => item.id === axisId);
+    const a = doc.primitives.find((item) => item.id === line.p1_id);
+    const b = doc.primitives.find((item) => item.id === line.p2_id);
+    return editor.sketchToScreen((a.x + b.x) / 2, (a.y + b.y) / 2);
+  }, axis.id);
+  await page.mouse.click(axisPoint.x, axisPoint.y);
+  await wait(900);
+
+  doc = await readDoc();
+  lines = doc.primitives.filter((item) => item.type === 'line');
+  assert(lines.length === 3, `mirror left ${lines.length} lines`);
+  const mirrored = lines.find(
+    (item) => item.id !== originalId && item.id !== axis.id,
+  );
+  const [axisStart, axisEnd] = linePoints(doc, axis);
+  const axisLength = Math.hypot(
+    axisEnd.x - axisStart.x,
+    axisEnd.y - axisStart.y,
+  );
+  const ux = (axisEnd.x - axisStart.x) / axisLength;
+  const uy = (axisEnd.y - axisStart.y) / axisLength;
+  const reflect = (point) => {
+    const dx = point.x - axisStart.x;
+    const dy = point.y - axisStart.y;
+    const projection = dx * ux + dy * uy;
+    return {
+      x: axisStart.x + 2 * projection * ux - dx,
+      y: axisStart.y + 2 * projection * uy - dy,
+    };
+  };
+  const [mirrorStart, mirrorEnd] = linePoints(doc, mirrored);
+  const expectedStart = reflect(beforeStart);
+  const expectedEnd = reflect(beforeEnd);
+  assert(
+    Math.hypot(mirrorStart.x - expectedStart.x, mirrorStart.y - expectedStart.y) <
+      1e-4 &&
+      Math.hypot(mirrorEnd.x - expectedEnd.x, mirrorEnd.y - expectedEnd.y) < 1e-4,
+    `mirrored line is at the wrong position: ${JSON.stringify({
+      expectedStart,
+      expectedEnd,
+      mirrorStart,
+      mirrorEnd,
+    })}`,
+  );
+  const mirrorStatus = await page.evaluate(
+    () => document.querySelector('#sketch-status')?.textContent ?? '',
+  );
+  assert(/已镜像|Mirrored/.test(mirrorStatus), `mirror status: ${mirrorStatus}`);
+
+  await page.click('#sketch-undo');
+  await wait(800);
+  doc = await readDoc();
+  lines = doc.primitives.filter((item) => item.type === 'line');
+  assert(lines.length === 2, `undo left ${lines.length} lines after mirror`);
+  await closeSketch();
+});
+
+await step('editor: a single selected line accepts a distance dimension', async () => {
+  await closeSketch();
+  await openSketch();
+  await drawLine(480, 360, 760, 360);
+  await wait(450);
+  const source = await page.evaluate(() => {
+    const editor = window.mcl_web.getSketchEditor();
+    const doc = JSON.parse(editor.getScript());
+    const line = doc.primitives.find((item) => item.type === 'line');
+    const a = doc.primitives.find((item) => item.id === line.p1_id);
+    const b = doc.primitives.find((item) => item.id === line.p2_id);
+    return {
+      id: line.id,
+      p1: line.p1_id,
+      p2: line.p2_id,
+      length: Math.hypot(a.x - b.x, a.y - b.y),
+    };
+  });
+  await selectLine(source.id);
+  await page.waitForFunction(
+    () => !document.querySelector('[data-sketch-dimension="distance"]')?.disabled,
+    null,
+    { timeout: 4000 },
+  );
+  await page.click('[data-sketch-dimension="distance"]');
+  await wait(450);
+  const added = await page.evaluate((expected) => {
+    const editor = window.mcl_web.getSketchEditor();
+    const doc = JSON.parse(editor.getScript());
+    const dimension = doc.primitives.find(
+      (item) =>
+        item.type === 'p2p_distance' &&
+        ((item.p1_id === expected.p1 && item.p2_id === expected.p2) ||
+          (item.p1_id === expected.p2 && item.p2_id === expected.p1)),
+    );
+    const input = document.querySelector('#sketch-value-input');
+    return {
+      constraint: dimension ?? null,
+      editorVisible: !document.querySelector('#sketch-value-editor')?.hidden,
+      editorValue: input ? Number(input.value) : null,
+    };
+  }, source);
+  assert(added.constraint, 'selecting one line did not add a distance dimension');
+  assert(
+    Math.abs(added.constraint.distance - source.length) < 1e-4,
+    `line length dimension measured ${added.constraint.distance}, expected ${source.length}`,
+  );
+  assert(added.editorVisible && added.editorValue > 0, 'line dimension did not open its value editor');
+  await page.fill('#sketch-value-input', '150');
+  await page.keyboard.press('Enter');
+  await wait(900);
+  const driven = await page.evaluate((expected) => {
+    const editor = window.mcl_web.getSketchEditor();
+    const doc = JSON.parse(editor.getScript());
+    const a = doc.primitives.find((item) => item.id === expected.p1);
+    const b = doc.primitives.find((item) => item.id === expected.p2);
+    const constraint = doc.primitives.find((item) => item.type === 'p2p_distance');
+    return {
+      distance: Math.hypot(a.x - b.x, a.y - b.y),
+      value: constraint?.distance,
+      status: editor.getSolverStatus(),
+      editorHidden: document.querySelector('#sketch-value-editor')?.hidden,
+    };
+  }, source);
+  assert(
+    Math.abs(driven.distance - 150) < 1e-3 && Math.abs(driven.value - 150) < 1e-6,
+    `line length dimension did not drive the line: ${JSON.stringify(driven)}`,
+  );
+  assert(driven.editorHidden !== false, 'value editor stayed open after editing the line length');
+  await closeSketch();
+});
+
+await step('editor: rectangular and circular arrays duplicate selected geometry', async () => {
+  await closeSketch();
+  await openSketch();
+  await drawLine(500, 360, 620, 360);
+  await wait(450);
+  const readDoc = () =>
+    page.evaluate(() => JSON.parse(window.mcl_web.getSketchEditor().getScript()));
+  const initial = await readDoc();
+  const sourceLine = initial.primitives.find((item) => item.type === 'line');
+  assert(sourceLine, 'array source line is missing');
+  const sourcePoint = (doc, id) => doc.primitives.find((item) => item.id === id);
+  const initialA = sourcePoint(initial, sourceLine.p1_id);
+  const initialB = sourcePoint(initial, sourceLine.p2_id);
+  const initialOrigin = { x: initialA.x, y: initialA.y };
+
+  await selectLine(sourceLine.id);
+  await page.click('#sketch-array-rect');
+  await page.waitForFunction(
+    () => !document.querySelector('#sketch-array-panel')?.hidden,
+    null,
+    { timeout: 3000 },
+  );
+  await page.fill('#sketch-array-cols', '3');
+  await page.fill('#sketch-array-rows', '2');
+  await page.fill('#sketch-array-dx', '45');
+  await page.fill('#sketch-array-dy', '35');
+  await page.click('#sketch-array-apply');
+  await wait(1200);
+  const rectDoc = await readDoc();
+  const rectLines = rectDoc.primitives.filter((item) => item.type === 'line');
+  assert(
+    rectLines.length === 6,
+    `rectangular array created ${rectLines.length} line(s) instead of 6`,
+  );
+  const rectOffsets = rectLines.map((line) => {
+    const a = sourcePoint(rectDoc, line.p1_id);
+    return `${Math.round((a.x - initialOrigin.x) / 45)},${Math.round((a.y - initialOrigin.y) / 35)}`;
+  });
+  for (const expected of ['0,0', '1,0', '2,0', '0,1', '1,1', '2,1']) {
+    assert(rectOffsets.includes(expected), `rectangular array is missing offset ${expected}`);
+  }
+  const rectStatus = await page.evaluate(
+    () => document.querySelector('#sketch-status')?.textContent ?? '',
+  );
+  assert(/矩形阵列|rectangular/i.test(rectStatus), `rectangular array status: ${rectStatus}`);
+
+  await page.click('#sketch-undo');
+  await wait(900);
+  const afterUndo = await readDoc();
+  assert(
+    afterUndo.primitives.filter((item) => item.type === 'line').length === 1,
+    'undo did not restore a single line after rectangular array',
+  );
+
+  await selectLine(sourceLine.id);
+  await page.click('#sketch-array-circle');
+  await page.waitForFunction(
+    () => !document.querySelector('#sketch-array-panel')?.hidden,
+    null,
+    { timeout: 3000 },
+  );
+  await page.fill('#sketch-array-count', '4');
+  await page.fill('#sketch-array-angle', '360');
+  const pickCenter = await canvasPoint(420, 520);
+  await page.mouse.click(pickCenter.x, pickCenter.y);
+  await wait(250);
+  const pickedCenter = await page.evaluate(() => ({
+    hidden: document.querySelector('#sketch-array-panel')?.hidden,
+    cx: Number(document.querySelector('#sketch-array-cx')?.value),
+    cy: Number(document.querySelector('#sketch-array-cy')?.value),
+    status: document.querySelector('#sketch-status')?.textContent ?? '',
+  }));
+  assert(pickedCenter.hidden === false, 'picking a center closed the circular array panel');
+  assert(
+    Number.isFinite(pickedCenter.cx) && Number.isFinite(pickedCenter.cy),
+    `picked center is invalid: ${JSON.stringify(pickedCenter)}`,
+  );
+  assert(/阵列中心|Array center/.test(pickedCenter.status), `center pick status: ${pickedCenter.status}`);
+  await page.click('#sketch-array-apply');
+  await wait(1400);
+  const circleDoc = await readDoc();
+  const circleLines = circleDoc.primitives.filter((item) => item.type === 'line');
+  assert(
+    circleLines.length === 4,
+    `circular array created ${circleLines.length} line(s) instead of 4`,
+  );
+  const vertical = circleLines.some((line) => {
+    const a = sourcePoint(circleDoc, line.p1_id);
+    const b = sourcePoint(circleDoc, line.p2_id);
+    return Math.abs(a.x - b.x) < 1e-3 && Math.abs(a.y - b.y) > 1e-3;
+  });
+  assert(vertical, 'circular array did not rotate a copy by 90 degrees');
+  const radii = (line) => {
+    const a = sourcePoint(circleDoc, line.p1_id);
+    const b = sourcePoint(circleDoc, line.p2_id);
+    return [
+      Math.hypot(a.x - pickedCenter.cx, a.y - pickedCenter.cy),
+      Math.hypot(b.x - pickedCenter.cx, b.y - pickedCenter.cy),
+    ].sort((left, right) => left - right);
+  };
+  const baseRadii = radii(circleLines[0]);
+  assert(
+    circleLines.every((line) => {
+      const current = radii(line);
+      return (
+        Math.abs(current[0] - baseRadii[0]) < 1e-2 &&
+        Math.abs(current[1] - baseRadii[1]) < 1e-2
+      );
+    }),
+    `circular array copies are not rotated about the picked center: ${JSON.stringify({ pickedCenter, baseRadii })}`,
+  );
+  const circleState = await page.evaluate(() => {
+    const editor = window.mcl_web.getSketchEditor();
+    return {
+      status: editor.getSolverStatus(),
+      diagnostics: editor.getConstraintDiagnostics(),
+      text: document.querySelector('#sketch-status')?.textContent ?? '',
+    };
+  });
+  assert(circleState.status === 'ok', `circular array solver status: ${circleState.status}`);
+  assert(
+    circleState.diagnostics.conflicting.length === 0 &&
+      circleState.diagnostics.redundant.length === 0,
+    `circular array copied invalid orientation constraints: ${JSON.stringify(circleState.diagnostics)}`,
+  );
+  assert(/环形阵列|circular/i.test(circleState.text), `circular array status: ${circleState.text}`);
+
+  await page.click('#sketch-undo');
+  await wait(900);
+  const finalDoc = await readDoc();
+  assert(
+    finalDoc.primitives.filter((item) => item.type === 'line').length === 1,
+    'undo did not restore a single line after circular array',
+  );
   await closeSketch();
 });
 

@@ -790,6 +790,137 @@ try {
     await page.screenshot({ path: `${OUT}/assistant-07-upload.png` });
   });
 
+  await step('model references generate scripts and multi-view images', async () => {
+    await page.evaluate(() => {
+      const app = window.mcl_web;
+      const node = app.getTreeModel().roots().find((root) => root.type !== 'folder');
+      if (!node) throw new Error('no geometry node for the model-reference test');
+      app.applyNodeSelection([node.id]);
+      app.renderPanels();
+    });
+    await page.click(assistantTab);
+    await page.waitForSelector(composer, { state: 'visible', timeout: 20000 });
+
+    const clearChips = async () => {
+      const count = await page.locator('.assistant-attachment-remove').count();
+      for (let i = 0; i < count; i += 1) await page.locator('.assistant-attachment-remove').first().click();
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-assistant="attachments"] .assistant-attachment-chip').length === 0,
+        null,
+        { timeout: 10000 },
+      );
+    };
+    const chipNames = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('.assistant-attachment-chip-name')].map(
+          (node) => node.textContent ?? '',
+        ),
+      );
+    const waitChips = async (count) => {
+      await page.waitForFunction(
+        (expected) => {
+          const chips = [
+            ...document.querySelectorAll('[data-assistant="attachments"] .assistant-attachment-chip'),
+          ];
+          return (
+            chips.length === expected &&
+            chips.every((chip) => !chip.classList.contains('is-busy'))
+          );
+        },
+        count,
+        { timeout: 30000 },
+      );
+    };
+
+    await page.click('[data-assistant="model-reference"]');
+    await page.waitForFunction(
+      () => window.mcl_web.getModelReferenceDialog().isOpen,
+      null,
+      { timeout: 5000 },
+    );
+    const dialog = await page.evaluate(() => ({
+      mode: window.mcl_web.getModelReferenceDialog().getMode(),
+      views: window.mcl_web.getModelReferenceDialog().getViews(),
+      summary: document.querySelector('#model-reference-summary')?.textContent ?? '',
+      modes: [...document.querySelectorAll('[data-model-ref-mode]')].map(
+        (button) => button.dataset.modelRefMode,
+      ),
+    }));
+    console.log('  model reference dialog:', dialog);
+    if (dialog.modes.join() !== 'image,script,step,brep,stl,iges') {
+      throw new Error(`model reference modes are ${dialog.modes.join()}`);
+    }
+    if (dialog.mode !== 'image' || dialog.views.join() !== 'front,left,top,iso') {
+      throw new Error('model reference defaults are wrong');
+    }
+    if (!dialog.summary.includes('1') || !dialog.summary.trim()) {
+      throw new Error('model reference summary is empty');
+    }
+    await wait(300);
+    await page.screenshot({ path: `${OUT}/assistant-08-model-reference.png` });
+
+    await page.click('[data-model-ref-mode="script"]');
+    await page.click('#model-reference-confirm');
+    await waitChips(1);
+    let names = await chipNames();
+    console.log('  script reference:', names);
+    if (!names[0]?.endsWith('.js')) throw new Error(`script reference is ${names[0]}`);
+    await clearChips();
+
+    await page.click('[data-assistant="model-reference"]');
+    await page.click('[data-model-ref-mode="image"]');
+    await page.uncheck('[data-model-ref-view="left"]');
+    await page.uncheck('[data-model-ref-view="top"]');
+    await page.click('#model-reference-confirm');
+    await waitChips(2);
+    names = await chipNames();
+    console.log('  image references:', names);
+    if (!names.some((name) => name.endsWith('-front.png'))) {
+      throw new Error('front reference image is missing');
+    }
+    if (!names.some((name) => name.endsWith('-iso.png'))) {
+      throw new Error('isometric reference image is missing');
+    }
+    const imageChips = await page
+      .locator('[data-assistant="attachments"] .assistant-attachment-chip img')
+      .count();
+    if (imageChips !== 2) {
+      throw new Error(`reference images did not render as image attachments: ${imageChips}`);
+    }
+    await clearChips();
+
+    await page.click('[data-assistant="model-reference"]');
+    await page.click('[data-model-ref-mode="step"]');
+    await page.click('#model-reference-confirm');
+    await waitChips(1);
+    names = await chipNames();
+    console.log('  STEP reference:', names);
+    if (!names[0]?.endsWith('.step')) throw new Error(`STEP reference is ${names[0]}`);
+    const previousReplies = await page.locator('.assistant-msg-assistant').count();
+    await send('Use this model reference.');
+    await page.waitForFunction(
+      (count) => {
+        const messages = [...document.querySelectorAll('.assistant-msg-assistant')];
+        if (messages.length <= count) return false;
+        const text = messages.at(-1)?.textContent ?? '';
+        return text.includes('Mock attachments: uploads/') && text.includes('.step');
+      },
+      previousReplies,
+      { timeout: 60000 },
+    );
+    const reply = await page.evaluate(
+      () => [...document.querySelectorAll('.assistant-msg-assistant')].at(-1)?.textContent ?? '',
+    );
+    if (!reply.includes('.step')) throw new Error('the bridge did not receive the STEP reference');
+    await clearChips();
+    // Let the mock turn finish so the next step can send immediately.
+    await page.waitForFunction(
+      () => window.mcl_web.getAssistantRuntimeState()?.isRunning !== true,
+      null,
+      { timeout: 30000 },
+    );
+  });
+
   await step('assistant previews workspace images and downloads generated files', async () => {
     await page.click(assistantTab);
     await page.waitForSelector(composer, { state: 'visible', timeout: 20000 });

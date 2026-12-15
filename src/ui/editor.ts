@@ -3,13 +3,15 @@ import 'vanilla-jsoneditor/themes/jse-theme-dark.css';
 import { getPmEndpoint, isPmCancelledError } from '../cad/pm-client';
 import { getDefaultPmService } from '../cad/pm-services';
 import { t } from './i18n';
+import type { JsonValueDialogRequest } from './json-value-dialog';
+import { PmQuickFields, type PmQuickFieldSection } from './pm-quick-fields';
 
 export type ScriptEditorMode = 'create' | 'edit';
 export type ScriptEditorFormat = 'js' | 'json';
 /** A whole node source, or one feature's JSON inside a PM model tree. */
 export type ScriptEditorTarget = 'node' | 'feature';
 /** JSON editor tab: the visual tree or the JSON source. */
-export type ScriptEditorView = 'visual' | 'source';
+export type ScriptEditorView = 'quick' | 'visual' | 'source';
 
 export interface ScriptEditorValue {
   name: string;
@@ -31,6 +33,8 @@ export interface ScriptEditorOptions {
    * PM create mode uses the document's top-level `name` field.
    */
   resolveName?: (source: string) => string | null;
+  /** Floating JSON editor used by the feature editor's quick-edit tab. */
+  openJsonValue?: (request: JsonValueDialogRequest) => void;
   onConfirm: (value: ScriptEditorValue) => Promise<void> | void;
 }
 
@@ -50,6 +54,10 @@ function loadEditorModule(): Promise<EditorModule> {
     throw error;
   });
   return editorModule;
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function parseJsonText(text: string): { value?: unknown; error?: string } {
@@ -172,8 +180,19 @@ export class ScriptEditor {
   private readonly jsonToolbar = this.require<HTMLElement>('#script-json-toolbar');
   private readonly jsonWrap = this.require<HTMLElement>('#script-json-wrap');
   private readonly jsonHost = this.require<HTMLElement>('#script-json-editor');
+  private readonly quickHost = this.require<HTMLElement>('#script-quick-fields');
+  private readonly quickFields = new PmQuickFields(this.quickHost, {
+    openJsonValue: (request) => this.options?.openJsonValue?.(request),
+    onChange: () => this.onQuickChange(),
+    onValidityChange: (valid) => {
+      this.quickInvalid = !valid;
+      this.renderJsonChrome();
+    },
+  });
   private readonly jsonLoading = this.require<HTMLElement>('#script-json-loading');
   private readonly jsonStatus = this.require<HTMLElement>('#script-json-status');
+  private readonly quickButton =
+    document.querySelector<HTMLButtonElement>('[data-script-view="quick"]');
   private readonly viewButtons = [
     ...document.querySelectorAll<HTMLButtonElement>('[data-script-view]'),
   ];
@@ -200,6 +219,7 @@ export class ScriptEditor {
   private jsonText = '';
   private jsonInvalid = false;
   private jsonError: string | null = null;
+  private quickInvalid = false;
   /** Ignore editor onChange while we set the content ourselves. */
   private suppressChange = false;
 
@@ -220,7 +240,9 @@ export class ScriptEditor {
     for (const button of this.viewButtons) {
       button.addEventListener('click', () => {
         const view = button.dataset.scriptView;
-        if (view === 'visual' || view === 'source') this.setView(view);
+        if (view === 'quick' || view === 'visual' || view === 'source') {
+          this.setView(view);
+        }
       });
     }
     // The JSON editor owns the keyboard while focused; close/confirm shortcuts
@@ -230,6 +252,7 @@ export class ScriptEditor {
       (event) => {
         if (!this.isOpen || !this.isJsonMode) return;
         if (event.key === 'Escape') {
+          if (document.querySelector('#json-value-modal.is-open')) return;
           event.preventDefault();
           event.stopPropagation();
           this.close();
@@ -298,7 +321,12 @@ export class ScriptEditor {
       this.jsonError = parsed.error ?? null;
       this.jsonValue = parsed.error ? {} : parsed.value;
       this.jsonText = options.source;
-      this.view = parsed.error ? 'source' : 'visual';
+      this.quickInvalid = false;
+      this.view = !parsed.error && this.isQuickAvailable()
+        ? 'quick'
+        : parsed.error
+          ? 'source'
+          : 'visual';
       this.mountToken += 1;
       this.editorReady = Boolean(this.editor);
       void this.mountEditor();
@@ -307,16 +335,22 @@ export class ScriptEditor {
       this.jsonError = null;
       this.jsonText = options.source;
       this.jsonValue = {};
+      this.quickInvalid = false;
       this.view = 'visual';
     }
 
     this.updateLabels();
     this.renderJsonChrome();
+    if (this.view === 'quick') this.renderQuickView();
     this.renderHighlight();
     this.refreshTheme();
     this.modal.classList.add('is-open');
     window.requestAnimationFrame(() => {
-      if (this.isJsonMode) {
+      if (this.view === 'quick') {
+        this.quickHost
+          .querySelector<HTMLElement>('input, button:not([disabled])')
+          ?.focus();
+      } else if (this.isJsonMode) {
         this.editor?.focus();
       } else {
         this.sourceInput.focus();
@@ -335,7 +369,10 @@ export class ScriptEditor {
   }
 
   refreshLanguage(): void {
-    if (this.isOpen) this.updateLabels();
+    if (!this.isOpen) return;
+    this.updateLabels();
+    this.quickFields.refreshLanguage();
+    this.renderJsonChrome();
   }
 
   /** Keep the embedded editor on the app palette in both themes. */
@@ -346,9 +383,16 @@ export class ScriptEditor {
     this.jsonHost.classList.toggle('jse-theme-dark', resolved === 'dark');
   }
 
-  /** Switch the JSON editor between its visual tree and source tabs. */
+  /** Switch the JSON editor between the quick, visual-tree and source tabs. */
   setView(view: ScriptEditorView): void {
-    if (!this.isJsonMode || this.view === view || this.busy) return;
+    if (
+      !this.isJsonMode ||
+      this.view === view ||
+      this.busy ||
+      (view === 'quick' && !this.isQuickAvailable())
+    ) {
+      return;
+    }
     const read = this.readJsonValue();
     if (read.error) {
       this.jsonInvalid = true;
@@ -361,7 +405,9 @@ export class ScriptEditor {
     this.view = view;
     this.jsonInvalid = false;
     this.jsonError = null;
+    this.quickInvalid = false;
     this.renderJsonChrome();
+    if (view === 'quick') this.renderQuickView();
     if (this.editor) {
       this.suppressChange = true;
       this.editor.updateProps({
@@ -370,7 +416,183 @@ export class ScriptEditor {
       });
       this.suppressChange = false;
     }
-    this.editor?.focus();
+    if (view === 'quick') {
+      this.quickHost
+        .querySelector<HTMLElement>('input, button:not([disabled])')
+        ?.focus();
+    } else {
+      this.editor?.focus();
+    }
+  }
+
+  /**
+   * Quick editing applies to one feature's local JSON and to an existing PM
+   * node's full FeatureCollection. PM creation keeps the visual editor.
+   */
+  private isQuickAvailable(): boolean {
+    return this.isJsonMode && (
+      this.target === 'feature' ||
+      (this.target === 'node' &&
+        this.jsonKind === 'pm' &&
+        this.options?.mode === 'edit')
+    );
+  }
+
+  private renderQuickView(): void {
+    this.quickHost.hidden = this.view !== 'quick';
+    if (this.view !== 'quick') return;
+    this.quickFields.setSections(this.quickSections());
+  }
+
+  private quickSections(): PmQuickFieldSection[] {
+    return this.target === 'feature'
+      ? this.featureQuickSections()
+      : this.pmNodeQuickSections();
+  }
+
+  private featureQuickSections(): PmQuickFieldSection[] {
+    const geometry = this.featureGeometry();
+    return [
+      {
+        id: 'coordinates',
+        labelKey: 'pmQuickEdit.rootCoordinates',
+        path: 'geometry.coordinates',
+        kind: 'value',
+        key: 'coordinates',
+        get: () => JSON.parse(JSON.stringify(geometry.coordinates ?? [])),
+        set: (value) => {
+          geometry.coordinates = JSON.parse(JSON.stringify(value));
+        },
+      },
+      {
+        id: 'parameters',
+        labelKey: 'pmQuickEdit.parameters',
+        path: 'geometry.parameters',
+        kind: 'record',
+        get: () =>
+          typeof geometry.parameters === 'object' &&
+          geometry.parameters !== null &&
+          !Array.isArray(geometry.parameters)
+            ? (geometry.parameters as Record<string, unknown>)
+            : null,
+        set: (key, value) => {
+          const parameters =
+            typeof geometry.parameters === 'object' &&
+            geometry.parameters !== null &&
+            !Array.isArray(geometry.parameters)
+              ? (geometry.parameters as Record<string, unknown>)
+              : (geometry.parameters = {});
+          parameters[key] = JSON.parse(JSON.stringify(value));
+        },
+      },
+    ];
+  }
+
+  private pmNodeQuickSections(): PmQuickFieldSection[] {
+    const { document, geometry } = this.pmNodeParts();
+    return [
+      {
+        id: 'coordinates',
+        labelKey: 'pmQuickEdit.rootCoordinates',
+        path: 'features[0].geometry.coordinates',
+        kind: 'value',
+        key: 'coordinates',
+        get: () => JSON.parse(JSON.stringify(geometry.coordinates ?? [])),
+        set: (value) => {
+          geometry.coordinates = JSON.parse(JSON.stringify(value));
+        },
+      },
+      {
+        id: 'parameters',
+        labelKey: 'pmQuickEdit.parameters',
+        path: 'features[0].geometry.parameters',
+        kind: 'record',
+        get: () =>
+          typeof geometry.parameters === 'object' &&
+          geometry.parameters !== null &&
+          !Array.isArray(geometry.parameters)
+            ? (geometry.parameters as Record<string, unknown>)
+            : null,
+        set: (key, value) => {
+          const parameters =
+            typeof geometry.parameters === 'object' &&
+            geometry.parameters !== null &&
+            !Array.isArray(geometry.parameters)
+              ? (geometry.parameters as Record<string, unknown>)
+              : (geometry.parameters = {});
+          parameters[key] = JSON.parse(JSON.stringify(value));
+        },
+      },
+      {
+        id: 'global',
+        labelKey: 'pmQuickEdit.global',
+        path: 'model_global_param',
+        kind: 'record',
+        get: () =>
+          isJsonObject(document.model_global_param)
+            ? document.model_global_param
+            : null,
+        set: (key, value) => {
+          const global = isJsonObject(document.model_global_param)
+            ? document.model_global_param
+            : (document.model_global_param = {});
+          global[key] = JSON.parse(JSON.stringify(value));
+        },
+      },
+    ];
+  }
+
+  /** Ensure the quick tabs can address the PM root feature and geometry. */
+  private pmNodeParts(): {
+    document: Record<string, unknown>;
+    geometry: Record<string, unknown>;
+  } {
+    if (!isJsonObject(this.jsonValue)) this.jsonValue = {};
+    const document = this.jsonValue as Record<string, unknown>;
+    if (!Array.isArray(document.features)) document.features = [];
+    const features = document.features as unknown[];
+    if (!isJsonObject(features[0])) {
+      features[0] = {
+        type: 'Feature',
+        geometry: {},
+        properties: {},
+        features: [],
+      };
+    }
+    const root = features[0] as Record<string, unknown>;
+    if (!isJsonObject(root.geometry)) root.geometry = {};
+    return {
+      document,
+      geometry: root.geometry as Record<string, unknown>,
+    };
+  }
+
+  private featureGeometry(): Record<string, unknown> {
+    if (
+      typeof this.jsonValue !== 'object' ||
+      this.jsonValue === null ||
+      Array.isArray(this.jsonValue)
+    ) {
+      this.jsonValue = {};
+    }
+    const feature = this.jsonValue as Record<string, unknown>;
+    if (
+      typeof feature.geometry !== 'object' ||
+      feature.geometry === null ||
+      Array.isArray(feature.geometry)
+    ) {
+      feature.geometry = {};
+    }
+    return feature.geometry as Record<string, unknown>;
+  }
+
+  private onQuickChange(): void {
+    this.jsonInvalid = false;
+    this.jsonError = null;
+    this.jsonText = JSON.stringify(this.jsonValue, null, 2);
+    this.sourceInput.value = this.jsonText;
+    this.clearError();
+    this.renderJsonChrome();
   }
 
   /** Test/runtime helper: replace the PM document from JSON source text. */
@@ -395,6 +617,7 @@ export class ScriptEditor {
       this.sourceInput.value = this.jsonText;
     }
     this.renderJsonChrome();
+    if (this.view === 'quick') this.renderQuickView();
     if (this.editor) {
       this.applyJsonContent();
       this.applyJsonMode();
@@ -409,6 +632,7 @@ export class ScriptEditor {
     this.jsWrap.hidden = isJson;
 
     const isFeature = this.target === 'feature';
+    if (this.quickButton) this.quickButton.hidden = !this.isQuickAvailable();
     const isJsonScript = this.format === 'json';
     const isSketch = isJsonScript && this.jsonKind === 'sketch';
     if (this.nameField) this.nameField.hidden = isFeature;
@@ -527,6 +751,17 @@ export class ScriptEditor {
       button.classList.toggle('is-active', active);
       button.setAttribute('aria-selected', String(active));
       button.tabIndex = active ? 0 : -1;
+    }
+    if (this.quickButton) this.quickButton.hidden = !this.isQuickAvailable();
+    this.quickHost.hidden = this.view !== 'quick';
+    this.jsonHost.inert = this.view === 'quick';
+    this.jsonWrap.classList.toggle('is-quick', this.view === 'quick');
+    if (this.view === 'quick') {
+      this.jsonStatus.textContent = this.quickInvalid
+        ? t('pmSettings.quickInvalid')
+        : t('pmSettings.quickStatus');
+      this.jsonStatus.classList.toggle('is-error', this.quickInvalid);
+      return;
     }
     if (this.editorFailed) {
       this.jsonStatus.textContent = t('pmSettings.editorUnavailable');
@@ -700,6 +935,7 @@ export class ScriptEditor {
   }
 
   private readJsonValue(): { value?: unknown; error?: string } {
+    if (this.view === 'quick') return { value: this.jsonValue };
     if (!this.editor) {
       if (this.jsonInvalid) {
         return { error: this.jsonError ?? t('pmSettings.invalidJsonShort') };
@@ -713,6 +949,10 @@ export class ScriptEditor {
 
   private async submit(): Promise<void> {
     if (!this.options || this.busy) return;
+    if (this.view === 'quick' && this.quickInvalid) {
+      this.showError(t('pmQuickEdit.invalid'));
+      return;
+    }
     let source: string;
     if (this.isJsonMode) {
       const read = this.readJsonValue();

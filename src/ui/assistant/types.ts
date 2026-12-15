@@ -100,6 +100,12 @@ export interface AssistantPanelOptions {
   onStateChange?: (state: AssistantRuntimeState) => void;
   /** Called after "New chat" rotated the local session. */
   onNewSession?: (settings: AssistantSettings) => void;
+  /**
+   * Opens the model-reference chooser, generates the selected files and
+   * returns them. The panel then attaches them through the normal upload
+   * adapter. An empty array means the user cancelled.
+   */
+  selectModelReferences?: () => Promise<File[]>;
 }
 
 export interface AssistantPanelHandle {

@@ -91,14 +91,25 @@ export interface DockActivateOptions {
   persist?: boolean;
 }
 
+/** Screen-space geometry of a detached (floating) dock panel. */
+export interface DockFloatGeometry {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 const STORAGE_KEY = 'mcl_web_docks';
 const OPEN_STORAGE_KEY = 'mcl_web_docks_open';
 const TAB_STORAGE_KEY = 'mcl_web_dock_tabs';
 const SPLIT_STORAGE_KEY = 'mcl_web_dock_split';
+const FLOAT_STORAGE_KEY = 'mcl_web_dock_floats';
 const SPLIT_DEFAULT = 0.5;
 const SPLIT_MIN = 0.15;
 const SPLIT_MAX = 0.85;
 const SIDES: DockSide[] = ['left', 'right', 'bottom'];
+const FLOAT_MIN_WIDTH = 260;
+const FLOAT_MIN_HEIGHT = 180;
 
 const SIZE_VARIABLE: Record<DockSide, string> = {
   left: '--dock-left-w',
@@ -188,6 +199,15 @@ interface DockRecord {
   open: boolean;
 }
 
+interface DetachedPanelRecord {
+  host: HTMLElement;
+  body: HTMLElement;
+  title: HTMLElement;
+  /** Position among the original group's tabs, restored on re-docking. */
+  tabIndex: number;
+  resizeObserver: ResizeObserver | null;
+}
+
 interface PanelRecord {
   id: string;
   side: DockSide;
@@ -199,6 +219,8 @@ interface PanelRecord {
   title: HTMLElement | null;
   kicker: HTMLElement | null;
   tab: HTMLButtonElement;
+  /** Non-null while the panel is a floating tool window. */
+  detached: DetachedPanelRecord | null;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -310,6 +332,41 @@ function writeStoredTabs(tabs: Record<string, string>): void {
   }
 }
 
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function readStoredFloats(): Record<string, DockFloatGeometry> {
+  try {
+    const raw = localStorage.getItem(FLOAT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const floats: Record<string, DockFloatGeometry> = {};
+    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const record = value as Record<string, unknown>;
+      floats[id] = {
+        left: numberOr(record.left, 80),
+        top: numberOr(record.top, 80),
+        width: numberOr(record.width, 420),
+        height: numberOr(record.height, 480),
+      };
+    }
+    return floats;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredFloats(floats: Record<string, DockFloatGeometry>): void {
+  try {
+    localStorage.setItem(FLOAT_STORAGE_KEY, JSON.stringify(floats));
+  } catch {
+    // Storage may be unavailable in private contexts.
+  }
+}
+
 export class DockManager {
   private readonly docks = new Map<DockSide, DockRecord>();
   private readonly panels = new Map<string, PanelRecord>();
@@ -319,6 +376,7 @@ export class DockManager {
   private readonly storedOpen = readStoredOpen();
   private readonly storedTabs = readStoredTabs();
   private readonly storedSplit = readStoredSplit();
+  private readonly storedFloats = readStoredFloats();
   private readonly onWindowResize = (): void => this.reclamp();
 
   constructor() {
@@ -334,6 +392,7 @@ export class DockManager {
     });
 
     this.restoreActiveTabs();
+    this.restoreFloatingPanels();
     this.reclamp();
     window.addEventListener('resize', this.onWindowResize);
   }
@@ -400,6 +459,9 @@ export class DockManager {
     } else if (!group.activeId) {
       this.activatePanel(record.id);
     }
+    if (this.storedFloats[record.id]) {
+      this.detachPanel(record, this.storedFloats[record.id], false);
+    }
     return this.handle(record);
   }
 
@@ -411,6 +473,27 @@ export class DockManager {
   /** Panel body element, handy when filling it at runtime. */
   getBody(id: string): HTMLElement | null {
     return this.panels.get(id)?.body ?? null;
+  }
+
+  /** Whether a panel currently floats outside its dock. */
+  isPanelFloating(id: string): boolean {
+    return Boolean(this.panels.get(id)?.detached);
+  }
+
+  /** Pop a panel out into a movable/resizable tool window. */
+  floatPanel(id: string, geometry?: DockFloatGeometry): boolean {
+    const record = this.panels.get(id);
+    if (!record || record.detached) return false;
+    this.detachPanel(record, geometry);
+    return true;
+  }
+
+  /** Return a floating panel to its original dock group and tab strip. */
+  dockPanel(id: string): boolean {
+    const record = this.panels.get(id);
+    if (!record?.detached) return false;
+    this.restorePanel(record);
+    return true;
   }
 
   /**
@@ -430,6 +513,12 @@ export class DockManager {
   activatePanel(panelId: string, options: DockActivateOptions = {}): void {
     const record = this.panels.get(panelId);
     if (!record) return;
+    if (record.detached) {
+      record.detached.host.classList.add('is-focused');
+      if (options.focus) record.detached.host.focus();
+      this.emitActivate(record);
+      return;
+    }
     const dock = this.docks.get(record.side);
     const group = dock?.groups.get(record.group);
     if (!dock || !group) return;
@@ -530,6 +619,272 @@ export class DockManager {
   dispose(): void {
     window.removeEventListener('resize', this.onWindowResize);
     this.listeners.clear();
+  }
+
+  // ---------- floating (detached) panels ----------
+
+  /** Drag a tab beyond a small threshold to pop its panel out. */
+  private startTabDrag(record: PanelRecord, event: PointerEvent): void {
+    if (event.button !== 0 || record.detached) return;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let finished = false;
+
+    const cleanup = (): void => {
+      if (finished) return;
+      finished = true;
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onEnd);
+      document.removeEventListener('pointercancel', onEnd);
+      document.body.classList.remove('is-dock-tab-dragging');
+    };
+    const onMove = (move: PointerEvent): void => {
+      if (move.pointerId !== pointerId) return;
+      if (Math.hypot(move.clientX - startX, move.clientY - startY) < 8) return;
+      cleanup();
+      this.detachPanel(
+        record,
+        this.defaultFloatGeometry(record.side, move.clientX, move.clientY),
+      );
+    };
+    const onEnd = (end: PointerEvent): void => {
+      if (end.pointerId !== pointerId) return;
+      cleanup();
+    };
+
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onEnd);
+    document.addEventListener('pointercancel', onEnd);
+  }
+
+  private restoreFloatingPanels(): void {
+    for (const [id, geometry] of Object.entries(this.storedFloats)) {
+      const record = this.panels.get(id);
+      if (record && !record.detached) this.detachPanel(record, geometry, false);
+    }
+  }
+
+  private defaultFloatGeometry(
+    side: DockSide,
+    clientX?: number,
+    clientY?: number,
+  ): DockFloatGeometry {
+    const width = Math.min(440, Math.max(FLOAT_MIN_WIDTH, window.innerWidth * 0.32));
+    const height = Math.min(520, Math.max(FLOAT_MIN_HEIGHT, window.innerHeight * 0.55));
+    if (clientX !== undefined && clientY !== undefined) {
+      return this.clampFloatGeometry({
+        left: clientX - width / 2,
+        // A bottom-dock tab sits near the screen edge; open the window above
+        // the pointer so it has room to move.
+        top: side === 'bottom' ? clientY - height - 20 : clientY - 24,
+        width,
+        height,
+      });
+    }
+    const left =
+      side === 'right'
+        ? window.innerWidth - width - 340
+        : side === 'bottom'
+          ? (window.innerWidth - width) / 2
+          : 320;
+    const top = side === 'bottom' ? window.innerHeight * 0.2 : 150;
+    return this.clampFloatGeometry({ left, top, width, height });
+  }
+
+  private clampFloatGeometry(geometry: DockFloatGeometry): DockFloatGeometry {
+    const maxWidth = Math.max(180, window.innerWidth - 16);
+    const maxHeight = Math.max(140, window.innerHeight - 16);
+    const width = Math.round(clamp(geometry.width, Math.min(FLOAT_MIN_WIDTH, maxWidth), maxWidth));
+    const height = Math.round(clamp(geometry.height, Math.min(FLOAT_MIN_HEIGHT, maxHeight), maxHeight));
+    return {
+      left: Math.round(clamp(geometry.left, 8, Math.max(8, window.innerWidth - width - 8))),
+      top: Math.round(clamp(geometry.top, 8, Math.max(8, window.innerHeight - height - 8))),
+      width,
+      height,
+    };
+  }
+
+  private applyFloatGeometry(host: HTMLElement, geometry: DockFloatGeometry): void {
+    const next = this.clampFloatGeometry(geometry);
+    host.style.left = `${next.left}px`;
+    host.style.top = `${next.top}px`;
+    host.style.width = `${next.width}px`;
+    host.style.height = `${next.height}px`;
+  }
+
+  private geometryFromHost(host: HTMLElement): DockFloatGeometry {
+    const rect = host.getBoundingClientRect();
+    return {
+      left: Math.round(rect.left),
+      top: Math.round(rect.top),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    };
+  }
+
+  private persistFloatGeometry(id: string, geometry: DockFloatGeometry): void {
+    this.storedFloats[id] = geometry;
+    writeStoredFloats(this.storedFloats);
+  }
+
+  private startFloatDrag(record: PanelRecord, event: PointerEvent): void {
+    const detached = record.detached;
+    if (!detached || event.button !== 0) return;
+    const target = event.target as Element | null;
+    if (target?.closest('[data-dock-float-dock]')) return;
+    event.preventDefault();
+    const host = detached.host;
+    const rect = host.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pointerId = event.pointerId;
+    host.classList.add('is-dragging');
+    document.body.classList.add('is-dock-float-dragging');
+
+    const onMove = (move: PointerEvent): void => {
+      if (move.pointerId !== pointerId) return;
+      this.applyFloatGeometry(host, {
+        left: rect.left + (move.clientX - startX),
+        top: rect.top + (move.clientY - startY),
+        width: rect.width,
+        height: rect.height,
+      });
+    };
+    const onEnd = (end: PointerEvent): void => {
+      if (end.pointerId !== pointerId) return;
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onEnd);
+      document.removeEventListener('pointercancel', onEnd);
+      host.classList.remove('is-dragging');
+      document.body.classList.remove('is-dock-float-dragging');
+      this.persistFloatGeometry(record.id, this.geometryFromHost(host));
+    };
+
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onEnd);
+    document.addEventListener('pointercancel', onEnd);
+  }
+
+  private detachPanel(
+    record: PanelRecord,
+    geometry?: DockFloatGeometry,
+    persist = true,
+  ): void {
+    const dock = this.docks.get(record.side);
+    const group = dock?.groups.get(record.group);
+    if (!dock || !group || record.detached) return;
+
+    const wasActive = group.activeId === record.id;
+    const tabIndex = [...group.tabs.children].indexOf(record.tab);
+    const nextGeometry = this.clampFloatGeometry(
+      geometry ?? this.defaultFloatGeometry(record.side),
+    );
+
+    const host = document.createElement('div');
+    host.className = 'dock-float';
+    host.id = `dock-float-${record.id}`;
+    host.dataset.dockFloat = record.id;
+    host.tabIndex = -1;
+
+    const head = document.createElement('div');
+    head.className = 'dock-float-head';
+    const iconSource = record.tab.querySelector<HTMLElement>('.dock-tab-icon');
+    if (iconSource) head.append(iconSource.cloneNode(true));
+    const title = document.createElement('span');
+    title.className = 'dock-float-title';
+    const tabLabel = record.tab.querySelector<HTMLElement>('.dock-tab-label');
+    title.textContent = tabLabel?.textContent?.trim() || record.title?.textContent?.trim() || record.id;
+    if (tabLabel?.dataset.i18n) title.dataset.i18n = tabLabel.dataset.i18n;
+    const dockButton = document.createElement('button');
+    dockButton.type = 'button';
+    dockButton.className = 'dock-float-dock';
+    dockButton.dataset.dockFloatDock = record.id;
+    dockButton.dataset.i18n = 'docks.floatRestore';
+    dockButton.dataset.i18nTitle = 'docks.floatRestore';
+    dockButton.textContent = t('docks.floatRestore');
+    head.append(title, dockButton);
+    head.addEventListener('pointerdown', (event) => this.startFloatDrag(record, event));
+
+    const body = document.createElement('div');
+    body.className = 'dock-float-body';
+    host.append(head, body);
+    document.body.append(host);
+    this.applyFloatGeometry(host, nextGeometry);
+
+    record.detached = {
+      host,
+      body,
+      title,
+      tabIndex: tabIndex >= 0 ? tabIndex : group.tabs.childElementCount,
+      resizeObserver: null,
+    };
+    record.tab.remove();
+    record.element.hidden = false;
+    record.element.classList.add('is-dock-floating');
+    record.element.setAttribute('aria-label', title.textContent ?? record.id);
+    body.append(record.element);
+
+    dockButton.addEventListener('click', () => this.dockPanel(record.id));
+
+    const observer = new ResizeObserver(() => {
+      if (!record.detached) return;
+      this.persistFloatGeometry(record.id, this.geometryFromHost(host));
+    });
+    observer.observe(host);
+    record.detached.resizeObserver = observer;
+
+    if (wasActive) {
+      group.activeId = null;
+      const remaining = this.panelIds(record.side, group.id);
+      if (remaining.length > 0) {
+        const next = remaining[Math.min(tabIndex, remaining.length - 1)] ?? remaining[0];
+        this.applyActive(dock, group, next, true);
+      } else {
+        delete this.storedTabs[this.tabKey(record.side, group.id)];
+        writeStoredTabs(this.storedTabs);
+      }
+    }
+    this.showEmptyPlaceholder(
+      record.side,
+      record.group,
+      this.panelIds(record.side, record.group).length === 0,
+    );
+    if (persist) this.persistFloatGeometry(record.id, nextGeometry);
+    this.emitActivate(record);
+  }
+
+  private restorePanel(record: PanelRecord): void {
+    const detached = record.detached;
+    const dock = this.docks.get(record.side);
+    const group = dock?.groups.get(record.group);
+    if (!detached || !dock || !group) return;
+
+    detached.resizeObserver?.disconnect();
+    detached.host.remove();
+    record.detached = null;
+    record.element.classList.remove('is-dock-floating');
+    detached.host.classList.remove('is-focused');
+    record.element.removeAttribute('aria-label');
+    record.element.hidden = true;
+    group.panelsHost.append(record.element);
+    const tabs = group.tabs;
+    const index = Math.min(detached.tabIndex, tabs.childElementCount);
+    tabs.insertBefore(record.tab, tabs.children[index] ?? null);
+    this.showEmptyPlaceholder(record.side, record.group, false);
+    delete this.storedFloats[record.id];
+    writeStoredFloats(this.storedFloats);
+    this.activatePanel(record.id);
+  }
+
+  private emitActivate(record: PanelRecord): void {
+    for (const listener of this.activateListeners) {
+      listener({
+        panelId: record.id,
+        side: record.side,
+        group: record.group,
+      });
+    }
   }
 
   private adoptDock(element: HTMLElement, side: DockSide): void {
@@ -878,6 +1233,14 @@ export class DockManager {
       this.applySplit(record, false);
       this.applySize(record, false);
     }
+    for (const panel of this.panels.values()) {
+      if (panel.detached) {
+        this.applyFloatGeometry(
+          panel.detached.host,
+          this.geometryFromHost(panel.detached.host),
+        );
+      }
+    }
   }
 
   private startResize(record: DockRecord, event: PointerEvent): void {
@@ -1008,6 +1371,7 @@ export class DockManager {
       title,
       kicker: header.querySelector<HTMLElement>('.dock-panel-kicker'),
       tab: null as unknown as HTMLButtonElement,
+      detached: null,
     };
     record.tab = this.createTab(record);
 
@@ -1047,6 +1411,9 @@ export class DockManager {
 
     tab.addEventListener('click', () => this.activatePanel(record.id, { focus: true }));
     tab.addEventListener('keydown', (event) => this.onTabKeyDown(event, record));
+    tab.addEventListener('pointerdown', (event) => this.startTabDrag(record, event));
+    tab.dataset.i18nTitle = 'docks.detachHint';
+    tab.title = t('docks.detachHint');
     return tab;
   }
 
@@ -1093,7 +1460,10 @@ export class DockManager {
 
   private panelIds(side: DockSide, groupId: string): string[] {
     return [...this.panels.values()]
-      .filter((panel) => panel.side === side && panel.group === groupId)
+      .filter(
+        (panel) =>
+          panel.side === side && panel.group === groupId && !panel.detached,
+      )
       .map((panel) => panel.id);
   }
 
@@ -1130,7 +1500,9 @@ export class DockManager {
     persist: boolean,
   ): void {
     for (const panel of this.panels.values()) {
-      if (panel.side !== dock.side || panel.group !== group.id) continue;
+      if (panel.side !== dock.side || panel.group !== group.id || panel.detached) {
+        continue;
+      }
       const active = panel.id === panelId;
       panel.element.hidden = !active;
       panel.tab.classList.toggle('is-active', active);
@@ -1212,6 +1584,10 @@ export class DockManager {
             label.dataset.i18n = titleKey;
             applyStaticTranslations(record.tab);
           }
+          if (record.detached) {
+            record.detached.title.dataset.i18n = titleKey;
+            applyStaticTranslations(record.detached.host);
+          }
           return;
         }
         if (record.title) {
@@ -1221,6 +1597,10 @@ export class DockManager {
         if (label) {
           delete label.dataset.i18n;
           label.textContent = title;
+        }
+        if (record.detached) {
+          delete record.detached.title.dataset.i18n;
+          record.detached.title.textContent = title;
         }
       },
       activate: (options?: { focus?: boolean }) => {
@@ -1232,6 +1612,13 @@ export class DockManager {
   }
 
   private remove(record: PanelRecord): void {
+    if (record.detached) {
+      record.detached.resizeObserver?.disconnect();
+      record.detached.host.remove();
+      record.detached = null;
+      delete this.storedFloats[record.id];
+      writeStoredFloats(this.storedFloats);
+    }
     record.tab.remove();
     record.element.remove();
     this.panels.delete(record.id);

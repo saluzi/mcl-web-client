@@ -362,14 +362,17 @@ export function isConstraintType(type: string): boolean {
  * A PM document whose single root feature is a `PlanegcsScript` operator.
  *
  * `geometry.parameters.script` carries the **whole sketch document** (plane,
- * version and primitives) as a JSON string, so the operator can rebuild the
- * sketch in world coordinates instead of receiving bare 2D primitives.
+ * version and primitives) as a JSON object (the service also accepts a JSON
+ * string), so the operator can rebuild the sketch in world coordinates instead
+ * of receiving bare 2D primitives.
  */
 export function buildPlanegcsOperatorDocument(
   name: string,
   document: SketchDocument,
 ): string {
-  const script = serializeSketchDocument(document);
+  // `parameters.script` accepts both a JSON object and a JSON string; store the
+  // object form so the operator document stays readable.
+  const script = JSON.parse(serializeSketchDocument(document)) as SketchDocument;
   return JSON.stringify(
     {
       type: 'FeatureCollection',
@@ -383,9 +386,12 @@ export function buildPlanegcsOperatorDocument(
             coordinates: [],
             parameters: {
               script,
-              return_wire: true,
-              edge_sort: true,
-              linear_to_lerance: 0.000001,
+              return_points: false,
+              return_edges: true,
+              return_wires: true,
+              return_closed_wires: false,
+              return_faces: false,
+              tolerance: 0.000001,
             },
             properties: { name },
           },

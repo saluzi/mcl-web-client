@@ -190,6 +190,8 @@ export class ViewCube {
       antialias: true,
       alpha: true,
       powerPreference: 'low-power',
+      // Full-page snapshots copy this canvas through html2canvas.
+      preserveDrawingBuffer: true,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setClearColor(0x000000, 0);

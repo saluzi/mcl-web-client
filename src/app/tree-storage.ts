@@ -36,6 +36,8 @@ export interface StoredTreeScriptNode {
   color: string;
   opacity: number;
   visible: boolean;
+  /** Per-primitive colour overrides keyed by the 0-based primitive index. */
+  primitiveColors?: Record<string, string>;
   /** PM nodes: base URL of the service that owns the root creator. */
   pmServiceUrl?: string | null;
 }
@@ -72,6 +74,18 @@ function clampOpacity(value: unknown): number {
     : 1;
 }
 
+/** Validate primitive colour overrides; invalid entries are dropped. */
+function readPrimitiveColors(value: unknown): Record<string, string> {
+  if (!isRecord(value)) return {};
+  const colors: Record<string, string> = {};
+  for (const [key, color] of Object.entries(value)) {
+    if (!/^\d+$/.test(key)) continue;
+    if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color.trim())) continue;
+    colors[key] = color.trim();
+  }
+  return colors;
+}
+
 /** Serializable, body-free copy of the tree. */
 export function createStoredTreeState(
   snapshot: TreeSnapshot,
@@ -97,6 +111,9 @@ export function createStoredTreeState(
       color: node.color,
       opacity: node.opacity,
       visible: node.visible,
+      ...(Object.keys(node.primitiveColors).length > 0
+        ? { primitiveColors: { ...node.primitiveColors } }
+        : {}),
       ...(node.type === 'pm' ? { pmServiceUrl: node.serviceUrl } : {}),
     };
   });
@@ -159,6 +176,7 @@ export function parseStoredTreeState(raw: string | null): StoredTreeState | null
             : NODE_COLORS[0],
         opacity: clampOpacity(rawNode.opacity),
         visible,
+        primitiveColors: readPrimitiveColors(rawNode.primitiveColors),
         ...(rawNode.type === 'pm'
           ? {
               pmServiceUrl:
@@ -246,6 +264,8 @@ export function storedTreeToSnapshot(state: StoredTreeState): TreeSnapshot {
           visible: node.visible,
           bodyIds: [],
           primitiveVisible: {},
+          primitiveColors: { ...(node.primitiveColors ?? {}) },
+          pmPrimitiveColors: {},
           serviceUrl: node.pmServiceUrl ?? null,
         } satisfies ScriptNode;
       }
@@ -260,6 +280,8 @@ export function storedTreeToSnapshot(state: StoredTreeState): TreeSnapshot {
         visible: node.visible,
         bodyIds: [],
         primitiveVisible: {},
+        primitiveColors: { ...(node.primitiveColors ?? {}) },
+        pmPrimitiveColors: {},
       } satisfies ScriptNode;
     }),
     sequence: state.sequence,

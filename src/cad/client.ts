@@ -87,6 +87,15 @@ export class CadClient {
     return this.kernel.exportBodies(bodyIds, format);
   }
 
+  /** Serialize several detached OCCT shapes as one file (compound if needed). */
+  exportShapes(
+    shapes: any[],
+    format: ExportFormat,
+    options: { brepVersion?: BrepWriteVersion } = {},
+  ): Uint8Array {
+    return this.kernel.exportShapes(shapes, format, options);
+  }
+
   /** Serialize one detached OCCT shape (face, edge, vertex, …) as a file. */
   exportShape(
     shape: any,

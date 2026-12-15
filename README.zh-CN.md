@@ -41,10 +41,12 @@
 ```shell
 conda create -n mclcad
 conda activate mclcad
-conda install conda-forge::python=3.11.12
+conda install python=3.11
 conda install conda-forge::nodejs
 conda install conda-forge::pythonocc-core==7.9
+conda install conda-forge::cadquery
 pip install mclpm
+pip install ifcopenshell
 ```
 
 ### 2. （可选）下载并部署 File Browser

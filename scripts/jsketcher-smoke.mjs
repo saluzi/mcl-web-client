@@ -1176,7 +1176,9 @@ await step('context menu: converts a jsketch node to a JsketcherScript PM operat
       .find((entry) => entry.type === 'pm' && entry.name === 'JSketcher edited PM');
     const pmDocument = JSON.parse(node.script);
     const root = pmDocument.features[0];
-    const sketch = JSON.parse(root.geometry.parameters.script);
+    const scriptValue = root.geometry.parameters.script;
+    const sketch =
+      typeof scriptValue === 'string' ? JSON.parse(scriptValue) : scriptValue;
     return {
       roots: window.mcl_web.getTreeModel().roots().length,
       pmName: node.name,
@@ -1187,6 +1189,9 @@ await step('context menu: converts a jsketch node to a JsketcherScript PM operat
       coordinates: root.geometry.coordinates,
       rootProperties: root.geometry.properties,
       parameters: root.geometry.parameters,
+      scriptIsObject: Boolean(
+        scriptValue && typeof scriptValue === 'object' && !Array.isArray(scriptValue),
+      ),
       sketchVersion: sketch.version,
       sketchObjects: sketch.objects.length,
       sketchPlane: sketch.metadata?.mclPlane,
@@ -1204,9 +1209,16 @@ await step('context menu: converts a jsketch node to a JsketcherScript PM operat
   assert(after.creatorGroup === 'operator', `unexpected creator_group: ${after.creatorGroup}`);
   assert(Array.isArray(after.coordinates) && after.coordinates.length === 0, 'PM coordinates should be empty');
   assert(after.rootProperties?.name === 'JSketcher edited PM', 'PM root properties.name is missing');
-  assert(after.parameters.return_wire === true, 'return_wire default is missing');
-  assert(after.parameters.edge_sort === true, 'edge_sort default is missing');
-  assert(after.parameters.linear_to_lerance === 0.000001, 'linear tolerance default is missing');
+  assert(after.parameters.return_points === false, 'return_points default is wrong');
+  assert(after.parameters.return_edges === true, 'return_edges default is wrong');
+  assert(after.parameters.return_wires === true, 'return_wires default is wrong');
+  assert(
+    after.parameters.return_closed_wires === false,
+    'return_closed_wires default is wrong',
+  );
+  assert(after.parameters.return_faces === false, 'return_faces default is wrong');
+  assert(after.parameters.tolerance === 0.000001, 'tolerance default is wrong');
+  assert(after.scriptIsObject, 'JsketcherScript script should be a JSON object');
   assert(after.sketchVersion === 3, 'embedded script is not JSketcher SketchFormat_V3');
   assert(after.sketchObjects === 3, `embedded script kept ${after.sketchObjects} objects instead of 3`);
   assert(after.sketchPlane?.type === 'XY', 'embedded script lost the sketch plane');

@@ -130,6 +130,107 @@ function dedupeByPoint<T extends { point: Point2 }>(items: T[]): T[] {
   return result;
 }
 
+/** Planar ellipse frame: centre, semi-axes and major-axis rotation. */
+export interface EllipseFrame {
+  center: Point2;
+  rx: number;
+  ry: number;
+  rotation: number;
+}
+
+/**
+ * PlaneGCS defines an ellipse by its centre, one focus point and the semi-minor
+ * radius. The semi-major radius is derived from the focal distance.
+ */
+export function ellipseFrame(
+  center: Point2,
+  focus: Point2,
+  radmin: number,
+): EllipseFrame | null {
+  const focal = Math.hypot(focus.x - center.x, focus.y - center.y);
+  const ry = Math.abs(radmin);
+  const rx = Math.hypot(focal, ry);
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx < EPS || ry < EPS) {
+    return null;
+  }
+  return {
+    center: { x: center.x, y: center.y },
+    rx,
+    ry,
+    rotation: focal < EPS ? 0 : Math.atan2(focus.y - center.y, focus.x - center.x),
+  };
+}
+
+export function ellipsePointAt(frame: EllipseFrame, parameter: number): Point2 {
+  const cos = Math.cos(frame.rotation);
+  const sin = Math.sin(frame.rotation);
+  const x = frame.rx * Math.cos(parameter);
+  const y = frame.ry * Math.sin(parameter);
+  return {
+    x: frame.center.x + x * cos - y * sin,
+    y: frame.center.y + x * sin + y * cos,
+  };
+}
+
+export function ellipseParameterAt(frame: EllipseFrame, point: Point2): number {
+  const dx = point.x - frame.center.x;
+  const dy = point.y - frame.center.y;
+  const cos = Math.cos(-frame.rotation);
+  const sin = Math.sin(-frame.rotation);
+  const localX = dx * cos - dy * sin;
+  const localY = dx * sin + dy * cos;
+  return normalizeAngle(Math.atan2(localY / frame.ry, localX / frame.rx));
+}
+
+/** Polyline approximation used for display, hit testing and bounds. */
+export function ellipsePolyline(
+  frame: EllipseFrame,
+  start = 0,
+  end = Math.PI * 2,
+  steps = 96,
+): Point2[] {
+  const span = end - start <= EPS ? Math.PI * 2 : end - start;
+  const count = Math.max(12, Math.round(steps));
+  const points: Point2[] = [];
+  for (let index = 0; index <= count; index += 1) {
+    points.push(ellipsePointAt(frame, start + (span * index) / count));
+  }
+  return points;
+}
+
+/** Intersect a line/segment with an ellipse, in world sketch coordinates. */
+export function lineEllipseIntersections(
+  a1: Point2,
+  a2: Point2,
+  frame: EllipseFrame,
+  options: { infinite?: boolean } = {},
+): Array<{ point: Point2; t: number }> {
+  const cos = Math.cos(frame.rotation);
+  const sin = Math.sin(frame.rotation);
+  const toLocal = (point: Point2): Point2 => {
+    const dx = point.x - frame.center.x;
+    const dy = point.y - frame.center.y;
+    return {
+      x: (dx * cos + dy * sin) / frame.rx,
+      y: (-dx * sin + dy * cos) / frame.ry,
+    };
+  };
+  const localA = toLocal(a1);
+  const localB = toLocal(a2);
+  const local = lineCircleIntersections(localA, localB, { x: 0, y: 0 }, 1, options);
+  return local.map((hit) => {
+    const x = hit.point.x * frame.rx;
+    const y = hit.point.y * frame.ry;
+    return {
+      point: {
+        x: frame.center.x + x * cos - y * sin,
+        y: frame.center.y + x * sin + y * cos,
+      },
+      t: hit.t,
+    };
+  });
+}
+
 /** Normalize an angle to [0, 2π). */
 export function normalizeAngle(angle: number): number {
   const turn = Math.PI * 2;

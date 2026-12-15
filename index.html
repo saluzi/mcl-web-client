@@ -16,7 +16,13 @@
       <canvas id="viewport" aria-label="三维视图" data-i18n-aria="app.view"></canvas>
       <div class="stage-vignette" aria-hidden="true"></div>
 
-      <header class="topbar" role="toolbar" aria-label="CAD 工具" data-i18n-aria="toolbar.aria">
+      <header class="topbar" id="topbar" role="toolbar" aria-label="CAD 工具" data-i18n-aria="toolbar.aria">
+        <span class="topbar-brand" role="img" aria-label="MCL">
+          <img src="./logo.svg" alt="MCL" draggable="false" />
+        </span>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
         <button class="tool-btn" type="button" id="btn-import-loader" disabled data-tip="导入本地模型文件" data-i18n-tip="import.tip" aria-label="导入" data-i18n-aria="import.aria">
           <span class="icon" data-icon="download"></span><span class="tool-label" data-i18n="import.label">导入</span>
         </button>
@@ -82,27 +88,34 @@
 
         <div class="toolbar-group" role="group" aria-label="视图" data-i18n-aria="view.aria">
           <span class="group-label" data-i18n="view.group">视图</span>
-          <button class="tool-btn is-active" type="button" data-view="iso" data-tip="轴测视图" data-i18n-tip="view.tip.iso">
-            <span class="icon" data-icon="iso"></span><span class="tool-label" data-i18n="view.iso">轴测</span>
-          </button>
-          <button class="tool-btn" type="button" data-view="front" data-tip="前视图" data-i18n-tip="view.tip.front">
-            <span class="icon" data-icon="viewFront"></span><span class="tool-label" data-i18n="view.front">前</span>
-          </button>
-          <button class="tool-btn" type="button" data-view="back" data-tip="后视图" data-i18n-tip="view.tip.back">
-            <span class="icon" data-icon="viewBack"></span><span class="tool-label" data-i18n="view.back">后</span>
-          </button>
-          <button class="tool-btn" type="button" data-view="left" data-tip="左视图" data-i18n-tip="view.tip.left">
-            <span class="icon" data-icon="viewLeft"></span><span class="tool-label" data-i18n="view.left">左</span>
-          </button>
-          <button class="tool-btn" type="button" data-view="right" data-tip="右视图" data-i18n-tip="view.tip.right">
-            <span class="icon" data-icon="viewRight"></span><span class="tool-label" data-i18n="view.right">右</span>
-          </button>
-          <button class="tool-btn" type="button" data-view="top" data-tip="顶视图" data-i18n-tip="view.tip.top">
-            <span class="icon" data-icon="viewTop"></span><span class="tool-label" data-i18n="view.top">顶</span>
-          </button>
-          <button class="tool-btn" type="button" data-view="bottom" data-tip="底视图" data-i18n-tip="view.tip.bottom">
-            <span class="icon" data-icon="viewBottom"></span><span class="tool-label" data-i18n="view.bottom">底</span>
-          </button>
+          <div class="pick-dropdown" id="view-dropdown">
+            <button class="tool-btn pick-trigger" type="button" id="btn-view-mode" aria-haspopup="menu" aria-expanded="false" data-tip="标准视图：轴测 / 前 / 后 / 左 / 右 / 顶 / 底" data-i18n-tip="view.triggerTip" aria-label="选择标准视图" data-i18n-aria="view.triggerAria">
+              <span class="icon" id="view-mode-icon" data-icon="iso"></span><span class="tool-label" id="view-mode-label" data-i18n="view.iso">轴测</span><span class="icon pick-caret" data-icon="chevronDown" aria-hidden="true"></span>
+            </button>
+            <div class="pick-menu" id="view-menu" role="menu" aria-label="标准视图" data-i18n-aria="view.aria" hidden>
+              <button class="pick-menu-item is-active" type="button" role="menuitemradio" data-view="iso" aria-checked="true" data-tip="轴测视图" data-i18n-tip="view.tip.iso">
+                <span class="icon" data-icon="iso"></span><span class="tool-label" data-i18n="view.iso">轴测</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-view="front" aria-checked="false" data-tip="前视图" data-i18n-tip="view.tip.front">
+                <span class="icon" data-icon="viewFront"></span><span class="tool-label" data-i18n="view.front">前</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-view="back" aria-checked="false" data-tip="后视图" data-i18n-tip="view.tip.back">
+                <span class="icon" data-icon="viewBack"></span><span class="tool-label" data-i18n="view.back">后</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-view="left" aria-checked="false" data-tip="左视图" data-i18n-tip="view.tip.left">
+                <span class="icon" data-icon="viewLeft"></span><span class="tool-label" data-i18n="view.left">左</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-view="right" aria-checked="false" data-tip="右视图" data-i18n-tip="view.tip.right">
+                <span class="icon" data-icon="viewRight"></span><span class="tool-label" data-i18n="view.right">右</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-view="top" aria-checked="false" data-tip="顶视图" data-i18n-tip="view.tip.top">
+                <span class="icon" data-icon="viewTop"></span><span class="tool-label" data-i18n="view.top">顶</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-view="bottom" aria-checked="false" data-tip="底视图" data-i18n-tip="view.tip.bottom">
+                <span class="icon" data-icon="viewBottom"></span><span class="tool-label" data-i18n="view.bottom">底</span>
+              </button>
+            </div>
+          </div>
           <button class="tool-btn fit-btn" type="button" id="btn-fit" data-tip="适应视图（仅考虑可见对象）" data-i18n-tip="view.tip.fit">
             <span class="icon" data-icon="fit"></span><span class="tool-label" data-i18n="view.fit">适应</span>
           </button>
@@ -119,17 +132,47 @@
 
         <span class="toolbar-sep" aria-hidden="true"></span>
 
-        <div class="toolbar-group" role="radiogroup" aria-label="显示模式" data-i18n-aria="render.aria">
+        <div class="toolbar-group" role="group" aria-label="显示模式" data-i18n-aria="render.aria">
           <span class="group-label" data-i18n="render.group">显示</span>
-          <button class="tool-btn is-active" type="button" data-render="solid" role="radio" aria-checked="true" data-tip="实体显示" data-i18n-tip="render.tip.solid">
-            <span class="icon" data-icon="renderSolid"></span><span class="tool-label" data-i18n="render.solid">实体</span>
-          </button>
-          <button class="tool-btn" type="button" data-render="wireframe" role="radio" aria-checked="false" data-tip="线框显示" data-i18n-tip="render.tip.wireframe">
-            <span class="icon" data-icon="renderWire"></span><span class="tool-label" data-i18n="render.wireframe">线框</span>
-          </button>
-          <button class="tool-btn" type="button" data-render="triangles" role="radio" aria-checked="false" data-tip="三角面片显示" data-i18n-tip="render.tip.triangles">
-            <span class="icon" data-icon="renderFacets"></span><span class="tool-label" data-i18n="render.triangles">三角面</span>
-          </button>
+          <div class="pick-dropdown" id="render-dropdown">
+            <button class="tool-btn pick-trigger" type="button" id="btn-render-mode" aria-haspopup="menu" aria-expanded="false" data-tip="切换显示模式 · 点击展开" data-i18n-tip="render.triggerTip" aria-label="选择显示模式" data-i18n-aria="render.triggerAria">
+              <span class="icon" id="render-mode-icon" data-icon="renderSolid"></span><span class="tool-label" id="render-mode-label">实体</span><span class="icon pick-caret" data-icon="chevronDown" aria-hidden="true"></span>
+            </button>
+            <div class="pick-menu" id="render-menu" role="menu" aria-label="显示模式" data-i18n-aria="render.aria" hidden>
+              <button class="pick-menu-item is-active" type="button" role="menuitemradio" data-render="solid" aria-checked="true" data-tip="实体显示" data-i18n-tip="render.tip.solid">
+                <span class="icon" data-icon="renderSolid"></span><span class="tool-label" data-i18n="render.solid">实体</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-render="wireframe" aria-checked="false" data-tip="线框显示" data-i18n-tip="render.tip.wireframe">
+                <span class="icon" data-icon="renderWire"></span><span class="tool-label" data-i18n="render.wireframe">线框</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-render="triangles" aria-checked="false" data-tip="三角面片显示：表面叠加三角面片边框" data-i18n-tip="render.tip.triangles">
+                <span class="icon" data-icon="renderFacets"></span><span class="tool-label" data-i18n="render.triangles">三角面</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitemradio" data-render="no-edges" aria-checked="false" data-tip="边消隐显示：只显示表面，不显示边" data-i18n-tip="render.tip.noEdges">
+                <span class="icon" data-icon="renderNoEdges"></span><span class="tool-label" data-i18n="render.noEdges">边消隐</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="toolbar-group" role="group" aria-label="截图与工程图" data-i18n-aria="output.aria">
+          <span class="group-label" data-i18n="output.group">输出</span>
+          <div class="pick-dropdown" id="output-dropdown">
+            <button class="tool-btn pick-trigger" type="button" id="btn-output" aria-haspopup="menu" aria-expanded="false" data-tip="截图与工程图输出" data-i18n-tip="output.tip" aria-label="截图与工程图输出" data-i18n-aria="output.tip">
+              <span class="icon" data-icon="snapshotScreen"></span><span class="tool-label" data-i18n="output.label">输出</span><span class="icon pick-caret" data-icon="chevronDown" aria-hidden="true"></span>
+            </button>
+            <div class="pick-menu" id="output-menu" role="menu" aria-label="截图与工程图输出" data-i18n-aria="output.tip" hidden>
+              <button class="pick-menu-item" type="button" role="menuitem" id="btn-output-screen" data-output="screen" data-tip="全屏截图并下载 PNG" data-i18n-tip="snapshot.tip.screen">
+                <span class="icon" data-icon="snapshotScreen"></span><span class="tool-label" data-i18n="output.screen">全屏截图</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitem" id="btn-output-model" data-output="model" data-tip="截取选中模型的前 / 左 / 顶 / 轴测四视图" data-i18n-tip="snapshot.tip.model">
+                <span class="icon" data-icon="snapshotViews"></span><span class="tool-label" data-i18n="output.model">模型四视图</span>
+              </button>
+              <button class="pick-menu-item" type="button" role="menuitem" id="btn-output-drawing" data-output="drawing" disabled data-tip="从选中的几何节点生成二维工程图" data-i18n-tip="drawing.tip">
+                <span class="icon" data-icon="drawing"></span><span class="tool-label" data-i18n="drawing.button">工程图</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="toolbar-group" role="group" aria-label="网格显示" data-i18n-aria="grid.aria">
@@ -212,11 +255,27 @@
             <button class="tool-btn" type="button" data-sketch-tool="rectangle" aria-pressed="false" data-tip="矩形 · R" data-i18n-tip="sketch.tip.rectangle">
               <span class="icon" data-icon="sketchRect"></span><span class="tool-label" data-i18n="sketch.tool.rectangle">矩形</span>
             </button>
-            <button class="tool-btn" type="button" data-sketch-tool="circle" aria-pressed="false" data-tip="圆 · C" data-i18n-tip="sketch.tip.circle">
+            <button class="tool-btn" type="button" data-sketch-tool="polygon" aria-pressed="false" data-tip="正多边形 · 中心 / 顶点" data-i18n-tip="sketch.tip.polygon">
+              <span class="icon" data-icon="sketchPolygon"></span><span class="tool-label" data-i18n="sketch.tool.polygon">多边形</span>
+            </button>
+            <label class="sketch-tool-option" data-tip="正多边形边数" data-i18n-tip="sketch.sidesTip">
+              <span data-i18n="sketch.sides">边数</span>
+              <input id="sketch-polygon-sides" type="number" min="3" max="64" step="1" value="6" aria-label="正多边形边数" data-i18n-aria="sketch.sides" />
+            </label>
+            <button class="tool-btn" type="button" data-sketch-tool="circle" aria-pressed="false" data-tip="圆 · C · 圆心 / 半径" data-i18n-tip="sketch.tip.circle">
               <span class="icon" data-icon="sketchCircle"></span><span class="tool-label" data-i18n="sketch.tool.circle">圆</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="circle3" aria-pressed="false" data-tip="三点圆 · 依次点击三个点" data-i18n-tip="sketch.tip.circle3">
+              <span class="icon" data-icon="sketchCircle3"></span><span class="tool-label" data-i18n="sketch.tool.circle3">三点圆</span>
             </button>
             <button class="tool-btn" type="button" data-sketch-tool="arc" aria-pressed="false" data-tip="圆弧 · A · 圆心 / 起点 / 终点" data-i18n-tip="sketch.tip.arc">
               <span class="icon" data-icon="sketchArc"></span><span class="tool-label" data-i18n="sketch.tool.arc">圆弧</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="ellipse" aria-pressed="false" data-tip="椭圆 · 中心 / 长轴端点 / 短半轴" data-i18n-tip="sketch.tip.ellipse">
+              <span class="icon" data-icon="sketchEllipse"></span><span class="tool-label" data-i18n="sketch.tool.ellipse">椭圆</span>
+            </button>
+            <button class="tool-btn" type="button" data-sketch-tool="ellipseArc" aria-pressed="false" data-tip="椭圆弧 · 中心 / 长轴端点 / 短半轴 / 起点 / 终点" data-i18n-tip="sketch.tip.ellipseArc">
+              <span class="icon" data-icon="sketchEllipseArc"></span><span class="tool-label" data-i18n="sketch.tool.ellipseArc">椭圆弧</span>
             </button>
             <button class="tool-btn" type="button" data-sketch-tool="trim" aria-pressed="false" data-tip="修剪 · K · 点击要移除的部分" data-i18n-tip="sketch.tip.trim">
               <span class="icon" data-icon="sketchTrim"></span><span class="tool-label" data-i18n="sketch.tool.trim">修剪</span>
@@ -230,16 +289,43 @@
 
           <div class="toolbar-group" role="group" aria-label="约束" data-i18n-aria="sketch.groupConstraints">
             <span class="group-label" data-i18n="sketch.groupConstraintsLabel">约束</span>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="coincident" data-tip="重合：选择两个点" data-i18n-tip="sketch.tip.coincident">◎</button>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="horizontal" data-tip="水平：选择一条线或两个点" data-i18n-tip="sketch.tip.horizontal">H</button>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="vertical" data-tip="竖直：选择一条线或两个点" data-i18n-tip="sketch.tip.vertical">V</button>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="parallel" data-tip="平行：选择两条线" data-i18n-tip="sketch.tip.parallel">∥</button>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="perpendicular" data-tip="垂直：选择两条线" data-i18n-tip="sketch.tip.perpendicular">⊥</button>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="tangent" data-tip="相切：选择线/圆/圆弧" data-i18n-tip="sketch.tip.tangent">T</button>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="equal" data-tip="相等：选择两条线或两个圆/圆弧" data-i18n-tip="sketch.tip.equal">=</button>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="concentric" data-tip="同心：选择两个圆/圆弧" data-i18n-tip="sketch.tip.concentric">◉</button>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="pointOn" data-tip="点在对象上：选择一个点和一条线/圆/圆弧" data-i18n-tip="sketch.tip.pointOn">⌖</button>
-            <button class="tool-btn sketch-glyph-btn" type="button" data-sketch-constraint="fix" data-tip="固定：锁定选中的点" data-i18n-tip="sketch.tip.fix">FIX</button>
+            <div class="pick-dropdown" id="sketch-constraint-dropdown">
+              <button class="tool-btn pick-trigger" type="button" id="btn-sketch-constraint" aria-haspopup="menu" aria-expanded="false" data-tip="约束工具：选择几何后应用" data-i18n-tip="sketch.constraintTriggerTip" aria-label="选择约束" data-i18n-aria="sketch.constraintTriggerAria">
+                <span class="icon" data-icon="sketchConstraint"></span><span class="tool-label" data-i18n="sketch.constraints">约束</span><span class="icon pick-caret" data-icon="chevronDown" aria-hidden="true"></span>
+              </button>
+              <div class="pick-menu sketch-constraint-menu" id="sketch-constraint-menu" role="menu" aria-label="约束工具" data-i18n-aria="sketch.constraintTriggerAria" hidden>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="coincident" data-tip="重合：选择两个点" data-i18n-tip="sketch.tip.coincident">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">◎</span><span class="tool-label" data-i18n="sketch.constraint.coincident">重合</span>
+                </button>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="horizontal" data-tip="水平：选择一条线或两个点" data-i18n-tip="sketch.tip.horizontal">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">H</span><span class="tool-label" data-i18n="sketch.constraint.horizontal">水平</span>
+                </button>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="vertical" data-tip="竖直：选择一条线或两个点" data-i18n-tip="sketch.tip.vertical">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">V</span><span class="tool-label" data-i18n="sketch.constraint.vertical">竖直</span>
+                </button>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="parallel" data-tip="平行：选择两条线" data-i18n-tip="sketch.tip.parallel">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">∥</span><span class="tool-label" data-i18n="sketch.constraint.parallel">平行</span>
+                </button>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="perpendicular" data-tip="垂直：选择两条线" data-i18n-tip="sketch.tip.perpendicular">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">⊥</span><span class="tool-label" data-i18n="sketch.constraint.perpendicular">垂直</span>
+                </button>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="tangent" data-tip="相切：选择线/圆/圆弧" data-i18n-tip="sketch.tip.tangent">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">T</span><span class="tool-label" data-i18n="sketch.constraint.tangent">相切</span>
+                </button>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="equal" data-tip="相等：选择两条线或两个圆/圆弧" data-i18n-tip="sketch.tip.equal">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">=</span><span class="tool-label" data-i18n="sketch.constraint.equal">相等</span>
+                </button>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="concentric" data-tip="同心：选择两个圆/圆弧" data-i18n-tip="sketch.tip.concentric">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">◉</span><span class="tool-label" data-i18n="sketch.constraint.concentric">同心</span>
+                </button>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="pointOn" data-tip="点在对象上：选择一个点和一条线/圆/圆弧" data-i18n-tip="sketch.tip.pointOn">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">⌖</span><span class="tool-label" data-i18n="sketch.constraint.pointOn">点在对象上</span>
+                </button>
+                <button class="pick-menu-item sketch-constraint-item" type="button" role="menuitem" data-sketch-constraint="fix" data-tip="固定：锁定选中的点" data-i18n-tip="sketch.tip.fix">
+                  <span class="sketch-constraint-glyph" aria-hidden="true">FIX</span><span class="tool-label" data-i18n="sketch.constraint.fix">固定</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           <span class="toolbar-sep" aria-hidden="true"></span>
@@ -254,6 +340,28 @@
           <span class="toolbar-sep" aria-hidden="true"></span>
 
           <div class="toolbar-group" role="group" aria-label="编辑" data-i18n-aria="sketch.groupEdit">
+            <button class="tool-btn" type="button" id="sketch-copy" data-tip="复制选中的图元：指定基点与目标点" data-i18n-tip="sketch.tip.copy">
+              <span class="icon" data-icon="copy"></span><span class="tool-label" data-i18n="sketch.copy">复制</span>
+            </button>
+            <button class="tool-btn" type="button" id="sketch-mirror" data-tip="镜像选中的图元：点击一条草图线作为镜像轴" data-i18n-tip="sketch.tip.mirror">
+              <span class="icon" data-icon="mirror"></span><span class="tool-label" data-i18n="sketch.mirror">镜像</span>
+            </button>
+            <button class="tool-btn" type="button" id="sketch-array-rect" data-tip="矩形阵列：按行列复制选中的图元" data-i18n-tip="sketch.tip.arrayRect">
+              <span class="icon" data-icon="sketchArrayRect"></span><span class="tool-label" data-i18n="sketch.arrayRect">矩形阵列</span>
+            </button>
+            <button class="tool-btn" type="button" id="sketch-array-circle" data-tip="环形阵列：绕中心点按角度复制选中的图元" data-i18n-tip="sketch.tip.arrayCircle">
+              <span class="icon" data-icon="sketchArrayCircle"></span><span class="tool-label" data-i18n="sketch.arrayCircle">环形阵列</span>
+            </button>
+            <label class="sketch-tool-option" data-tip="圆角半径 / 倒角距离" data-i18n-tip="sketch.radiusTip">
+              <span data-i18n="sketch.radius">半径</span>
+              <input id="sketch-fillet-radius" type="number" min="0.001" step="1" value="5" aria-label="圆角半径" data-i18n-aria="sketch.radius" />
+            </label>
+            <button class="tool-btn" type="button" id="sketch-fillet" data-tip="圆角：先选择两条相邻直线" data-i18n-tip="sketch.tip.fillet">
+              <span class="icon" data-icon="sketchFillet"></span><span class="tool-label" data-i18n="sketch.fillet">圆角</span>
+            </button>
+            <button class="tool-btn" type="button" id="sketch-chamfer" data-tip="倒角：先选择两条相邻直线" data-i18n-tip="sketch.tip.chamfer">
+              <span class="icon" data-icon="sketchChamfer"></span><span class="tool-label" data-i18n="sketch.chamfer">倒角</span>
+            </button>
             <button class="tool-btn" type="button" id="sketch-undo" data-tip="撤销草图操作 · Ctrl+Z" data-i18n-tip="sketch.tip.undo">
               <span class="icon" data-icon="undo"></span><span class="tool-label" data-i18n="history.undo">撤销</span>
             </button>
@@ -307,11 +415,62 @@
         </div>
       </header>
 
+      <button class="topbar-toggle" type="button" id="btn-topbar-toggle" aria-expanded="true" aria-controls="topbar" data-tip="收起工具条" data-i18n-tip="topbar.collapse" aria-label="收起工具条" data-i18n-aria="topbar.collapse">
+        <span class="icon" data-icon="chevronDown" aria-hidden="true"></span>
+      </button>
+
       <div class="sketch-layer" id="sketch-layer" hidden>
         <canvas id="sketch-canvas" tabindex="0" aria-label="草图绘制区域" data-i18n-aria="sketch.canvasAria"></canvas>
         <div class="sketch-status-wrap">
           <span class="sketch-hint" id="sketch-hint"></span>
           <span class="sketch-status" id="sketch-status" role="status"></span>
+        </div>
+        <div class="sketch-array-panel" id="sketch-array-panel" role="dialog" aria-labelledby="sketch-array-title" hidden>
+          <div class="sketch-array-head">
+            <span class="sketch-array-title" id="sketch-array-title"></span>
+            <button class="icon-btn" id="sketch-array-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+          <div class="sketch-array-fields">
+            <label class="sketch-array-field" data-array-kind="rect">
+              <span data-i18n="sketch.array.cols">列数</span>
+              <input id="sketch-array-cols" type="number" min="1" max="100" step="1" value="2" />
+            </label>
+            <label class="sketch-array-field" data-array-kind="rect">
+              <span data-i18n="sketch.array.rows">行数</span>
+              <input id="sketch-array-rows" type="number" min="1" max="100" step="1" value="2" />
+            </label>
+            <label class="sketch-array-field" data-array-kind="rect">
+              <span data-i18n="sketch.array.dx">列间距</span>
+              <input id="sketch-array-dx" type="number" step="any" value="20" />
+            </label>
+            <label class="sketch-array-field" data-array-kind="rect">
+              <span data-i18n="sketch.array.dy">行间距</span>
+              <input id="sketch-array-dy" type="number" step="any" value="20" />
+            </label>
+            <label class="sketch-array-field" data-array-kind="circle">
+              <span data-i18n="sketch.array.count">数量</span>
+              <input id="sketch-array-count" type="number" min="2" max="200" step="1" value="4" />
+            </label>
+            <label class="sketch-array-field" data-array-kind="circle">
+              <span data-i18n="sketch.array.angle">总角度°</span>
+              <input id="sketch-array-angle" type="number" step="any" value="360" />
+            </label>
+            <label class="sketch-array-field" data-array-kind="circle">
+              <span data-i18n="sketch.array.centerX">中心 X</span>
+              <input id="sketch-array-cx" type="number" step="any" value="0" />
+            </label>
+            <label class="sketch-array-field" data-array-kind="circle">
+              <span data-i18n="sketch.array.centerY">中心 Y</span>
+              <input id="sketch-array-cy" type="number" step="any" value="0" />
+            </label>
+          </div>
+          <p class="sketch-array-hint" data-array-kind="circle" data-i18n="sketch.array.centerHint">在画布中点击可拾取阵列中心</p>
+          <div class="sketch-array-actions">
+            <button class="script-btn" id="sketch-array-cancel" type="button" data-i18n="sketch.array.cancel">取消</button>
+            <button class="script-btn primary" id="sketch-array-apply" type="button" data-i18n="sketch.array.apply">应用阵列</button>
+          </div>
         </div>
       </div>
 
@@ -484,6 +643,39 @@
                   <span class="settings-switch-track" aria-hidden="true"></span>
                 </label>
               </div>
+              <div class="settings-toggle settings-toggle-stack">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="pm-color-mode-label" data-i18n="settings.pmColorMode">PM 节点颜色逻辑</span>
+                  <p class="settings-hint" data-i18n="settings.pmColorModeHint">
+                    选择 PM 节点求值后如何使用服务返回的图元颜色。“节点统一”让整个 PM 节点使用节点颜色；“分别设置”让每个图元使用自己的颜色，编辑节点颜色后所有图元会统一为该颜色。
+                  </p>
+                </div>
+                <div class="settings-segmented" role="radiogroup" aria-labelledby="pm-color-mode-label">
+                  <button
+                    class="settings-segmented-option is-active"
+                    id="pm-color-mode-node"
+                    type="button"
+                    role="radio"
+                    aria-checked="true"
+                    data-pm-color-mode="node"
+                    data-i18n="settings.pmColorModeNode"
+                  >
+                    节点统一
+                  </button>
+                  <button
+                    class="settings-segmented-option"
+                    id="pm-color-mode-primitive"
+                    type="button"
+                    role="radio"
+                    aria-checked="false"
+                    data-pm-color-mode="primitive"
+                    data-i18n="settings.pmColorModePrimitive"
+                  >
+                    分别设置
+                  </button>
+                </div>
+                <p class="settings-hint" id="pm-color-mode-hint"></p>
+              </div>
               <label class="settings-label" for="brep-write-version" data-i18n="settings.brepVersion">BREP 版本（发送给 PM 服务）</label>
               <select
                 class="settings-input"
@@ -530,6 +722,42 @@
                     role="switch"
                     aria-labelledby="backface-color-label"
                   />
+                  <span class="settings-switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="settings-toggle">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="section-caps-label" data-i18n="settings.sectionCaps">显示剖切封口剖面</span>
+                  <p class="settings-hint" data-i18n="settings.sectionCapsHint">
+                    开启后，被剖切的实体在剖切平面处显示实心剖面；关闭后只显示被裁掉后的开放表面。
+                  </p>
+                </div>
+                <label class="settings-switch">
+                  <input id="section-caps-enabled" type="checkbox" role="switch" checked aria-labelledby="section-caps-label" />
+                  <span class="settings-switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="settings-toggle">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="reference-planes-label" data-i18n="settings.referencePlanes">显示参考平面</span>
+                  <p class="settings-hint" data-i18n="settings.referencePlanesHint">
+                    在原点显示 XY / XZ / YZ 三个半透明参考平面（红色 YZ、绿色 XZ、蓝色 XY）。
+                  </p>
+                </div>
+                <label class="settings-switch">
+                  <input id="reference-planes-enabled" type="checkbox" role="switch" checked aria-labelledby="reference-planes-label" />
+                  <span class="settings-switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="settings-toggle">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="origin-axes-label" data-i18n="settings.originAxes">显示原点坐标系</span>
+                  <p class="settings-hint" data-i18n="settings.originAxesHint">
+                    在原点显示 X / Y / Z 彩色坐标轴，便于判断模型方向。
+                  </p>
+                </div>
+                <label class="settings-switch">
+                  <input id="origin-axes-enabled" type="checkbox" role="switch" checked aria-labelledby="origin-axes-label" />
                   <span class="settings-switch-track" aria-hidden="true"></span>
                 </label>
               </div>
@@ -590,6 +818,24 @@
                   </button>
                 </div>
                 <p class="settings-hint" id="pm-settings-mode-hint"></p>
+              </div>
+              <div class="settings-toggle">
+                <div class="settings-toggle-copy">
+                  <span class="settings-label" id="sketch-high-precision-projection-label" data-i18n="settings.sketchHighPrecisionProjection">高精度草图投影</span>
+                  <p class="settings-hint" data-i18n="settings.sketchHighPrecisionProjectionHint">
+                    开启时使用 SMLib 消隐投影，轮廓与隐藏线更准确但加载稍慢；关闭时使用较快的三维网格边投影。
+                  </p>
+                </div>
+                <label class="settings-switch">
+                  <input
+                    id="sketch-high-precision-projection"
+                    type="checkbox"
+                    role="switch"
+                    checked
+                    aria-labelledby="sketch-high-precision-projection-label"
+                  />
+                  <span class="settings-switch-track" aria-hidden="true"></span>
+                </label>
               </div>
               <label class="settings-label" for="sketch-engine" data-i18n="settings.sketchEngine">
                 草图引擎
@@ -927,6 +1173,7 @@
 
           <div class="script-json-toolbar" id="script-json-toolbar" hidden>
             <div class="pm-settings-segmented" role="tablist" aria-label="编辑视图" data-i18n-aria="pmSettings.viewAria">
+              <button class="pm-settings-view" type="button" role="tab" data-script-view="quick" aria-selected="false" data-i18n="pmSettings.quick" hidden>快捷编辑</button>
               <button class="pm-settings-view" type="button" role="tab" data-script-view="visual" aria-selected="true" data-i18n="pmSettings.visual">可视化</button>
               <button class="pm-settings-view" type="button" role="tab" data-script-view="source" aria-selected="false" data-i18n="pmSettings.source">源码</button>
             </div>
@@ -934,6 +1181,7 @@
           </div>
 
           <div class="script-json-wrap" id="script-json-wrap" hidden>
+            <div class="pm-quick-edit script-quick-fields" id="script-quick-fields" hidden></div>
             <div class="script-json-editor pm-settings-editor" id="script-json-editor"></div>
             <div class="script-json-loading" id="script-json-loading" hidden>
               <span class="pm-model-spinner" aria-hidden="true"></span>
@@ -1033,6 +1281,128 @@
         </div>
       </div>
 
+      <div class="script-modal" id="drawing-modal">
+        <div class="script-dialog drawing-dialog" id="drawing-dialog" role="dialog" aria-modal="true" aria-labelledby="drawing-title">
+          <div class="script-head">
+            <div>
+              <div class="script-kicker" data-i18n="drawing.kicker">ENGINEERING DRAWING</div>
+              <div class="script-title" id="drawing-title" data-i18n="drawing.title">生成工程图</div>
+            </div>
+            <button class="icon-btn" id="drawing-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <div class="drawing-stage-head">
+            <span class="drawing-stage-title" id="drawing-stage-title" data-i18n="drawing.selectTitle">选择几何节点</span>
+            <span class="drawing-node-summary" id="drawing-node-summary"></span>
+          </div>
+
+          <div class="drawing-selection-stage" id="drawing-selection-stage">
+            <p class="drawing-hint" data-i18n="drawing.selectHint">
+              选择要投影到同一张工程图的几何节点；选中文件夹时只会把其中的节点作为初始选择。
+            </p>
+            <div class="drawing-node-toolbar">
+              <button class="script-btn" id="drawing-select-all" type="button" data-i18n="drawing.selectAll">全选</button>
+              <button class="script-btn" id="drawing-select-none" type="button" data-i18n="drawing.selectNone">清空</button>
+            </div>
+            <div class="drawing-node-list" id="drawing-node-list" role="group" aria-label="几何节点" data-i18n-aria="drawing.selectTitle"></div>
+          </div>
+
+          <div class="drawing-settings-stage" id="drawing-settings-stage" hidden>
+            <div class="drawing-settings-grid">
+              <fieldset class="drawing-fieldset">
+                <legend data-i18n="drawing.viewsTitle">视图</legend>
+                <div class="drawing-views">
+                  <label><input type="checkbox" data-drawing-view="front" checked /><span data-i18n="drawing.view.front">主视图</span></label>
+                  <label><input type="checkbox" data-drawing-view="top" checked /><span data-i18n="drawing.view.top">俯视图</span></label>
+                  <label><input type="checkbox" data-drawing-view="left" checked /><span data-i18n="drawing.view.left">左视图</span></label>
+                  <label><input type="checkbox" data-drawing-view="right" /><span data-i18n="drawing.view.right">右视图</span></label>
+                  <label><input type="checkbox" data-drawing-view="back" /><span data-i18n="drawing.view.back">后视图</span></label>
+                  <label><input type="checkbox" data-drawing-view="bottom" /><span data-i18n="drawing.view.bottom">仰视图</span></label>
+                </div>
+              </fieldset>
+
+              <label class="drawing-field">
+                <span data-i18n="drawing.projection">投影法</span>
+                <select id="drawing-projection" class="settings-input">
+                  <option value="first-angle" data-i18n="drawing.firstAngle">第一角投影</option>
+                  <option value="third-angle" data-i18n="drawing.thirdAngle">第三角投影</option>
+                </select>
+              </label>
+
+              <label class="drawing-field drawing-check">
+                <input type="checkbox" id="drawing-hidden" checked />
+                <span data-i18n="drawing.hidden">显示隐藏线</span>
+              </label>
+
+              <label class="drawing-field drawing-check">
+                <input type="checkbox" id="drawing-tangent" />
+                <span data-i18n="drawing.tangentEdges">显示相切边</span>
+              </label>
+
+              <label class="drawing-field">
+                <span data-i18n="drawing.gap">视图间距</span>
+                <input id="drawing-gap" class="settings-input" type="number" min="0" step="any" placeholder="自动" data-i18n-placeholder="drawing.gapAuto" />
+              </label>
+
+              <label class="drawing-field">
+                <span data-i18n="drawing.format">下载格式</span>
+                <select id="drawing-format" class="settings-input">
+                  <option value="dxf" data-i18n="drawing.formatDxf">DXF</option>
+                  <option value="svg" data-i18n="drawing.formatSvg">SVG</option>
+                </select>
+              </label>
+
+              <label class="drawing-field drawing-check">
+                <input type="checkbox" id="drawing-preview" checked />
+                <span data-i18n="drawing.preview">生成后预览</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="script-error" id="drawing-error" hidden></div>
+
+          <div class="script-actions">
+            <button class="script-btn" id="drawing-back" type="button" hidden data-i18n="drawing.back">上一步</button>
+            <button class="script-btn" id="drawing-cancel" type="button" data-i18n="confirm.cancel">取消</button>
+            <button class="script-btn" id="drawing-next" type="button" data-i18n="drawing.next">下一步</button>
+            <button class="script-btn primary" id="drawing-generate" type="button" hidden data-i18n="drawing.generate">生成并下载</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal" id="drawing-preview-modal">
+        <div class="script-dialog drawing-preview-dialog" role="dialog" aria-modal="true" aria-labelledby="drawing-preview-title">
+          <div class="script-head">
+            <div>
+              <div class="script-kicker" data-i18n="drawing.kicker">ENGINEERING DRAWING</div>
+              <div class="script-title" id="drawing-preview-title" data-i18n="drawing.previewTitle">工程图预览</div>
+            </div>
+            <button class="icon-btn" id="drawing-preview-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+          <div class="drawing-preview-toolbar" role="toolbar" aria-label="工程图预览工具" data-i18n-aria="drawing.previewTitle">
+            <button class="icon-btn" type="button" id="drawing-preview-zoom-out" data-tip="缩小" data-i18n-tip="drawing.zoomOut" aria-label="缩小" data-i18n-aria="drawing.zoomOut">
+              <span class="icon" data-icon="minus"></span>
+            </button>
+            <span class="drawing-preview-zoom" id="drawing-preview-zoom">100%</span>
+            <button class="icon-btn" type="button" id="drawing-preview-zoom-in" data-tip="放大" data-i18n-tip="drawing.zoomIn" aria-label="放大" data-i18n-aria="drawing.zoomIn">
+              <span class="icon" data-icon="plus"></span>
+            </button>
+            <span class="toolbar-sep" aria-hidden="true"></span>
+            <button class="script-btn" type="button" id="drawing-preview-fit" data-i18n="drawing.fit">适合窗口</button>
+            <button class="script-btn" type="button" id="drawing-preview-reset" data-i18n="drawing.actualSize">实际大小</button>
+            <span class="drawing-preview-hint" data-i18n="drawing.previewHint">滚轮缩放 · 拖动平移 · 双击适应</span>
+          </div>
+          <div class="drawing-preview-canvas" id="drawing-preview-canvas">
+            <div class="drawing-preview-empty" id="drawing-preview-empty" data-i18n="drawing.previewEmpty">暂无工程图预览</div>
+            <img id="drawing-preview-image" alt="" draggable="false" hidden />
+          </div>
+        </div>
+      </div>
+
       <div class="script-modal" id="confirm-modal">
         <div class="script-dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
           <div class="script-head">
@@ -1050,6 +1420,99 @@
           <div class="script-actions">
             <button class="script-btn" id="confirm-cancel" type="button" data-i18n="confirm.cancel">取消</button>
             <button class="script-btn primary" id="confirm-ok" type="button"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal" id="export-format-modal">
+        <div class="script-dialog export-format-dialog" id="export-format-dialog" role="dialog" aria-modal="true" aria-labelledby="export-format-title">
+          <div class="script-head">
+            <div>
+              <div class="script-title" id="export-format-title"></div>
+            </div>
+            <button class="icon-btn" id="export-format-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+          <p class="export-format-hint" id="export-format-hint"></p>
+          <div class="export-format-grid" role="group">
+            <button class="export-format-option" type="button" data-export-format="brep">
+              <span class="export-format-badge">BREP</span><span data-i18n="menu.export.brep">导出 BREP</span>
+            </button>
+            <button class="export-format-option" type="button" data-export-format="step">
+              <span class="export-format-badge">STEP</span><span data-i18n="menu.export.step">导出 STEP</span>
+            </button>
+            <button class="export-format-option" type="button" data-export-format="iges">
+              <span class="export-format-badge">IGES</span><span data-i18n="menu.export.iges">导出 IGES</span>
+            </button>
+            <button class="export-format-option" type="button" data-export-format="stl">
+              <span class="export-format-badge">STL</span><span data-i18n="menu.export.stl">导出 STL</span>
+            </button>
+          </div>
+          <div class="script-actions">
+            <button class="script-btn" id="export-format-cancel" type="button" data-i18n="exportFormat.cancel">取消</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="script-modal" id="model-reference-modal">
+        <div class="script-dialog model-reference-dialog" role="dialog" aria-modal="true" aria-labelledby="model-reference-title">
+          <div class="script-head">
+            <div>
+              <div class="script-kicker" data-i18n="modelRef.kicker">MODEL REFERENCE</div>
+              <div class="script-title" id="model-reference-title" data-i18n="modelRef.title">模型引用</div>
+            </div>
+            <button class="icon-btn" id="model-reference-close" type="button" aria-label="关闭" data-i18n-aria="editor.close">
+              <span class="icon" data-icon="close"></span>
+            </button>
+          </div>
+
+          <p class="model-reference-hint" data-i18n="modelRef.hint">
+            将当前几何树中选中的节点转换为文件并添加到 AI 对话，帮助助手理解模型。
+          </p>
+          <div class="model-reference-summary" id="model-reference-summary"></div>
+
+          <div class="model-reference-section-title" data-i18n="modelRef.modeTitle">引用格式</div>
+          <div class="model-reference-modes" id="model-reference-modes" role="radiogroup" aria-label="引用格式" data-i18n-aria="modelRef.modeAria">
+            <button type="button" class="model-reference-mode is-active" data-model-ref-mode="image" role="radio" aria-checked="true">
+              <span class="icon" data-icon="image"></span><span data-i18n="modelRef.mode.image">图像</span>
+            </button>
+            <button type="button" class="model-reference-mode" data-model-ref-mode="script" role="radio" aria-checked="false">
+              <span class="icon" data-icon="script"></span><span data-i18n="modelRef.mode.script">脚本</span>
+            </button>
+            <button type="button" class="model-reference-mode" data-model-ref-mode="step" role="radio" aria-checked="false">
+              <span class="icon" data-icon="file"></span><span data-i18n="modelRef.mode.step">STEP</span>
+            </button>
+            <button type="button" class="model-reference-mode" data-model-ref-mode="brep" role="radio" aria-checked="false">
+              <span class="icon" data-icon="file"></span><span data-i18n="modelRef.mode.brep">BREP</span>
+            </button>
+            <button type="button" class="model-reference-mode" data-model-ref-mode="stl" role="radio" aria-checked="false">
+              <span class="icon" data-icon="file"></span><span data-i18n="modelRef.mode.stl">STL</span>
+            </button>
+            <button type="button" class="model-reference-mode" data-model-ref-mode="iges" role="radio" aria-checked="false">
+              <span class="icon" data-icon="file"></span><span data-i18n="modelRef.mode.iges">IGES</span>
+            </button>
+          </div>
+
+          <div class="model-reference-views" id="model-reference-views" hidden>
+            <div class="model-reference-section-title" data-i18n="modelRef.viewsTitle">截图方向</div>
+            <div class="model-reference-view-grid" id="model-reference-view-grid">
+              <label><input type="checkbox" data-model-ref-view="front" checked /> <span data-i18n="modelRef.view.front">主视图</span></label>
+              <label><input type="checkbox" data-model-ref-view="left" checked /> <span data-i18n="modelRef.view.left">左视图</span></label>
+              <label><input type="checkbox" data-model-ref-view="top" checked /> <span data-i18n="modelRef.view.top">俯视图</span></label>
+              <label><input type="checkbox" data-model-ref-view="iso" checked /> <span data-i18n="modelRef.view.iso">轴测图</span></label>
+              <label><input type="checkbox" data-model-ref-view="back" /> <span data-i18n="modelRef.view.back">后视图</span></label>
+              <label><input type="checkbox" data-model-ref-view="right" /> <span data-i18n="modelRef.view.right">右视图</span></label>
+              <label><input type="checkbox" data-model-ref-view="bottom" /> <span data-i18n="modelRef.view.bottom">底视图</span></label>
+            </div>
+            <p class="model-reference-views-hint" data-i18n="modelRef.viewsHint">可多选；每个方向生成一张 PNG 图像。</p>
+          </div>
+
+          <div class="script-error" id="model-reference-error" hidden></div>
+
+          <div class="script-actions">
+            <button class="script-btn" id="model-reference-cancel" type="button" data-i18n="confirm.cancel">取消</button>
+            <button class="script-btn primary" id="model-reference-confirm" type="button" data-i18n="modelRef.confirm">生成并引用</button>
           </div>
         </div>
       </div>
@@ -1302,7 +1765,8 @@
 
           <div class="pm-settings-toolbar">
             <div class="pm-settings-segmented" role="tablist" aria-label="编辑视图" data-i18n-aria="pmSettings.viewAria">
-              <button class="pm-settings-view" type="button" role="tab" data-pm-settings-view="visual" aria-selected="true" data-i18n="pmSettings.visual">可视化</button>
+              <button class="pm-settings-view is-active" type="button" role="tab" data-pm-settings-view="quick" aria-selected="true" data-i18n="pmSettings.quick">快捷编辑</button>
+              <button class="pm-settings-view" type="button" role="tab" data-pm-settings-view="visual" aria-selected="false" data-i18n="pmSettings.visual">可视化</button>
               <button class="pm-settings-view" type="button" role="tab" data-pm-settings-view="source" aria-selected="false" data-i18n="pmSettings.source">源码</button>
             </div>
             <span class="pm-settings-model" id="pm-settings-model"></span>
@@ -1365,6 +1829,7 @@
               <p class="pm-vertex-hint" id="pm-vertex-hint" data-i18n="pmSettings.vertexHint"></p>
             </aside>
             <div class="pm-settings-main">
+              <div class="pm-quick-edit pm-settings-quick" id="pm-settings-quick"></div>
               <div class="pm-settings-editor" id="pm-settings-editor"></div>
               <div class="pm-settings-loading" id="pm-settings-loading" hidden>
                 <span class="pm-model-spinner" aria-hidden="true"></span>
@@ -1411,14 +1876,16 @@
         </div>
       </div>
 
-      <div class="loading" id="loading">
+      <div class="loading" id="loading" aria-busy="true">
         <div class="loading-card">
-          <div class="loading-mark">
-            <span class="icon" data-icon="logo"></span>
-            <span class="loading-ring" aria-hidden="true"></span>
+          <div class="loading-stage">
+            <div class="loading-anim" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <img class="loading-logo" src="./logo.svg" alt="MCL" draggable="false" />
           </div>
           <div class="loading-name">mcl<span>-</span>web-client</div>
-          <div class="loading-status" id="loading-status" data-i18n="loading.kernel">正在加载几何内核</div>
+          <div class="loading-status" id="loading-status" role="status" data-i18n="loading.kernel">正在加载几何内核</div>
           <div class="loading-track" aria-hidden="true"><span></span></div>
           <div class="loading-error" id="loading-error" hidden></div>
           <button class="loading-reload" id="btn-reload" type="button" hidden data-i18n="loading.reload">重新加载</button>

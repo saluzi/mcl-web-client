@@ -4,9 +4,12 @@
  * Starts Vite (the MCP server is a Vite plugin), opens the app in headless
  * Edge, connects a real MCP client over Streamable HTTP, and verifies:
  *
- * - `tools/list` exposes `run_pm_script`, `load_ref_cad_file`,
- *   `run_occt_script` and `run_smlib_script` with their documented arguments;
+ * - `tools/list` exposes `run_pm_script`, `pm_snapshot`,
+ *   `load_ref_cad_file`, `run_occt_script` and `run_smlib_script` with their
+ *   documented arguments;
  * - a successful call creates and selects a PM node in the browser;
+ * - `pm_snapshot` renders inline PNGs without changing the tree and can write
+ *   PNG files to a server-local directory;
  * - reference CAD content (BREP, STEP, IGES, STL; raw text and base64) creates
  *   reference nodes;
  * - OCCT and SMLib JS scripts create geometry nodes;
@@ -21,6 +24,8 @@
  * suite does not need Python.
  */
 import { chromium } from 'playwright-core';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { createServer } from 'vite';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
@@ -63,32 +68,32 @@ try {
     'access-control-allow-headers': 'content-type',
   };
   let richPmResponse = null;
+  let snapshotPmResponse = null;
   await page.route('**/api/v1/pm/evaluate**', async (route) => {
     if (route.request().method() === 'OPTIONS') {
       await route.fulfill({ status: 204, headers: pmCors });
       return;
     }
-    let rich = false;
+    let variant = null;
     try {
       const request = JSON.parse(route.request().postData() ?? '{}');
-      rich = request?.name === 'MCP Rich';
+      if (request?.name === 'MCP Rich') variant = richPmResponse;
+      else if (request?.name === 'MCP Snapshot') variant = snapshotPmResponse;
     } catch {
-      // Not a rich test script.
+      // Not a named test script.
     }
     await route.fulfill({
       status: 200,
       headers: { ...pmCors, 'content-type': 'application/json' },
       body: JSON.stringify(
-        rich && richPmResponse
-          ? richPmResponse
-          : {
-              ok: true,
-              format: 'brep',
-              unit: 'mm',
-              requestId: 'mcp-smoke',
-              elapsedMs: 1,
-              primitives: [],
-            },
+        variant ?? {
+          ok: true,
+          format: 'brep',
+          unit: 'mm',
+          requestId: 'mcp-smoke',
+          elapsedMs: 1,
+          primitives: [],
+        },
       ),
     });
   });
@@ -194,6 +199,23 @@ try {
       },
     ],
   };
+  snapshotPmResponse = {
+    ok: true,
+    format: 'brep',
+    unit: 'mm',
+    requestId: 'mcp-snapshot',
+    elapsedMs: 8,
+    primitives: [
+      {
+        name: 'MCP_Snapshot_Body',
+        properties: { source: 'mcp-smoke' },
+        format: 'brep',
+        bytes: Buffer.byteLength(richBrep),
+        brep: richBrep,
+        color: [0.2, 0.6, 0.9],
+      },
+    ],
+  };
   await page.waitForFunction(() => window.mcl_web?.getMcpBridge()?.isConnected() === true, null, {
     timeout: 20000,
   });
@@ -205,7 +227,7 @@ try {
   await step('MCP lists the PM, reference and script tools', async () => {
     const listed = await client.listTools();
     const byName = new Map(listed.tools.map((tool) => [tool.name, tool]));
-    assert(byName.size === 4, `expected 4 tools, got ${byName.size}`);
+    assert(byName.size === 5, `expected 5 tools, got ${byName.size}`);
     const pm = byName.get('run_pm_script');
     assert(pm, 'run_pm_script is missing');
     assert(
@@ -224,6 +246,52 @@ try {
     assert(
       /visibility|hide|highlight/i.test(pm.inputSchema.properties?.highlight?.description ?? ''),
       'highlight description does not explain visibility',
+    );
+
+    const snapshot = byName.get('pm_snapshot');
+    assert(snapshot, 'pm_snapshot is missing');
+    assert(
+      JSON.stringify(snapshot.inputSchema.required) === JSON.stringify(['script']),
+      `pm_snapshot required is ${JSON.stringify(snapshot.inputSchema.required)}`,
+    );
+    assert(
+      snapshot.inputSchema.properties?.script?.type === 'string' &&
+        snapshot.inputSchema.properties?.save_dir?.type === 'string' &&
+        snapshot.inputSchema.properties?.views?.type === 'array' &&
+        snapshot.inputSchema.properties?.size?.type === 'integer' &&
+        snapshot.inputSchema.properties?.layout?.type === 'string' &&
+        snapshot.inputSchema.properties?.snapshots?.type === 'boolean' &&
+        snapshot.inputSchema.properties?.drawing?.type === 'object' &&
+        snapshot.inputSchema.properties?.model_files?.type === 'array',
+      'pm_snapshot input properties are incomplete',
+    );
+    assert(
+      JSON.stringify(snapshot.inputSchema.properties?.layout?.enum) ===
+        JSON.stringify(['views', 'quad']),
+      'pm_snapshot layout enum is wrong',
+    );
+    assert(
+      !snapshot.inputSchema.properties?.highlight,
+      'pm_snapshot must not expose highlight',
+    );
+    const snapshotViews = JSON.stringify(
+      snapshot.inputSchema.properties?.views?.items?.enum ?? [],
+    );
+    for (const view of ['front', 'back', 'left', 'right', 'top', 'bottom', 'iso']) {
+      assert(snapshotViews.includes(`\"${view}\"`), `pm_snapshot view ${view} is missing`);
+    }
+    assert(
+      /inline/i.test(snapshot.description ?? '') &&
+        /save_dir/i.test(snapshot.description ?? '') &&
+        /base64/i.test(snapshot.description ?? '') &&
+        /without creating a node/i.test(snapshot.description ?? ''),
+      'pm_snapshot description does not explain the output modes or no-node behaviour',
+    );
+    assert(
+      snapshot.outputSchema?.properties?.images?.type === 'array' &&
+        snapshot.outputSchema?.properties?.drawings?.type === 'array' &&
+        snapshot.outputSchema?.properties?.files?.type === 'array',
+      'pm_snapshot output schema has no images/drawings/files arrays',
     );
 
     const reference = byName.get('load_ref_cad_file');
@@ -272,6 +340,7 @@ try {
       'run_smlib_script description does not mention smlib',
     );
     for (const tool of listed.tools) {
+      if (tool.name === 'pm_snapshot') continue;
       assert(
         tool.outputSchema?.properties?.nodeId?.type === 'string',
         `${tool.name} output has no nodeId`,
@@ -376,6 +445,349 @@ try {
         /snapshot/i.test(JSON.stringify(result.content)),
       'text result does not explain the returned BREP/snapshot payload',
     );
+  });
+
+  await step('pm_snapshot returns inline PNGs without changing the tree', async () => {
+    const source = JSON.stringify({
+      name: 'MCP Snapshot',
+      type: 'FeatureCollection',
+      features: [],
+    });
+    const readState = () =>
+      page.evaluate(() => {
+        const app = window.mcl_web;
+        return {
+          nodes: app.getTreeModel().size,
+          bodies: app.getBodies().length,
+          selected: app.getSelectedNode()?.id ?? null,
+          commands: app.getMcpBridge()?.getCommandCount() ?? 0,
+          undoDepth: app.getHistoryState().undoDepth,
+          redoDepth: app.getHistoryState().redoDepth,
+          camera: JSON.stringify(app.viewer.getCameraPose()),
+        };
+      });
+    // Let any view-fit tween started by the previous PM node creation finish.
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const before = await readState();
+    const result = await client.callTool({
+      name: 'pm_snapshot',
+      arguments: {
+        script: source,
+        views: ['front', 'iso'],
+        size: 384,
+        name: 'agent-shot',
+      },
+    });
+    assert(!result.isError, `inline snapshot failed: ${JSON.stringify(result.content)}`);
+    const snapshot = result.structuredContent;
+    console.log('  inline snapshot:', {
+      mode: snapshot.mode,
+      name: snapshot.name,
+      views: snapshot.images.map((image) => image.view),
+      bytes: snapshot.images.map((image) => image.data.length),
+    });
+    assert(snapshot && typeof snapshot === 'object', 'missing snapshot structuredContent');
+    assert(snapshot.mode === 'inline', `snapshot mode is ${snapshot.mode}`);
+    assert(snapshot.name === 'agent-shot', `snapshot name is ${snapshot.name}`);
+    assert(snapshot.size === 384, `snapshot size is ${snapshot.size}`);
+    assert(snapshot.bodyCount === 1, `snapshot body count is ${snapshot.bodyCount}`);
+    assert(snapshot.primitiveCount === 1, `snapshot primitive count is ${snapshot.primitiveCount}`);
+    assert(Array.isArray(snapshot.images) && snapshot.images.length === 2, 'expected 2 views');
+    assert(
+      snapshot.images.map((image) => image.view).join() === 'front,iso',
+      `snapshot views are ${snapshot.images.map((image) => image.view).join()}`,
+    );
+    for (const image of snapshot.images) {
+      assert(image.mimeType === 'image/png', `mimeType is ${image.mimeType}`);
+      assert(image.encoding === 'base64', `encoding is ${image.encoding}`);
+      assert(image.width === 384 && image.height === 384, 'snapshot dimensions are wrong');
+      assert(image.name === `agent-shot-${image.view}.png`, `image name is ${image.name}`);
+      const bytes = Buffer.from(image.data, 'base64');
+      assert(
+        bytes.length > 1000 &&
+          bytes[0] === 0x89 &&
+          bytes[1] === 0x50 &&
+          bytes[2] === 0x4e &&
+          bytes[3] === 0x47,
+        'inline snapshot is not a PNG',
+      );
+    }
+    const after = await readState();
+    assert(after.nodes === before.nodes, 'pm_snapshot changed the geometry tree');
+    assert(after.bodies === before.bodies, 'pm_snapshot changed the scene bodies');
+    assert(after.selected === before.selected, 'pm_snapshot changed the selection');
+    assert(after.commands === before.commands + 1, 'pm_snapshot command was not counted');
+    assert(
+      after.undoDepth === before.undoDepth && after.redoDepth === before.redoDepth,
+      'pm_snapshot changed the undo/redo history',
+    );
+    const beforeCamera = JSON.parse(before.camera);
+    const afterCamera = JSON.parse(after.camera);
+    const sameCameraPose =
+      ['position', 'up', 'target'].every((key) =>
+        beforeCamera[key].every(
+          (value, index) => Math.abs(value - afterCamera[key][index]) < 1e-6,
+        ),
+      ) && Math.abs(beforeCamera.zoom - afterCamera.zoom) < 1e-9;
+    assert(
+      sameCameraPose,
+      `pm_snapshot changed the camera: before=${before.camera} after=${after.camera}`,
+    );
+    assert(
+      /without creating a node/i.test(JSON.stringify(result.content)),
+      'text result does not explain that no node was created',
+    );
+  });
+
+  await step('pm_snapshot quad layout returns one shared-scale 2x2 PNG', async () => {
+    const source = JSON.stringify({
+      name: 'MCP Snapshot',
+      type: 'FeatureCollection',
+      features: [],
+    });
+    const before = await page.evaluate(() => ({
+      nodes: window.mcl_web.getTreeModel().size,
+      bodies: window.mcl_web.getBodies().length,
+      undoDepth: window.mcl_web.getHistoryState().undoDepth,
+    }));
+    const result = await client.callTool({
+      name: 'pm_snapshot',
+      arguments: {
+        script: source,
+        layout: 'quad',
+        size: 256,
+        name: 'quad-shot',
+      },
+    });
+    assert(!result.isError, `quad snapshot failed: ${JSON.stringify(result.content)}`);
+    const snapshot = result.structuredContent;
+    console.log('  quad snapshot:', {
+      layout: snapshot.layout,
+      name: snapshot.images[0]?.name,
+      dimensions: [snapshot.images[0]?.width, snapshot.images[0]?.height],
+    });
+    assert(snapshot.layout === 'quad', `quad layout is ${snapshot.layout}`);
+    assert(snapshot.images.length === 1, `quad returned ${snapshot.images.length} images`);
+    const image = snapshot.images[0];
+    assert(image.view === 'quad', `quad image view is ${image.view}`);
+    assert(image.name === 'quad-shot-quad.png', `quad image name is ${image.name}`);
+    assert(image.width > 500 && image.height === image.width, 'quad image is not a 2x2 grid');
+    assert(image.width > 2 * snapshot.size, 'quad image does not contain two tiles across');
+    const bytes = Buffer.from(image.data, 'base64');
+    assert(
+      bytes.length > 1000 &&
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47,
+      'quad snapshot is not a PNG',
+    );
+    await writeFile(`${OUT}/mcp-03-snapshot-quad.png`, bytes);
+    const after = await page.evaluate(() => ({
+      nodes: window.mcl_web.getTreeModel().size,
+      bodies: window.mcl_web.getBodies().length,
+      undoDepth: window.mcl_web.getHistoryState().undoDepth,
+    }));
+    assert(after.nodes === before.nodes, 'quad snapshot changed the tree');
+    assert(after.bodies === before.bodies, 'quad snapshot changed the scene');
+    assert(after.undoDepth === before.undoDepth, 'quad snapshot changed history');
+  });
+
+  await step('pm_snapshot returns engineering drawings and model files', async () => {
+    const source = JSON.stringify({
+      name: 'MCP Snapshot',
+      type: 'FeatureCollection',
+      features: [],
+    });
+    const readTreeState = () =>
+      page.evaluate(() => ({
+        nodes: window.mcl_web.getTreeModel().size,
+        bodies: window.mcl_web.getBodies().length,
+      }));
+    const before = await readTreeState();
+    const drawingResult = await client.callTool({
+      name: 'pm_snapshot',
+      arguments: {
+        script: source,
+        snapshots: false,
+        drawing: {
+          formats: ['svg', 'dxf'],
+          views: ['front', 'top', 'left'],
+          projection: 'third-angle',
+          hidden: false,
+        },
+        name: 'drawing-shot',
+      },
+    });
+    assert(!drawingResult.isError, `drawing output failed: ${JSON.stringify(drawingResult.content)}`);
+    const drawing = drawingResult.structuredContent;
+    console.log('  drawing output:', {
+      images: drawing.images.length,
+      drawings: drawing.drawings.map((item) => [item.format, item.name, item.data.length]),
+    });
+    assert(drawing.images.length === 0, 'snapshots:false still returned PNG images');
+    assert(drawing.drawings.length === 2, `expected 2 drawings, got ${drawing.drawings.length}`);
+    const svgFile = drawing.drawings.find((item) => item.format === 'svg');
+    const dxfFile = drawing.drawings.find((item) => item.format === 'dxf');
+    assert(svgFile && dxfFile, 'the drawing formats are missing');
+    assert(svgFile.name === 'drawing-shot-drawing.svg', `SVG name is ${svgFile.name}`);
+    assert(dxfFile.name === 'drawing-shot-drawing.dxf', `DXF name is ${dxfFile.name}`);
+    assert(
+      Buffer.from(svgFile.data, 'base64').toString('utf8').includes('<svg'),
+      'the drawing SVG is invalid',
+    );
+    assert(
+      Buffer.from(dxfFile.data, 'base64').toString('utf8').includes('SECTION'),
+      'the drawing DXF is invalid',
+    );
+
+    const filesResult = await client.callTool({
+      name: 'pm_snapshot',
+      arguments: {
+        script: source,
+        snapshots: false,
+        model_files: ['brep', 'step', 'iges', 'stl'],
+        name: 'files-shot',
+      },
+    });
+    assert(!filesResult.isError, `model files failed: ${JSON.stringify(filesResult.content)}`);
+    const outputFiles = filesResult.structuredContent.files;
+    console.log('  model files:', outputFiles.map((item) => [item.format, item.name, item.data.length]));
+    assert(outputFiles.length === 4, `expected 4 model files, got ${outputFiles.length}`);
+    for (const item of outputFiles) {
+      assert(item.name === `files-shot.${item.format === 'iges' ? 'igs' : item.format}`, `file name is ${item.name}`);
+      assert(item.mimeType, `file ${item.format} has no mimeType`);
+      assert(item.data.length > 100, `file ${item.format} is empty`);
+    }
+    const brepBytes = Buffer.from(outputFiles.find((item) => item.format === 'brep').data, 'base64');
+    const stepBytes = Buffer.from(outputFiles.find((item) => item.format === 'step').data, 'base64');
+    const stlBytes = Buffer.from(outputFiles.find((item) => item.format === 'stl').data, 'base64');
+    assert(brepBytes.toString('utf8').includes('CASCADE Topology'), 'the BREP file is invalid');
+    assert(stepBytes.toString('utf8').includes('ISO-10303-21'), 'the STEP file is invalid');
+    assert(stlBytes.toString('utf8').includes('facet normal'), 'the STL file is invalid');
+    const after = await readTreeState();
+    assert(after.nodes === before.nodes && after.bodies === before.bodies, 'drawings/model files changed the tree');
+  });
+
+  await step('pm_snapshot writes drawings and model files to save_dir', async () => {
+    const saveDir = 'workspaces/mcp-snapshot-smoke';
+    const absolute = resolve(saveDir);
+    await rm(absolute, { recursive: true, force: true });
+    const source = JSON.stringify({
+      name: 'MCP Snapshot',
+      type: 'FeatureCollection',
+      features: [],
+    });
+    const result = await client.callTool({
+      name: 'pm_snapshot',
+      arguments: {
+        script: source,
+        snapshots: false,
+        drawing: { formats: ['svg'], views: ['front', 'top'] },
+        model_files: ['brep', 'step'],
+        name: 'saved-output',
+        save_dir: saveDir,
+      },
+    });
+    assert(!result.isError, `file output failed: ${JSON.stringify(result.content)}`);
+    const output = result.structuredContent;
+    console.log('  file outputs:', {
+      mode: output.mode,
+      drawings: output.drawings.map((item) => item.path),
+      files: output.files.map((item) => item.path),
+    });
+    assert(output.mode === 'file', `output mode is ${output.mode}`);
+    assert(output.images.length === 0, 'snapshots:false still wrote PNGs');
+    assert(output.drawings.length === 1, `expected 1 drawing file, got ${output.drawings.length}`);
+    assert(output.files.length === 2, `expected 2 model files, got ${output.files.length}`);
+    for (const item of [...output.drawings, ...output.files]) {
+      assert(item.data === undefined, `${item.format} still returned base64 data`);
+      assert(item.path.startsWith(absolute), `file path is ${item.path}`);
+      const bytes = await readFile(item.path);
+      assert(bytes.length === item.bytes && bytes.length > 0, `file size is wrong for ${item.name}`);
+    }
+    assert(
+      (await readFile(output.drawings[0].path)).toString('utf8').includes('<svg'),
+      'the saved drawing SVG is invalid',
+    );
+    assert(
+      (await readFile(output.files.find((item) => item.format === 'step').path))
+        .toString('utf8')
+        .includes('ISO-10303-21'),
+      'the saved STEP file is invalid',
+    );
+  });
+
+  await step('pm_snapshot writes PNGs to a server-local directory', async () => {
+    const saveDir = 'workspaces/mcp-snapshot-smoke';
+    const absolute = resolve(saveDir);
+    await rm(absolute, { recursive: true, force: true });
+    const views = ['front', 'back', 'left', 'right', 'top', 'bottom', 'iso'];
+    const source = JSON.stringify({
+      name: 'MCP Snapshot',
+      type: 'FeatureCollection',
+      features: [],
+    });
+    const result = await client.callTool({
+      name: 'pm_snapshot',
+      arguments: {
+        script: source,
+        views,
+        size: 256,
+        name: 'saved-shot',
+        save_dir: saveDir,
+      },
+    });
+    assert(!result.isError, `file snapshot failed: ${JSON.stringify(result.content)}`);
+    const snapshot = result.structuredContent;
+    console.log('  file snapshot:', {
+      mode: snapshot.mode,
+      directory: snapshot.directory,
+      files: snapshot.images.map((image) => image.name),
+    });
+    assert(snapshot.mode === 'file', `snapshot mode is ${snapshot.mode}`);
+    assert(snapshot.directory === absolute, `snapshot directory is ${snapshot.directory}`);
+    assert(snapshot.images.length === 7, `expected 7 files, got ${snapshot.images.length}`);
+    const names = new Set();
+    for (const image of snapshot.images) {
+      assert(image.data === undefined, 'file mode still returned base64 data');
+      assert(image.mimeType === 'image/png', `mimeType is ${image.mimeType}`);
+      assert(image.width === 256 && image.height === 256, 'file snapshot dimensions are wrong');
+      assert(image.path.startsWith(absolute), `file path is ${image.path}`);
+      assert(image.name.endsWith('.png'), `file name is ${image.name}`);
+      assert(!names.has(image.name), `duplicate file name ${image.name}`);
+      names.add(image.name);
+      const bytes = await readFile(image.path);
+      assert(bytes.length === image.bytes && bytes.length > 0, 'file size metadata is wrong');
+      assert(
+        bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47,
+        `saved file ${image.name} is not a PNG`,
+      );
+    }
+    assert(
+      snapshot.images.map((image) => image.view).join() === views.join(),
+      'file snapshot views do not match the request',
+    );
+    await writeFile(
+      `${OUT}/mcp-02-snapshot.png`,
+      await readFile(snapshot.images.find((image) => image.view === 'iso').path),
+    );
+
+    const firstFront = snapshot.images.find((image) => image.view === 'front').name;
+    const repeated = await client.callTool({
+      name: 'pm_snapshot',
+      arguments: {
+        script: source,
+        views: ['front'],
+        size: 256,
+        name: 'saved-shot',
+        save_dir: saveDir,
+      },
+    });
+    assert(!repeated.isError, `repeated file snapshot failed: ${JSON.stringify(repeated.content)}`);
+    const repeatedName = repeated.structuredContent.images[0]?.name;
+    assert(repeatedName && repeatedName !== firstFront, 'file snapshot overwrote an existing file');
+    await readFile(repeated.structuredContent.images[0].path);
   });
 
   await step('a malformed PM JSON payload returns a tool error', async () => {
@@ -728,6 +1140,11 @@ try {
   console.log(`FATAL ${error.stack ?? error.message}`);
   exitCode = 1;
 } finally {
+  try {
+    await rm(resolve('workspaces/mcp-snapshot-smoke'), { recursive: true, force: true });
+  } catch {
+    // Temporary snapshot files may already be gone.
+  }
   try {
     await client?.close();
   } catch {

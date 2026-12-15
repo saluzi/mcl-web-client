@@ -12,7 +12,7 @@ import { PALETTES, type Palette, type ResolvedTheme } from './palette';
 import { ViewCube } from './ViewCube';
 
 export type ViewName = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
-export type RenderMode = 'solid' | 'wireframe' | 'triangles';
+export type RenderMode = 'solid' | 'wireframe' | 'triangles' | 'no-edges';
 
 /** One display-only section plane. The normal points at the kept half-space. */
 export interface ClipPlaneSpec {
@@ -43,6 +43,40 @@ function clipPlanesOf(specs: readonly ClipPlaneSpec[]): THREE.Plane[] {
     planes.push(new THREE.Plane(kept, -kept.dot(origin)));
   }
   return planes;
+}
+
+/** One view rendered for a model snapshot or an assistant model reference. */
+export interface ModelViewImage {
+  view: ViewName;
+  label: string;
+  /** PNG data URL of the square, UI-free render. */
+  dataUrl: string;
+}
+
+export interface ModelCaptureOptions {
+  /** Bodies to include; non-listed bodies are temporarily hidden. */
+  bodyIds: readonly string[];
+  /** Views to render, in output order. */
+  views: ReadonlyArray<{ view: ViewName; label: string }>;
+  /** Square output size in pixels (default 1024). */
+  size?: number;
+  /** Solid background behind the transparent WebGL canvas. */
+  background?: string;
+  /** Draw the view label in the lower-left corner. */
+  showLabels?: boolean;
+  labelColor?: string;
+  /**
+   * Use one world-to-pixel zoom for every requested view (computed from the
+   * largest projected extent), so a 2×2 comparison grid keeps proportions.
+   */
+  sharedScale?: boolean;
+}
+
+/** A body built outside the scene, used for one-shot PM snapshots. */
+export interface DetachedBodyCapture {
+  mesh: BodyMesh;
+  color?: string;
+  opacity?: number;
 }
 
 /** Camera pose captured when entering a modal view (e.g. the sketch editor). */
@@ -105,6 +139,11 @@ interface FaceRange {
 
 interface BodyRecord extends BodyView {
   baseEdgeGeometry: LineSegmentsGeometry;
+  /** B-Rep edge lines; hidden in the edge-free display modes. */
+  baseEdges: LineSegments2;
+  /** Triangle-edge overlay built lazily for the facet display mode. */
+  triangleEdges: THREE.LineSegments | null;
+  triangleMaterial: THREE.LineBasicMaterial | null;
   /** All vertices, shown as selection handles in vertex/mixed pick modes. */
   vertexPoints: THREE.Points;
   /** Isolated vertices (not edge endpoints), kept visible for point sketches. */
@@ -228,6 +267,16 @@ export class Viewer {
     PickAppearance & { bodyId: string; pick: PickResult }
   >();
   private bodySequence = 0;
+  private readonly referencePlanes = new THREE.Group();
+  private readonly originAxes = new THREE.Group();
+  private readonly referenceLabels = new THREE.Group();
+  private readonly axisLabelSprites: Array<{
+    sprite: THREE.Sprite;
+    direction: THREE.Vector3;
+  }> = [];
+  private referencePlanesVisible = true;
+  private originAxesVisible = true;
+  private sectionCapsVisible = true;
   private readonly selectionBox: HTMLDivElement;
 
   private readonly edgeMaterial: LineMaterial;
@@ -308,6 +357,9 @@ export class Viewer {
       powerPreference: 'high-performance',
       // Section caps use a stencil mask built from the clipped solid.
       stencil: true,
+      // Snapshots read the WebGL canvas back after rendering; without this the
+      // drawing buffer may already be cleared when the browser paints.
+      preserveDrawingBuffer: true,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setClearColor(0x000000, 0);
@@ -491,6 +543,7 @@ export class Viewer {
     pmrem.dispose();
 
     this.buildGrid();
+    this.buildReferenceHelpers();
     this.resize();
     this.bindEvents();
 
@@ -510,6 +563,10 @@ export class Viewer {
       body.material.metalness = p.bodyMetalness;
       body.edgeMaterial.color.setHex(p.edge);
       body.edgeMaterial.opacity = p.edgeOpacity * body.opacity;
+      if (body.triangleMaterial) {
+        body.triangleMaterial.color.setHex(p.edge);
+        body.triangleMaterial.opacity = p.edgeOpacity * body.opacity * 0.8;
+      }
       for (const capMaterial of body.sectionCapMaterials) {
         capMaterial.roughness = p.bodyRoughness;
         capMaterial.metalness = p.bodyMetalness;
@@ -669,6 +726,9 @@ export class Viewer {
     body.material.depthWrite = value >= 1;
     body.material.needsUpdate = true;
     body.edgeMaterial.opacity = this.palette.edgeOpacity * value;
+    if (body.triangleMaterial) {
+      body.triangleMaterial.opacity = this.palette.edgeOpacity * value * 0.8;
+    }
   }
 
   getBodyOpacity(bodyId: string): number | null {
@@ -851,7 +911,9 @@ export class Viewer {
     material.opacity = opacity;
     material.transparent = opacity < 1;
     material.depthWrite = opacity >= 1;
-    material.wireframe = this.renderMode === 'triangles';
+    // Facet display overlays triangle lines instead of switching the mesh to
+    // wireframe, so override materials always keep their surface.
+    material.wireframe = false;
     material.clippingPlanes = this.clipPlanesForBody(body.id);
     return material;
   }
@@ -1099,6 +1161,7 @@ export class Viewer {
     };
     apply(body.material);
     apply(body.edgeMaterial);
+    if (body.triangleMaterial) apply(body.triangleMaterial);
     for (const material of body.faceOverrides.values()) apply(material);
     body.appearanceGroup.traverse((object) => {
       const material = (object as THREE.Mesh).material;
@@ -1377,6 +1440,273 @@ export class Viewer {
   }
 
   /**
+   * Render detached body meshes without touching the CAD client or the tree.
+   *
+   * The meshes are added to the viewer for the synchronous capture, then
+   * removed and the normal scene is rendered again. This is how `pm_snapshot`
+   * produces images without creating a geometry-tree node.
+   */
+  captureDetachedBodies(
+    bodies: readonly DetachedBodyCapture[],
+    options: ModelCaptureOptions,
+  ): ModelViewImage[] | null {
+    const added: string[] = [];
+    try {
+      for (const item of bodies) {
+        let mesh = item.mesh;
+        if (this.bodies.has(mesh.info.id)) {
+          let attempt = 0;
+          let id = mesh.info.id;
+          do {
+            attempt += 1;
+            id = `${mesh.info.id}-detached-${attempt}`;
+          } while (this.bodies.has(id));
+          mesh = { ...mesh, info: { ...mesh.info, id } };
+        }
+        this.addBody(mesh);
+        added.push(mesh.info.id);
+        if (item.color) this.setBodyColor(mesh.info.id, item.color);
+        if (item.opacity !== undefined) {
+          this.setBodyOpacity(mesh.info.id, item.opacity);
+        }
+      }
+      return this.captureModelViews({ ...options, bodyIds: added });
+    } finally {
+      for (const id of added) this.removeBody(id, false);
+      // `captureModelViews` restores and renders the full scene including
+      // these temporary bodies; render once more after removing them so a
+      // preserved drawing buffer cannot flash them after the call returns.
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  /**
+   * Render UI-free square images of a subset of bodies from several views.
+   *
+   * Used by the snapshot toolbar and the assistant's model-reference images.
+   * The main viewport, camera, display mode, helper visibility and node
+   * visibility are captured and restored synchronously, so the user never sees
+   * an intermediate frame. Geometry is always rendered shaded with B-Rep edges
+   * regardless of the current display mode, matching an offline render.
+   */
+  captureModelViews(options: ModelCaptureOptions): ModelViewImage[] | null {
+    const wanted = new Set(options.bodyIds);
+    const included = [...this.bodies.values()].filter(
+      (body) =>
+        wanted.has(body.id) &&
+        body.data.faces.length + body.data.edges.length + body.data.vertices.length > 0,
+    );
+    if (included.length === 0) return null;
+
+    const size = Math.max(128, Math.round(options.size ?? 1024));
+    const background = options.background ?? '#f2f5fa';
+    const labelColor = options.labelColor ?? '#475569';
+    const camera = this.camera;
+    const controls = this.controls;
+    const renderer = this.renderer;
+    const canvas = renderer.domElement;
+    const clientWidth = canvas.clientWidth || size;
+    const clientHeight = canvas.clientHeight || size;
+
+    const savedCamera = {
+      position: camera.position.clone(),
+      quaternion: camera.quaternion.clone(),
+      up: camera.up.clone(),
+      zoom: camera.zoom,
+      near: camera.near,
+      far: camera.far,
+      left: camera.left,
+      right: camera.right,
+      top: camera.top,
+      bottom: camera.bottom,
+      target: controls.target.clone(),
+      controlsEnabled: controls.enabled,
+    };
+    const savedMode = this.renderMode;
+    const savedGroupVisibility = new Map<string, boolean>();
+    for (const body of this.bodies.values()) {
+      savedGroupVisibility.set(body.id, body.group.visible);
+    }
+    const savedSelectionVisibility = [...this.selectionVisuals.values()].map(
+      (visual) => [visual, visual.object.visible] as const,
+    );
+    const hoverVisible = this.hoverVisual?.object.visible ?? false;
+    const savedGrid = this.grid?.visible ?? false;
+    const savedReferencePlanes = this.referencePlanes.visible;
+    const savedOriginAxes = this.originAxes.visible;
+    const savedReferenceLabels = this.referenceLabels.visible;
+
+    const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+    const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+    for (const body of included) {
+      min.min(new THREE.Vector3(...body.data.info.min));
+      max.max(new THREE.Vector3(...body.data.info.max));
+    }
+    const center = min.clone().add(max).multiplyScalar(0.5);
+    const radius = Math.max(max.clone().sub(min).length() / 2, 1e-3);
+    const distance = Math.max(CAMERA_DISTANCE, radius * 2.5 + 100);
+    const halfFrustum = BASE_FRUSTUM_HEIGHT / 2;
+    const corners = [
+      min,
+      new THREE.Vector3(min.x, min.y, max.z),
+      new THREE.Vector3(min.x, max.y, min.z),
+      new THREE.Vector3(min.x, max.y, max.z),
+      new THREE.Vector3(max.x, min.y, min.z),
+      new THREE.Vector3(max.x, min.y, max.z),
+      new THREE.Vector3(max.x, max.y, min.z),
+      max,
+    ];
+    const viewFrames = options.views.map((entry) => {
+      const direction = new THREE.Vector3(...VIEW_DIRECTIONS[entry.view]).normalize();
+      const up = new THREE.Vector3(...VIEW_UPS[entry.view]);
+      const forward = direction.clone().negate();
+      const right = new THREE.Vector3().crossVectors(forward, up).normalize();
+      const viewUp = new THREE.Vector3().crossVectors(right, forward).normalize();
+      let maxX = 0;
+      let maxY = 0;
+      for (const corner of corners) {
+        const offset = corner.clone().sub(center);
+        maxX = Math.max(maxX, Math.abs(offset.dot(right)));
+        maxY = Math.max(maxY, Math.abs(offset.dot(viewUp)));
+      }
+      return {
+        entry,
+        direction,
+        up,
+        extent: Math.max(maxX, maxY, 1e-6),
+      };
+    });
+    // A comparison grid uses the largest projected extent of all views for
+    // every tile, so a front view and a top view share one scale.
+    const sharedFitHalf =
+      Math.max(0, ...viewFrames.map((frame) => frame.extent)) * 1.12;
+
+    const results: ModelViewImage[] = [];
+    try {
+      this.renderMode = 'solid';
+      this.applyRenderMode();
+      for (const body of this.bodies.values()) {
+        body.group.visible = wanted.has(body.id);
+      }
+      for (const visual of this.selectionVisuals.values()) visual.object.visible = false;
+      if (this.hoverVisual) this.hoverVisual.object.visible = false;
+      if (this.grid) this.grid.visible = false;
+      this.referencePlanes.visible = false;
+      this.originAxes.visible = false;
+      this.referenceLabels.visible = false;
+      // Vertex handles are picking overlays, not part of the rendered model. A
+// body made only of isolated points has no other representation, so keep its
+// standalone point markers visible.
+      for (const body of this.bodies.values()) {
+        body.vertexPoints.visible = false;
+        body.standalonePoints.visible =
+          body.data.faces.length === 0 &&
+          body.data.edges.length === 0 &&
+          body.data.vertices.length > 0;
+      }
+
+      renderer.setSize(size, size, false);
+      for (const material of this.lineMaterials) material.resolution.set(size, size);
+      camera.left = -halfFrustum;
+      camera.right = halfFrustum;
+      camera.top = halfFrustum;
+      camera.bottom = -halfFrustum;
+      camera.near = Math.max(0.05, distance - radius * 2.5);
+      camera.far = Math.max(camera.near + radius * 2, distance + radius * 3 + GRID_SIZE);
+      controls.target.copy(center);
+      camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
+
+      for (const frame of viewFrames) {
+        const { entry, direction, up } = frame;
+        // Fit the projected bounding box of this view instead of the 3D
+        // bounding sphere: a flat plate seen from the front fills its tile
+        // instead of leaving the depth direction as wasted margin. With
+        // `sharedScale`, every view uses the largest projected extent so all
+        // tiles keep the same zoom for size comparison.
+        const fitHalf = options.sharedScale
+          ? Math.max(sharedFitHalf, 1e-6)
+          : frame.extent * 1.12;
+        camera.up.copy(up);
+        camera.position.copy(center).addScaledVector(direction, distance);
+        camera.zoom = halfFrustum / fitHalf;
+        camera.lookAt(center);
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld();
+        renderer.render(this.scene, camera);
+
+        const tile = document.createElement('canvas');
+        tile.width = size;
+        tile.height = size;
+        const context = tile.getContext('2d');
+        if (!context) continue;
+        context.fillStyle = background;
+        context.fillRect(0, 0, size, size);
+        context.drawImage(
+          canvas,
+          0,
+          0,
+          canvas.width,
+          canvas.height,
+          0,
+          0,
+          size,
+          size,
+        );
+        if (options.showLabels && entry.label) {
+          const font = Math.max(14, Math.round(size * 0.028));
+          context.font = `600 ${font}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+          context.textBaseline = 'bottom';
+          context.fillStyle = labelColor;
+          context.globalAlpha = 0.82;
+          context.fillText(entry.label, Math.round(size * 0.035), size - Math.round(size * 0.03));
+        }
+        results.push({
+          view: entry.view,
+          label: entry.label,
+          dataUrl: tile.toDataURL('image/png'),
+        });
+      }
+    } finally {
+      renderer.setSize(clientWidth, clientHeight, false);
+      this.renderMode = savedMode;
+      this.applyRenderMode();
+      for (const body of this.bodies.values()) {
+        const visible = savedGroupVisibility.get(body.id);
+        if (visible !== undefined) body.group.visible = visible;
+      }
+      for (const [visual, visible] of savedSelectionVisibility) {
+        visual.object.visible = visible;
+      }
+      if (this.hoverVisual) this.hoverVisual.object.visible = hoverVisible;
+      if (this.grid) this.grid.visible = savedGrid;
+      this.referencePlanes.visible = savedReferencePlanes;
+      this.originAxes.visible = savedOriginAxes;
+      this.referenceLabels.visible = savedReferenceLabels;
+      this.updateVertexVisibility();
+      camera.position.copy(savedCamera.position);
+      camera.quaternion.copy(savedCamera.quaternion);
+      camera.up.copy(savedCamera.up);
+      camera.zoom = savedCamera.zoom;
+      camera.near = savedCamera.near;
+      camera.far = savedCamera.far;
+      camera.left = savedCamera.left;
+      camera.right = savedCamera.right;
+      camera.top = savedCamera.top;
+      camera.bottom = savedCamera.bottom;
+      controls.target.copy(savedCamera.target);
+      controls.enabled = savedCamera.controlsEnabled;
+      camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
+      for (const material of this.lineMaterials) {
+        material.resolution.set(clientWidth, clientHeight);
+      }
+      renderer.render(this.scene, camera);
+    }
+    return results.length > 0 ? results : null;
+  }
+
+  /**
    * Recompute the adaptive display range from the current bodies without
    * changing the camera direction or target. Called after the scene changes
    * and by `fit()`.
@@ -1389,6 +1719,7 @@ export class Viewer {
     const radius = Math.max(bounds.size.length() / 2, 1);
     this.sceneRadius = radius;
     this.updateGrid(radius, bounds.center);
+    this.updateReferenceScale(radius);
     this.controls.minZoom = Math.min(0.03, BASE_FRUSTUM_HEIGHT / (radius * 40));
     // Tiny models (for example normalised assemblies under 1 unit) need a far
     // deeper zoom than the fixed range allowed. Base the limit on what is
@@ -1520,6 +1851,144 @@ export class Viewer {
     this.scene.add(grid);
   }
 
+  // ---------- reference planes and origin triad ----------
+
+  private buildReferenceHelpers(): void {
+    const planes: Array<{
+      name: string;
+      color: number;
+      rotation: THREE.Euler;
+    }> = [
+      { name: 'XY', color: 0x4a7bd9, rotation: new THREE.Euler(0, 0, 0) },
+      { name: 'XZ', color: 0x4caf50, rotation: new THREE.Euler(-Math.PI / 2, 0, 0) },
+      { name: 'YZ', color: 0xd94a4a, rotation: new THREE.Euler(0, Math.PI / 2, 0) },
+    ];
+    for (const plane of planes) {
+      const geometry = new THREE.PlaneGeometry(1, 1);
+      const mesh = new THREE.Mesh(
+        geometry,
+        new THREE.MeshBasicMaterial({
+          color: plane.color,
+          transparent: true,
+          opacity: 0.055,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      mesh.rotation.copy(plane.rotation);
+      mesh.renderOrder = -2;
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geometry),
+        new THREE.LineBasicMaterial({
+          color: plane.color,
+          transparent: true,
+          opacity: 0.26,
+          depthWrite: false,
+        }),
+      );
+      edges.rotation.copy(plane.rotation);
+      edges.renderOrder = -2;
+      this.referencePlanes.add(mesh, edges);
+    }
+    this.referencePlanes.visible = this.referencePlanesVisible;
+    this.scene.add(this.referencePlanes);
+
+    const axes: Array<{ label: string; direction: THREE.Vector3; color: number }> = [
+      { label: 'X', direction: new THREE.Vector3(1, 0, 0), color: 0xd94a4a },
+      { label: 'Y', direction: new THREE.Vector3(0, 1, 0), color: 0x4caf50 },
+      { label: 'Z', direction: new THREE.Vector3(0, 0, 1), color: 0x4a7bd9 },
+    ];
+    for (const axis of axes) {
+      const arrow = new THREE.ArrowHelper(
+        axis.direction.clone(),
+        new THREE.Vector3(0, 0, 0),
+        60,
+        axis.color,
+        12,
+        6,
+      );
+      this.originAxes.add(arrow);
+      const sprite = this.textSprite(axis.label, axis.color);
+      this.referenceLabels.add(sprite);
+      this.axisLabelSprites.push({ sprite, direction: axis.direction });
+    }
+    this.originAxes.visible = this.originAxesVisible;
+    this.scene.add(this.originAxes);
+    this.scene.add(this.referenceLabels);
+    this.updateReferenceScale(90);
+  }
+
+  private textSprite(text: string, color: number): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const context = canvas.getContext('2d');
+    if (context) {
+      context.font = 'bold 68px system-ui, sans-serif';
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
+      context.fillText(text, 64, 66);
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      }),
+    );
+  }
+
+  private updateReferenceScale(radius: number): void {
+    const size = Math.min(6000, Math.max(80, radius * 1.8));
+    this.referencePlanes.scale.setScalar(size);
+    const axisScale = size / 120;
+    this.originAxes.scale.setScalar(axisScale);
+    const labelSize = Math.max(7, Math.min(30, size * 0.04));
+    for (const entry of this.axisLabelSprites) {
+      entry.sprite.position.copy(
+        entry.direction.clone().multiplyScalar(60 * axisScale + labelSize * 0.7),
+      );
+      entry.sprite.scale.set(labelSize, labelSize, 1);
+      entry.sprite.visible = this.originAxesVisible;
+    }
+  }
+
+  setReferencePlanesVisible(visible: boolean): void {
+    this.referencePlanesVisible = visible;
+    this.referencePlanes.visible = visible;
+  }
+
+  isReferencePlanesVisible(): boolean {
+    return this.referencePlanesVisible;
+  }
+
+  setOriginAxesVisible(visible: boolean): void {
+    this.originAxesVisible = visible;
+    this.originAxes.visible = visible;
+    for (const entry of this.axisLabelSprites) entry.sprite.visible = visible;
+  }
+
+  isOriginAxesVisible(): boolean {
+    return this.originAxesVisible;
+  }
+
+  setSectionCapsVisible(visible: boolean): void {
+    this.sectionCapsVisible = visible;
+    for (const body of this.bodies.values()) {
+      const showSurface =
+        body.data.faces.length > 0 && this.renderMode !== 'wireframe';
+      body.sectionGroup.visible = visible && showSurface;
+    }
+  }
+
+  isSectionCapsVisible(): boolean {
+    return this.sectionCapsVisible;
+  }
+
   private trackLineMaterial(material: LineMaterial): void {
     material.resolution.set(this.canvas.clientWidth || 1, this.canvas.clientHeight || 1);
     this.lineMaterials.add(material);
@@ -1580,7 +2049,6 @@ export class Viewer {
       roughness: this.palette.bodyRoughness,
       metalness: this.palette.bodyMetalness,
       envMapIntensity: 0.85,
-      wireframe: this.renderMode === 'triangles',
       side: this.backfaceColored ? THREE.DoubleSide : THREE.FrontSide,
       // Push the shaded surface a hair behind the edge lines to avoid
       // z-fighting where edges lie exactly on the surface.
@@ -1672,6 +2140,9 @@ export class Viewer {
       group,
       mesh,
       baseEdgeGeometry,
+      baseEdges,
+      triangleEdges: null,
+      triangleMaterial: null,
       vertexPoints,
       standalonePoints,
       material,
@@ -1687,9 +2158,56 @@ export class Viewer {
       visible: true,
     };
     this.bodies.set(bodyId, record);
-    sectionGroup.visible = this.renderMode === 'solid';
+    this.applyBodyRenderMode(record);
     this.applyClippingToBody(bodyId);
     this.rebuildSectionCaps(record);
+  }
+
+  /**
+   * Per-body visibility for the active display mode.
+   *
+   * - `solid`     shaded surface + B-Rep edges
+   * - `wireframe` B-Rep edges only
+   * - `triangles` shaded surface + triangle edges, no B-Rep edges
+   * - `no-edges`  shaded surface only (STL-like edge-free rendering)
+   *
+   * Bodies without faces (sketch wires and points) always keep their B-Rep
+   * edges; hiding them would make the sketch disappear entirely.
+   */
+  private applyBodyRenderMode(body: BodyRecord): void {
+    const hasFaces = body.data.faces.length > 0;
+    body.material.wireframe = false;
+    for (const material of body.faceOverrides.values()) material.wireframe = false;
+    const showSurface = hasFaces && this.renderMode !== 'wireframe';
+    body.mesh.visible = showSurface;
+    const showTriangles = hasFaces && this.renderMode === 'triangles';
+    if (showTriangles) {
+      this.ensureTriangleEdges(body);
+    }
+    if (body.triangleEdges) body.triangleEdges.visible = showTriangles;
+    body.baseEdges.visible =
+      !hasFaces ||
+      (this.renderMode !== 'triangles' && this.renderMode !== 'no-edges');
+    body.sectionGroup.visible = this.sectionCapsVisible && showSurface;
+  }
+
+  /** Build (once) the triangle-edge overlay for a body. */
+  private ensureTriangleEdges(body: BodyRecord): THREE.LineSegments {
+    if (body.triangleEdges) return body.triangleEdges;
+    const geometry = new THREE.WireframeGeometry(body.mesh.geometry);
+    const material = new THREE.LineBasicMaterial({
+      color: this.palette.edge,
+      transparent: true,
+      opacity: this.palette.edgeOpacity * body.opacity * 0.8,
+      depthWrite: false,
+    });
+    material.clippingPlanes = this.clipPlanesForBody(body.id);
+    const lines = new THREE.LineSegments(geometry, material);
+    lines.renderOrder = 1;
+    body.group.add(lines);
+    body.triangleEdges = lines;
+    body.triangleMaterial = material;
+    return lines;
   }
 
   private removeBody(bodyId: string, emit = true): void {
@@ -1721,6 +2239,8 @@ export class Viewer {
     body.baseEdgeGeometry.dispose();
     body.edgeMaterial.dispose();
     this.lineMaterials.delete(body.edgeMaterial);
+    body.triangleEdges?.geometry.dispose();
+    body.triangleMaterial?.dispose();
     body.vertexPoints.geometry.dispose();
     body.standalonePoints.geometry.dispose();
     this.bodies.delete(bodyId);
@@ -1738,15 +2258,7 @@ export class Viewer {
   }
 
   private applyRenderMode(): void {
-    for (const body of this.bodies.values()) {
-      body.material.wireframe = this.renderMode === 'triangles';
-      for (const material of body.faceOverrides.values()) {
-        material.wireframe = this.renderMode === 'triangles';
-      }
-      body.mesh.visible =
-        body.data.faces.length > 0 && this.renderMode !== 'wireframe';
-      body.sectionGroup.visible = this.renderMode === 'solid';
-    }
+    for (const body of this.bodies.values()) this.applyBodyRenderMode(body);
   }
 
   /** Combined overlay geometry for a subset of a body's faces (used by shells). */

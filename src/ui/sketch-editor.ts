@@ -18,9 +18,15 @@ import {
   angleInArc,
   arcSpan,
   circleCircleIntersections,
+  ellipseFrame,
+  ellipseParameterAt,
+  ellipsePointAt,
+  ellipsePolyline,
   lineCircleIntersections,
+  lineEllipseIntersections,
   lineLineIntersection,
   normalizeAngle as normalizeGeometryAngle,
+  type EllipseFrame,
   type Point2,
 } from '../cad/sketch-geometry';
 import { ContextMenu, type ContextMenuItem } from './context-menu';
@@ -40,8 +46,12 @@ export type SketchTool =
   | 'line'
   | 'polyline'
   | 'rectangle'
+  | 'polygon'
   | 'circle'
+  | 'circle3'
   | 'arc'
+  | 'ellipse'
+  | 'ellipseArc'
   | 'trim'
   | 'extend';
 
@@ -83,6 +93,8 @@ export interface SketchProjectionLine {
   /** Plane-local x/y pairs. */
   points: Float32Array;
   bodyId?: string;
+  /** Hidden contour line (drawn dashed/dimmed like a drawing view). */
+  hidden?: boolean;
 }
 
 export interface SketchProjectionPoint {
@@ -96,6 +108,8 @@ export interface SketchProjection {
   lines: SketchProjectionLine[];
   points: SketchProjectionPoint[];
   truncated: boolean;
+  /** Which projection engine produced the reference (`smlib` or mesh fallback). */
+  source?: 'mesh' | 'smlib';
 }
 
 export interface SketchOpenOptions {
@@ -128,6 +142,7 @@ type SnapKind =
   | 'point'
   | 'midpoint'
   | 'quadrant'
+  | 'intersection'
   | 'reference'
   | 'grid'
   | 'free';
@@ -189,7 +204,14 @@ const MIN_SCALE = 0.02;
 const MAX_SCALE = 400;
 const MAX_HISTORY = 120;
 
-const geometryTypes = new Set(['point', 'line', 'circle', 'arc']);
+const geometryTypes = new Set([
+  'point',
+  'line',
+  'circle',
+  'arc',
+  'ellipse',
+  'arc_of_ellipse',
+]);
 
 const isGeometry = (primitive: SketchPrimitive): boolean =>
   geometryTypes.has(primitive.type) && !isConstraintType(primitive.type);
@@ -260,6 +282,27 @@ export class SketchEditor {
   private readonly finishButton: HTMLButtonElement;
   private readonly cancelButton: HTMLButtonElement;
   private readonly deleteButton: HTMLButtonElement;
+  private readonly copyButton: HTMLButtonElement;
+  private readonly mirrorButton: HTMLButtonElement;
+  private readonly arrayRectButton: HTMLButtonElement;
+  private readonly arrayCircleButton: HTMLButtonElement;
+  private readonly arrayPanel: HTMLElement;
+  private readonly arrayTitle: HTMLElement;
+  private readonly arrayCloseButton: HTMLButtonElement;
+  private readonly arrayCancelButton: HTMLButtonElement;
+  private readonly arrayApplyButton: HTMLButtonElement;
+  private readonly arrayColsInput: HTMLInputElement;
+  private readonly arrayRowsInput: HTMLInputElement;
+  private readonly arrayDxInput: HTMLInputElement;
+  private readonly arrayDyInput: HTMLInputElement;
+  private readonly arrayCountInput: HTMLInputElement;
+  private readonly arrayAngleInput: HTMLInputElement;
+  private readonly arrayCxInput: HTMLInputElement;
+  private readonly arrayCyInput: HTMLInputElement;
+  private readonly filletButton: HTMLButtonElement;
+  private readonly chamferButton: HTMLButtonElement;
+  private readonly polygonSidesInput: HTMLInputElement;
+  private readonly filletRadiusInput: HTMLInputElement;
   private readonly undoButton: HTMLButtonElement;
   private readonly redoButton: HTMLButtonElement;
   private readonly gridButton: HTMLButtonElement;
@@ -267,6 +310,9 @@ export class SketchEditor {
   private readonly projectButton: HTMLButtonElement;
   private readonly constructionButton: HTMLButtonElement;
   private readonly fitButton: HTMLButtonElement;
+  private readonly constraintDropdown: HTMLElement;
+  private readonly constraintTrigger: HTMLButtonElement;
+  private readonly constraintMenu: HTMLElement;
   private readonly statusHost: HTMLElement;
   private readonly hintHost: HTMLElement;
 
@@ -282,10 +328,24 @@ export class SketchEditor {
   private primitives: SketchPrimitive[] = [];
   private selection = new Set<string>();
   private constraintSelection = new Set<string>();
+  /** One-shot Copy / Mirror command waiting for its placement click. */
+  private editCommand:
+    | {
+        kind: 'copy' | 'mirror';
+        geometry: Set<string>;
+        constraints: Set<string>;
+        base: Point2 | null;
+      }
+    | null = null;
+  private arrayCommand: {
+    mode: 'rect' | 'circle';
+    scope: { geometry: Set<string>; constraints: Set<string> };
+  } | null = null;
   private tool: SketchTool = 'select';
   private construction = false;
   private gridSnap = true;
   private references: SketchProjectionLine[] = [];
+  private referenceSource: 'mesh' | 'smlib' = 'mesh';
   private referencePoints: SketchProjectionPoint[] = [];
   private referenceSelection = new Set<string>();
   private showReferences = true;
@@ -301,7 +361,7 @@ export class SketchEditor {
   private view: ViewState = { scale: 4, originX: 400, originY: 300 };
   private undoStack: SketchPrimitive[][] = [];
   private redoStack: SketchPrimitive[][] = [];
-  private counters = { p: 0, l: 0, o: 0, a: 0, k: 0 };
+  private counters = { p: 0, l: 0, o: 0, a: 0, e: 0, k: 0 };
   private solving = false;
   private queuedSolve: SketchPrimitive[] | null = null;
   private dof: number | null = null;
@@ -325,6 +385,40 @@ export class SketchEditor {
     this.finishButton = this.require<HTMLButtonElement>('#sketch-finish', options.toolbar);
     this.cancelButton = this.require<HTMLButtonElement>('#sketch-cancel', options.toolbar);
     this.deleteButton = this.require<HTMLButtonElement>('#sketch-delete', options.toolbar);
+    this.copyButton = this.require<HTMLButtonElement>('#sketch-copy', options.toolbar);
+    this.mirrorButton = this.require<HTMLButtonElement>('#sketch-mirror', options.toolbar);
+    this.arrayRectButton =
+      this.require<HTMLButtonElement>('#sketch-array-rect', options.toolbar);
+    this.arrayCircleButton =
+      this.require<HTMLButtonElement>('#sketch-array-circle', options.toolbar);
+    this.arrayPanel = this.require<HTMLElement>('#sketch-array-panel', options.layer);
+    this.arrayTitle = this.require<HTMLElement>('#sketch-array-title', options.layer);
+    this.arrayCloseButton =
+      this.require<HTMLButtonElement>('#sketch-array-close', options.layer);
+    this.arrayCancelButton =
+      this.require<HTMLButtonElement>('#sketch-array-cancel', options.layer);
+    this.arrayApplyButton =
+      this.require<HTMLButtonElement>('#sketch-array-apply', options.layer);
+    this.arrayColsInput =
+      this.require<HTMLInputElement>('#sketch-array-cols', options.layer);
+    this.arrayRowsInput =
+      this.require<HTMLInputElement>('#sketch-array-rows', options.layer);
+    this.arrayDxInput =
+      this.require<HTMLInputElement>('#sketch-array-dx', options.layer);
+    this.arrayDyInput =
+      this.require<HTMLInputElement>('#sketch-array-dy', options.layer);
+    this.arrayCountInput =
+      this.require<HTMLInputElement>('#sketch-array-count', options.layer);
+    this.arrayAngleInput =
+      this.require<HTMLInputElement>('#sketch-array-angle', options.layer);
+    this.arrayCxInput =
+      this.require<HTMLInputElement>('#sketch-array-cx', options.layer);
+    this.arrayCyInput =
+      this.require<HTMLInputElement>('#sketch-array-cy', options.layer);
+    this.filletButton = this.require<HTMLButtonElement>('#sketch-fillet', options.toolbar);
+    this.chamferButton = this.require<HTMLButtonElement>('#sketch-chamfer', options.toolbar);
+    this.polygonSidesInput = this.require<HTMLInputElement>('#sketch-polygon-sides', options.toolbar);
+    this.filletRadiusInput = this.require<HTMLInputElement>('#sketch-fillet-radius', options.toolbar);
     this.undoButton = this.require<HTMLButtonElement>('#sketch-undo', options.toolbar);
     this.redoButton = this.require<HTMLButtonElement>('#sketch-redo', options.toolbar);
     this.gridButton = this.require<HTMLButtonElement>('#sketch-grid', options.toolbar);
@@ -335,6 +429,12 @@ export class SketchEditor {
     this.constructionButton =
       this.require<HTMLButtonElement>('#sketch-construction', options.toolbar);
     this.fitButton = this.require<HTMLButtonElement>('#sketch-fit', options.toolbar);
+    this.constraintDropdown =
+      this.require<HTMLElement>('#sketch-constraint-dropdown', options.toolbar);
+    this.constraintTrigger =
+      this.require<HTMLButtonElement>('#btn-sketch-constraint', options.toolbar);
+    this.constraintMenu =
+      this.require<HTMLElement>('#sketch-constraint-menu', options.toolbar);
     this.statusHost = this.require<HTMLElement>('#sketch-status', document);
     this.hintHost = this.require<HTMLElement>('#sketch-hint', document);
 
@@ -384,15 +484,19 @@ export class SketchEditor {
   /** Projected-reference state for tests and extensions. */
   getReferenceInfo(): {
     lines: number;
+    hiddenLines: number;
     points: number;
     selected: string[];
     visible: boolean;
+    source: 'mesh' | 'smlib';
   } {
     return {
       lines: this.references.length,
+      hiddenLines: this.references.filter((reference) => reference.hidden).length,
       points: this.referencePoints.length,
       selected: [...this.referenceSelection],
       visible: this.showReferences,
+      source: this.referenceSource,
     };
   }
 
@@ -504,11 +608,13 @@ export class SketchEditor {
 
   open(options: SketchOpenOptions): void {
     if (!this.options) return;
+    this.closeArrayPanel(false);
     this.openState = options;
     this.plane = clone(options.plane);
     this.primitives = options.document ? clone(options.document.primitives) : [];
     this.references = options.projection ? [...options.projection.lines] : [];
     this.referencePoints = options.projection ? [...options.projection.points] : [];
+    this.referenceSource = options.projection?.source ?? 'mesh';
     this.referenceSelection.clear();
     this.hoverReferenceId = null;
     this.showReferences = true;
@@ -560,6 +666,7 @@ export class SketchEditor {
 
   close(): void {
     if (!this.options) return;
+    this.closeArrayPanel(false);
     this.options.layer.hidden = true;
     this.options.toolbar.hidden = true;
     delete document.documentElement.dataset.sketchMode;
@@ -567,6 +674,7 @@ export class SketchEditor {
     this.drag = null;
     this.editingValue = null;
     this.openState = null;
+    this.setConstraintMenuOpen(false);
     this.options.onClosed?.();
     this.invalidate();
   }
@@ -604,6 +712,26 @@ export class SketchEditor {
         if (action) void this.applyConstraint(action);
       });
     }
+    this.constraintTrigger.addEventListener('click', () =>
+      this.setConstraintMenuOpen(!this.isConstraintMenuOpen()),
+    );
+    this.constraintTrigger.addEventListener('keydown', this.onConstraintTriggerKeyDown);
+    this.constraintMenu.addEventListener('click', (event) => {
+      const target = event.target as Element | null;
+      if (target?.closest('[data-sketch-constraint]')) {
+        this.setConstraintMenuOpen(false);
+      }
+    });
+    this.constraintMenu.addEventListener('keydown', this.onConstraintMenuKeyDown);
+    document.addEventListener('pointerdown', (event) => {
+      const target = event.target as Element | null;
+      if (
+        this.isConstraintMenuOpen() &&
+        !(target && this.constraintDropdown.contains(target))
+      ) {
+        this.setConstraintMenuOpen(false);
+      }
+    });
     for (const button of toolbar.querySelectorAll<HTMLButtonElement>(
       '[data-sketch-dimension]',
     )) {
@@ -617,6 +745,26 @@ export class SketchEditor {
     this.finishButton.addEventListener('click', () => void this.finish());
     this.cancelButton.addEventListener('click', () => this.cancel());
     this.deleteButton.addEventListener('click', () => this.deleteSelection());
+    this.copyButton.addEventListener('click', () => this.startEditCommand('copy'));
+    this.mirrorButton.addEventListener('click', () => this.startEditCommand('mirror'));
+    this.arrayRectButton.addEventListener('click', () => this.startArray('rect'));
+    this.arrayCircleButton.addEventListener('click', () => this.startArray('circle'));
+    this.arrayCloseButton.addEventListener('click', () => this.closeArrayPanel());
+    this.arrayCancelButton.addEventListener('click', () => this.closeArrayPanel());
+    this.arrayApplyButton.addEventListener('click', () => this.applyArrayCommand());
+    this.arrayPanel.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeArrayPanel();
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.applyArrayCommand();
+      }
+    });
+    this.filletButton.addEventListener('click', () => this.applyCornerModifier('fillet'));
+    this.chamferButton.addEventListener('click', () => this.applyCornerModifier('chamfer'));
     this.undoButton.addEventListener('click', () => this.undo());
     this.redoButton.addEventListener('click', () => this.redo());
     this.gridButton.addEventListener('click', () => {
@@ -640,6 +788,86 @@ export class SketchEditor {
     });
   }
 
+  isConstraintMenuOpen(): boolean {
+    return !this.constraintMenu.hasAttribute('hidden');
+  }
+
+  private setConstraintMenuOpen(
+    open: boolean,
+    focus: 'first' | 'last' | 'none' = 'none',
+  ): void {
+    if (this.isConstraintMenuOpen() === open) {
+      if (open && focus !== 'none') this.focusConstraintMenuItem(focus);
+      return;
+    }
+    this.constraintMenu.toggleAttribute('hidden', !open);
+    this.constraintTrigger.setAttribute('aria-expanded', String(open));
+    this.constraintTrigger.classList.toggle('is-open', open);
+    if (!open) {
+      if (
+        document.activeElement &&
+        this.constraintMenu.contains(document.activeElement)
+      ) {
+        this.constraintTrigger.focus();
+      }
+      return;
+    }
+    if (focus !== 'none') this.focusConstraintMenuItem(focus);
+  }
+
+  private focusConstraintMenuItem(focus: 'first' | 'last'): void {
+    const items = this.constraintMenuItems();
+    const target = focus === 'last' ? items[items.length - 1] : items[0];
+    target?.focus();
+  }
+
+  /** Only enabled entries are keyboard-navigable, matching native menus. */
+  private constraintMenuItems(): HTMLButtonElement[] {
+    return [
+      ...this.constraintMenu.querySelectorAll<HTMLButtonElement>(
+        '[data-sketch-constraint]:not(:disabled)',
+      ),
+    ];
+  }
+
+  private onConstraintTriggerKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setConstraintMenuOpen(true, event.key === 'ArrowUp' ? 'last' : 'first');
+    } else if (event.key === 'Escape' && this.isConstraintMenuOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setConstraintMenuOpen(false);
+    }
+  };
+
+  private onConstraintMenuKeyDown = (event: KeyboardEvent): void => {
+    const items = this.constraintMenuItems();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setConstraintMenuOpen(false);
+      return;
+    }
+    if (items.length === 0) return;
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(event.key)) {
+      event.stopPropagation();
+    }
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const next = (index + step + items.length) % items.length;
+      items[next].focus();
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      items[event.key === 'Home' ? 0 : items.length - 1].focus();
+    } else if (event.key === 'Tab') {
+      this.setConstraintMenuOpen(false);
+    }
+  };
+
   private updateToolbar(): void {
     if (!this.options) return;
     for (const button of this.options.toolbar.querySelectorAll<HTMLElement>(
@@ -661,14 +889,52 @@ export class SketchEditor {
     if (this.referenceSelection.size > 0 && this.selection.size === 0) {
       this.deleteButton.disabled = true;
     }
-    this.undoButton.disabled = this.undoStack.length === 0;
-    this.redoButton.disabled = this.redoStack.length === 0;
+    const hasGeometrySelection = this.primitives.some(
+      (primitive) =>
+        this.selection.has(primitive.id) && !isConstraintType(primitive.type),
+    );
+    const hasLine = this.primitives.some((primitive) => primitive.type === 'line');
+    this.copyButton.disabled =
+      !hasGeometrySelection || this.editCommand !== null || this.arrayCommand !== null;
+    this.mirrorButton.disabled =
+      !hasGeometrySelection ||
+      !hasLine ||
+      this.editCommand !== null ||
+      this.arrayCommand !== null;
+    this.arrayRectButton.disabled = !hasGeometrySelection || this.editCommand !== null;
+    this.arrayCircleButton.disabled = !hasGeometrySelection || this.editCommand !== null;
+    const selectedLines = this.primitives.filter(
+      (primitive) =>
+        this.selection.has(primitive.id) && primitive.type === 'line',
+    );
+    const canCornerModify =
+      selectedLines.length === 2 &&
+      this.selection.size === 2 &&
+      this.constraintSelection.size === 0 &&
+      this.editCommand === null &&
+      this.arrayCommand === null;
+    this.filletButton.disabled = !canCornerModify;
+    this.chamferButton.disabled = !canCornerModify;
+    this.undoButton.disabled =
+      this.undoStack.length === 0 ||
+      this.editCommand !== null ||
+      this.arrayCommand !== null;
+    this.redoButton.disabled =
+      this.redoStack.length === 0 ||
+      this.editCommand !== null ||
+      this.arrayCommand !== null;
+    if (this.editCommand || this.arrayCommand) this.deleteButton.disabled = true;
+    let constraintAvailable = false;
     for (const button of this.options.toolbar.querySelectorAll<HTMLButtonElement>(
       '[data-sketch-constraint]',
     )) {
       const action = button.dataset.sketchConstraint as SketchConstraintAction | undefined;
-      if (action) button.disabled = !this.canApplyConstraint(action);
+      const disabled = !action || !this.canApplyConstraint(action);
+      button.disabled = disabled;
+      if (!disabled) constraintAvailable = true;
     }
+    this.constraintTrigger.disabled = !constraintAvailable;
+    if (!constraintAvailable) this.setConstraintMenuOpen(false);
     for (const button of this.options.toolbar.querySelectorAll<HTMLButtonElement>(
       '[data-sketch-dimension]',
     )) {
@@ -703,6 +969,21 @@ export class SketchEditor {
   }
 
   private toolHint(): string {
+    if (this.arrayCommand) {
+      return t(
+        this.arrayCommand.mode === 'rect'
+          ? 'sketch.hint.arrayRect'
+          : 'sketch.hint.arrayCircle',
+      );
+    }
+    if (this.editCommand) {
+      if (this.editCommand.kind === 'copy') {
+        return this.editCommand.base
+          ? t('sketch.hint.copyTarget')
+          : t('sketch.hint.copyBase');
+      }
+      return t('sketch.hint.mirrorLine');
+    }
     if (this.tool === 'select') {
       if (this.constraintSelection.size > 0) {
         return t('sketch.hint.selectedConstraint');
@@ -720,10 +1001,18 @@ export class SketchEditor {
         return t('sketch.hint.polyline');
       case 'rectangle':
         return t('sketch.hint.rectangle');
+      case 'polygon':
+        return t('sketch.hint.polygon');
       case 'circle':
         return t('sketch.hint.circle');
+      case 'circle3':
+        return t('sketch.hint.circle3');
       case 'arc':
         return t('sketch.hint.arc');
+      case 'ellipse':
+        return t('sketch.hint.ellipse');
+      case 'ellipseArc':
+        return t('sketch.hint.ellipseArc');
       case 'trim':
         return t('sketch.hint.trim');
       case 'extend':
@@ -769,6 +1058,26 @@ export class SketchEditor {
     const canvas = this.options?.canvas;
     if (!canvas) return;
     const screen = this.localPoint(event);
+    if (this.arrayCommand) {
+      if (
+        this.arrayCommand.mode === 'circle' &&
+        event.button === 0 &&
+        !this.spaceDown
+      ) {
+        const snap = this.resolveSnap(screen);
+        const x = Number(snap.x.toFixed(3));
+        const y = Number(snap.y.toFixed(3));
+        this.arrayCxInput.value = String(x);
+        this.arrayCyInput.value = String(y);
+        this.statusMessage = t('sketch.array.centerPicked', { x, y });
+        this.updateToolbar();
+        this.invalidate();
+        event.preventDefault();
+        return;
+      }
+      this.closeArrayPanel();
+      return;
+    }
     const sketch = this.screenToSketch(screen.x, screen.y);
     canvas.setPointerCapture(event.pointerId);
     this.options?.canvas.focus();
@@ -791,6 +1100,15 @@ export class SketchEditor {
       // An invalid value keeps the editor open; do not let the same click
       // select or draw behind it.
       if (this.editingValue) return;
+    }
+
+    if (this.editCommand) {
+      if (this.editCommand.kind === 'copy') {
+        this.handleCopyClick(this.resolveSnap(screen));
+      } else {
+        this.handleMirrorClick(sketch);
+      }
+      return;
     }
 
     if (this.tool === 'select') {
@@ -919,6 +1237,13 @@ export class SketchEditor {
     this.hoverPrimitiveId = null;
     this.hoverReferenceId = null;
     this.hoverConstraint = null;
+    if (this.editCommand?.kind === 'mirror') {
+      const hit = this.hitPrimitive(sketch, true);
+      this.hoverPrimitiveId = hit?.type === 'line' ? hit.id : null;
+      this.updateCursor();
+      this.invalidate();
+      return;
+    }
     if (this.tool === 'select' || this.tool === 'trim' || this.tool === 'extend') {
       const hit = this.tool === 'trim'
         ? this.hitPrimitive(sketch, true)
@@ -937,7 +1262,7 @@ export class SketchEditor {
   private updateCursor(): void {
     const canvas = this.options?.canvas;
     if (!canvas) return;
-    if (this.tool !== 'select') {
+    if (this.tool !== 'select' || this.editCommand) {
       canvas.style.cursor = 'crosshair';
       return;
     }
@@ -1137,6 +1462,20 @@ export class SketchEditor {
       }
       return;
     }
+    if (this.arrayCommand) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeArrayPanel();
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.applyArrayCommand();
+        return;
+      }
+    }
     if (event.code === 'Space') {
       this.spaceDown = true;
       event.preventDefault();
@@ -1162,6 +1501,13 @@ export class SketchEditor {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      if (this.editCommand) {
+        this.editCommand = null;
+        this.statusMessage = null;
+        this.updateToolbar();
+        this.invalidate();
+        return;
+      }
       if (this.pending.length > 0) {
         this.cancelPending();
       } else if (this.tool !== 'select') {
@@ -1219,6 +1565,7 @@ export class SketchEditor {
   };
 
   private setTool(tool: SketchTool): void {
+    if (this.editCommand) this.editCommand = null;
     if (tool !== 'polyline') this.cancelPending();
     if (tool !== this.tool) this.pending = [];
     this.tool = tool;
@@ -1229,6 +1576,8 @@ export class SketchEditor {
 
   /** End any in-progress placement and return to selection for a toolbar action. */
   private prepareCommand(): void {
+    this.editCommand = null;
+    this.closeArrayPanel(false);
     this.cancelPending();
     this.pending = [];
     this.tool = 'select';
@@ -1289,16 +1638,17 @@ export class SketchEditor {
 
     // Useful construction points that have no point primitive of their own:
     // line midpoints and the four quadrant points of a circle.
+    type SpecialSnap = 'midpoint' | 'quadrant' | 'intersection';
     const specials: Array<{
       x: number;
       y: number;
-      snap: 'midpoint' | 'quadrant';
+      snap: SpecialSnap;
       distance: number;
     }> = [];
     const considerSpecial = (
       x: number,
       y: number,
-      snap: 'midpoint' | 'quadrant',
+      snap: SpecialSnap,
     ): void => {
       const pos = this.sketchToScreen(x, y);
       const distance = Math.hypot(pos.x - screen.x, pos.y - screen.y);
@@ -1311,15 +1661,63 @@ export class SketchEditor {
         const a = this.findPoint(String((primitive as { p1_id: string }).p1_id));
         const b = this.findPoint(String((primitive as { p2_id: string }).p2_id));
         if (a && b) considerSpecial((a.x + b.x) / 2, (a.y + b.y) / 2, 'midpoint');
-      } else if (primitive.type === 'circle') {
+      } else if (primitive.type === 'circle' || primitive.type === 'arc') {
         const center = this.findPoint(String((primitive as { c_id: string }).c_id));
         if (!center) continue;
         const radius = (primitive as { radius: number }).radius;
-        considerSpecial(center.x + radius, center.y, 'quadrant');
-        considerSpecial(center.x - radius, center.y, 'quadrant');
-        considerSpecial(center.x, center.y + radius, 'quadrant');
-        considerSpecial(center.x, center.y - radius, 'quadrant');
+        const start =
+          primitive.type === 'arc'
+            ? Number((primitive as { start_angle?: number }).start_angle)
+            : null;
+        const end =
+          primitive.type === 'arc'
+            ? Number((primitive as { end_angle?: number }).end_angle)
+            : null;
+        for (const angle of [0, Math.PI / 2, Math.PI, (Math.PI * 3) / 2]) {
+          if (
+            start !== null &&
+            end !== null &&
+            !angleInArc(angle, start, end)
+          ) {
+            continue;
+          }
+          considerSpecial(
+            center.x + Math.cos(angle) * radius,
+            center.y + Math.sin(angle) * radius,
+            'quadrant',
+          );
+        }
+      } else if (
+        primitive.type === 'ellipse' ||
+        primitive.type === 'arc_of_ellipse'
+      ) {
+        const frame = this.ellipseFrameFor(primitive);
+        if (!frame) continue;
+        const start =
+          primitive.type === 'arc_of_ellipse'
+            ? Number((primitive as { start_angle?: number }).start_angle)
+            : null;
+        const end =
+          primitive.type === 'arc_of_ellipse'
+            ? Number((primitive as { end_angle?: number }).end_angle)
+            : null;
+        for (const parameter of [0, Math.PI / 2, Math.PI, (Math.PI * 3) / 2]) {
+          if (
+            start !== null &&
+            end !== null &&
+            !angleInArc(parameter, start, end)
+          ) {
+            continue;
+          }
+          const point = ellipsePointAt(frame, parameter);
+          considerSpecial(point.x, point.y, 'quadrant');
+        }
       }
+    }
+    // Actual intersections between two nearby objects (line/line, line/circle,
+    // line/arc, circle/circle and line/ellipse). Extensions are NOT snapped.
+    for (const point of this.intersectionCandidatesNear(sketch)) {
+      considerSpecial(point.x, point.y, 'intersection');
     }
     const special = specials.sort((left, right) => left.distance - right.distance)[0];
     if (special) {
@@ -1374,6 +1772,149 @@ export class SketchEditor {
       grid,
       snap: grid ? 'grid' : 'free',
     };
+  }
+
+  /**
+   * Intersections of nearby sketch objects. Only actual intersections within
+   * the finite line segments / arc spans are returned; infinite-line
+   * extensions are deliberately excluded from snapping.
+   */
+  private intersectionCandidatesNear(sketch: Point2): Point2[] {
+    type Curve =
+      | { kind: 'line'; a: Point2; b: Point2 }
+      | {
+          kind: 'circle';
+          center: Point2;
+          radius: number;
+          start: number | null;
+          end: number | null;
+        }
+      | {
+          kind: 'ellipse';
+          frame: EllipseFrame;
+          start: number;
+          end: number;
+          arc: boolean;
+        };
+    const margin = 24 / this.view.scale;
+    const curves: Curve[] = [];
+    for (const primitive of this.primitives) {
+      if (!isGeometry(primitive)) continue;
+      const bounds = this.primitiveBounds(primitive);
+      if (
+        bounds &&
+        (sketch.x < bounds.minX - margin ||
+          sketch.x > bounds.maxX + margin ||
+          sketch.y < bounds.minY - margin ||
+          sketch.y > bounds.maxY + margin)
+      ) {
+        continue;
+      }
+      if (primitive.type === 'line') {
+        const a = this.findPoint(String((primitive as { p1_id: string }).p1_id));
+        const b = this.findPoint(String((primitive as { p2_id: string }).p2_id));
+        if (a && b) curves.push({ kind: 'line', a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y } });
+      } else if (primitive.type === 'circle' || primitive.type === 'arc') {
+        const center = this.findPoint(String((primitive as { c_id: string }).c_id));
+        if (!center) continue;
+        curves.push({
+          kind: 'circle',
+          center: { x: center.x, y: center.y },
+          radius: Number((primitive as { radius: number }).radius),
+          start:
+            primitive.type === 'arc'
+              ? Number((primitive as { start_angle?: number }).start_angle)
+              : null,
+          end:
+            primitive.type === 'arc'
+              ? Number((primitive as { end_angle?: number }).end_angle)
+              : null,
+        });
+      } else if (
+        primitive.type === 'ellipse' ||
+        primitive.type === 'arc_of_ellipse'
+      ) {
+        const frame = this.ellipseFrameFor(primitive);
+        if (!frame) continue;
+        curves.push({
+          kind: 'ellipse',
+          frame,
+          start:
+            primitive.type === 'arc_of_ellipse'
+              ? Number((primitive as { start_angle?: number }).start_angle)
+              : 0,
+          end:
+            primitive.type === 'arc_of_ellipse'
+              ? Number((primitive as { end_angle?: number }).end_angle)
+              : Math.PI * 2,
+          arc: primitive.type === 'arc_of_ellipse',
+        });
+      }
+    }
+    const points: Point2[] = [];
+    const add = (point: Point2): void => {
+      if (
+        !points.some(
+          (candidate) =>
+            Math.hypot(candidate.x - point.x, candidate.y - point.y) < 1e-6,
+        )
+      ) {
+        points.push(point);
+      }
+    };
+    const circleContains = (
+      curve: Extract<Curve, { kind: 'circle' }>,
+      point: Point2,
+    ): boolean => {
+      if (curve.start === null || curve.end === null) return true;
+      const angle = Math.atan2(point.y - curve.center.y, point.x - curve.center.x);
+      return angleInArc(angle, curve.start, curve.end);
+    };
+    const ellipseContains = (
+      curve: Extract<Curve, { kind: 'ellipse' }>,
+      point: Point2,
+    ): boolean => {
+      if (!curve.arc) return true;
+      const parameter = ellipseParameterAt(curve.frame, point);
+      return angleInArc(parameter, curve.start, curve.end);
+    };
+
+    for (let first = 0; first < curves.length; first += 1) {
+      for (let second = first + 1; second < curves.length; second += 1) {
+        const a = curves[first];
+        const b = curves[second];
+        if (a.kind === 'line' && b.kind === 'line') {
+          const hit = lineLineIntersection(a.a, a.b, b.a, b.b);
+          if (hit) add(hit.point);
+        } else if (a.kind === 'line' && b.kind === 'circle') {
+          for (const hit of lineCircleIntersections(a.a, a.b, b.center, b.radius)) {
+            if (circleContains(b, hit.point)) add(hit.point);
+          }
+        } else if (a.kind === 'circle' && b.kind === 'line') {
+          for (const hit of lineCircleIntersections(b.a, b.b, a.center, a.radius)) {
+            if (circleContains(a, hit.point)) add(hit.point);
+          }
+        } else if (a.kind === 'line' && b.kind === 'ellipse') {
+          for (const hit of lineEllipseIntersections(a.a, a.b, b.frame)) {
+            if (ellipseContains(b, hit.point)) add(hit.point);
+          }
+        } else if (a.kind === 'ellipse' && b.kind === 'line') {
+          for (const hit of lineEllipseIntersections(b.a, b.b, a.frame)) {
+            if (ellipseContains(a, hit.point)) add(hit.point);
+          }
+        } else if (a.kind === 'circle' && b.kind === 'circle') {
+          for (const point of circleCircleIntersections(
+            a.center,
+            a.radius,
+            b.center,
+            b.radius,
+          )) {
+            if (circleContains(a, point) && circleContains(b, point)) add(point);
+          }
+        }
+      }
+    }
+    return points;
   }
 
   private handlePlacementClick(snap: SnapState): void {
@@ -1441,6 +1982,73 @@ export class SketchEditor {
       if (this.pending.length === 3) {
         this.pushUndo();
         this.createArc(this.pending[0], this.pending[1], this.pending[2]);
+        this.pending = [];
+        this.constraintSelection.clear();
+        void this.solveNow();
+      }
+      this.updateToolbar();
+      this.invalidate();
+      return;
+    }
+    if (this.tool === 'polygon') {
+      if (this.pending.length === 0) {
+        this.pending = [pendingPoint];
+      } else {
+        this.pushUndo();
+        this.createPolygon(this.pending[0], pendingPoint);
+        this.pending = [];
+        this.constraintSelection.clear();
+        void this.solveNow();
+      }
+      this.updateToolbar();
+      this.invalidate();
+      return;
+    }
+    if (this.tool === 'circle3') {
+      this.pending.push(pendingPoint);
+      if (this.pending.length === 3) {
+        this.pushUndo();
+        this.createCircleThrough(
+          this.pending[0],
+          this.pending[1],
+          this.pending[2],
+        );
+        this.pending = [];
+        this.constraintSelection.clear();
+        void this.solveNow();
+      }
+      this.updateToolbar();
+      this.invalidate();
+      return;
+    }
+    if (this.tool === 'ellipse') {
+      if (this.pending.length < 3) this.pending.push(pendingPoint);
+      if (this.pending.length === 3) {
+        this.pushUndo();
+        this.createEllipse(
+          this.pending[0],
+          this.pending[1],
+          this.pending[2],
+        );
+        this.pending = [];
+        this.constraintSelection.clear();
+        void this.solveNow();
+      }
+      this.updateToolbar();
+      this.invalidate();
+      return;
+    }
+    if (this.tool === 'ellipseArc') {
+      this.pending.push(pendingPoint);
+      if (this.pending.length === 5) {
+        this.pushUndo();
+        this.createEllipticalArc(
+          this.pending[0],
+          this.pending[1],
+          this.pending[2],
+          this.pending[3],
+          this.pending[4],
+        );
         this.pending = [];
         this.constraintSelection.clear();
         void this.solveNow();
@@ -1622,12 +2230,1066 @@ export class SketchEditor {
     this.selection = new Set([id]);
   }
 
+  private polygonSideCount(): number | null {
+    const sides = Math.round(Number(this.polygonSidesInput.value));
+    return Number.isFinite(sides) && sides >= 3 && sides <= 64 ? sides : null;
+  }
+
+  private createPolygon(center: PendingPoint, vertex: PendingPoint): boolean {
+    const sides = this.polygonSideCount();
+    const radius = Math.hypot(vertex.x - center.x, vertex.y - center.y);
+    if (!sides || radius < 1e-6) {
+      this.undoStack.pop();
+      this.fail('sketch.error.polygon');
+      return false;
+    }
+    const centerId = this.ensurePoint(center);
+    const angle0 = Math.atan2(vertex.y - center.y, vertex.x - center.x);
+    const points: string[] = [];
+    for (let index = 0; index < sides; index += 1) {
+      const angle = angle0 + (Math.PI * 2 * index) / sides;
+      const x = center.x + Math.cos(angle) * radius;
+      const y = center.y + Math.sin(angle) * radius;
+      points.push(
+        this.ensurePoint({ x, y, rawX: x, rawY: y, pointId: null }),
+      );
+    }
+    const lines: string[] = [];
+    for (let index = 0; index < sides; index += 1) {
+      const id = this.nextId('l');
+      const a = points[index];
+      const b = points[(index + 1) % sides];
+      this.primitives.push({
+        id,
+        type: 'line',
+        p1_id: a,
+        p2_id: b,
+        ...(this.construction ? { construction: true } : {}),
+      });
+      lines.push(id);
+      const pa = this.findPoint(a);
+      const pb = this.findPoint(b);
+      if (pa && pb) this.addAutoAxis(id, pa, pb);
+    }
+    for (let index = 0; index < sides - 1; index += 1) {
+      this.addConstraintPrimitive({
+        type: 'equal_length',
+        l1_id: lines[index],
+        l2_id: lines[index + 1],
+      });
+    }
+    this.selection = new Set(lines);
+    this.constraintSelection.clear();
+    this.options?.onLog?.(
+      'info',
+      `Created a regular ${sides}-sided polygon around ${center.x},${center.y} (centre point ${centerId})`,
+    );
+    return true;
+  }
+
+  private circumcircle(
+    a: PendingPoint,
+    b: PendingPoint,
+    c: PendingPoint,
+  ): { x: number; y: number; radius: number } | null {
+    const d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
+    if (Math.abs(d) < 1e-9) return null;
+    const a2 = a.x * a.x + a.y * a.y;
+    const b2 = b.x * b.x + b.y * b.y;
+    const c2 = c.x * c.x + c.y * c.y;
+    const x = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d;
+    const y = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d;
+    const radius = Math.hypot(a.x - x, a.y - y);
+    return radius > 1e-6 ? { x, y, radius } : null;
+  }
+
+  private createCircleThrough(
+    a: PendingPoint,
+    b: PendingPoint,
+    c: PendingPoint,
+  ): boolean {
+    const circle = this.circumcircle(a, b, c);
+    if (!circle) {
+      this.undoStack.pop();
+      this.fail('sketch.error.circle3');
+      return false;
+    }
+    const centerId = this.addPoint(circle.x, circle.y);
+    const id = this.nextId('o');
+    this.primitives.push({
+      id,
+      type: 'circle',
+      c_id: centerId,
+      radius: circle.radius,
+      ...(this.construction ? { construction: true } : {}),
+    });
+    this.selection = new Set([id]);
+    this.constraintSelection.clear();
+    return true;
+  }
+
+  /** Derive a PlaneGCS ellipse frame from centre, major-axis point and a point on the minor axis. */
+  private ellipseDefinition(
+    center: PendingPoint,
+    major: PendingPoint,
+    minor: PendingPoint,
+  ): { frame: EllipseFrame; focus: Point2 } | null {
+    const majorRadius = Math.hypot(major.x - center.x, major.y - center.y);
+    if (majorRadius < 1e-6) return null;
+    const ux = (major.x - center.x) / majorRadius;
+    const uy = (major.y - center.y) / majorRadius;
+    const dx = minor.x - center.x;
+    const dy = minor.y - center.y;
+    // Distance from the third click to the major axis.
+    const minorRadius = Math.abs(dx * uy - dy * ux);
+    if (minorRadius < 1e-6 || minorRadius >= majorRadius - 1e-6) return null;
+    const focal = Math.sqrt(Math.max(0, majorRadius * majorRadius - minorRadius * minorRadius));
+    return {
+      frame: {
+        center: { x: center.x, y: center.y },
+        rx: majorRadius,
+        ry: minorRadius,
+        rotation: Math.atan2(uy, ux),
+      },
+      focus: { x: center.x + ux * focal, y: center.y + uy * focal },
+    };
+  }
+
+  private createEllipse(
+    center: PendingPoint,
+    major: PendingPoint,
+    minor: PendingPoint,
+  ): boolean {
+    const definition = this.ellipseDefinition(center, major, minor);
+    if (!definition) {
+      this.undoStack.pop();
+      this.fail('sketch.error.ellipse');
+      return false;
+    }
+    const centerId = this.ensurePoint(center);
+    const focusId = this.addPoint(definition.focus.x, definition.focus.y);
+    const id = this.nextId('e');
+    this.primitives.push({
+      id,
+      type: 'ellipse',
+      c_id: centerId,
+      focus1_id: focusId,
+      radmin: definition.frame.ry,
+      ...(this.construction ? { construction: true } : {}),
+    });
+    this.selection = new Set([id]);
+    this.constraintSelection.clear();
+    return true;
+  }
+
+  private createEllipticalArc(
+    center: PendingPoint,
+    major: PendingPoint,
+    minor: PendingPoint,
+    start: PendingPoint,
+    end: PendingPoint,
+  ): boolean {
+    const definition = this.ellipseDefinition(center, major, minor);
+    if (!definition) {
+      this.undoStack.pop();
+      this.fail('sketch.error.ellipse');
+      return false;
+    }
+    const startAngle = ellipseParameterAt(definition.frame, start);
+    const endAngle = ellipseParameterAt(definition.frame, end);
+    if (Math.abs(normaliseAngle(endAngle - startAngle)) < 1e-6) {
+      this.undoStack.pop();
+      this.fail('sketch.error.ellipseArc');
+      return false;
+    }
+    const centerId = this.ensurePoint(center);
+    const focusId = this.addPoint(definition.focus.x, definition.focus.y);
+    const startPoint = ellipsePointAt(definition.frame, startAngle);
+    const endPoint = ellipsePointAt(definition.frame, endAngle);
+    const startId = this.addPoint(startPoint.x, startPoint.y);
+    const endId = this.addPoint(endPoint.x, endPoint.y);
+    const id = this.nextId('e');
+    this.primitives.push({
+      id,
+      type: 'arc_of_ellipse',
+      c_id: centerId,
+      focus1_id: focusId,
+      radmin: definition.frame.ry,
+      start_angle: startAngle,
+      end_angle: endAngle,
+      start_id: startId,
+      end_id: endId,
+      ...(this.construction ? { construction: true } : {}),
+    });
+    this.addConstraintPrimitive({ type: 'arc_of_ellipse_rules', a_id: id });
+    this.selection = new Set([id]);
+    this.constraintSelection.clear();
+    return true;
+  }
+
+  private ellipseFrameFor(primitive: SketchPrimitive): EllipseFrame | null {
+    if (primitive.type !== 'ellipse' && primitive.type !== 'arc_of_ellipse') return null;
+    const value = primitive as unknown as {
+      c_id?: unknown;
+      focus1_id?: unknown;
+      radmin?: unknown;
+    };
+    const center = this.findPoint(String(value.c_id));
+    const focus = this.findPoint(String(value.focus1_id));
+    if (!center || !focus) return null;
+    return ellipseFrame(
+      { x: center.x, y: center.y },
+      { x: focus.x, y: focus.y },
+      Number(value.radmin),
+    );
+  }
+
+  private ellipseSamples(
+    primitive: SketchPrimitive,
+    steps = 96,
+  ): Point2[] | null {
+    const frame = this.ellipseFrameFor(primitive);
+    if (!frame) return null;
+    if (primitive.type === 'ellipse') return ellipsePolyline(frame, 0, Math.PI * 2, steps);
+    const start = Number((primitive as { start_angle?: number }).start_angle);
+    const end = Number((primitive as { end_angle?: number }).end_angle);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+    return ellipsePolyline(frame, start, start + arcSpan(start, end), steps);
+  }
+
   private addConstraintPrimitive(
     constraint: Record<string, unknown>,
   ): string {
     const id = this.nextId('k');
     this.primitives.push({ ...(constraint as object), id } as SketchPrimitive);
     return id;
+  }
+
+// ---------- copy / mirror ----------
+
+  private startEditCommand(kind: 'copy' | 'mirror'): void {
+    if (!this.isOpen()) return;
+    this.prepareCommand();
+    const scope = this.commandScope();
+    if (!scope || scope.geometry.size === 0) {
+      this.fail('sketch.error.selection');
+      return;
+    }
+    if (
+      kind === 'mirror' &&
+      !this.primitives.some((primitive) => primitive.type === 'line')
+    ) {
+      this.fail('sketch.error.mirrorLine');
+      return;
+    }
+    this.editCommand = { kind, ...scope, base: null };
+    this.statusMessage = null;
+    this.updateToolbar();
+    this.invalidate();
+  }
+
+  // ---------- rectangular / circular arrays ----------
+
+  private startArray(mode: 'rect' | 'circle'): void {
+    if (!this.isOpen()) return;
+    if (this.arrayCommand?.mode === mode) {
+      this.closeArrayPanel();
+      return;
+    }
+    this.prepareCommand();
+    const scope = this.commandScope();
+    if (!scope || scope.geometry.size === 0) {
+      this.fail('sketch.error.selection');
+      return;
+    }
+    this.arrayCommand = { mode, scope };
+    this.configureArrayPanel(mode, scope);
+    this.arrayPanel.dataset.mode = mode;
+    const titleKey = mode === 'rect' ? 'sketch.array.rectTitle' : 'sketch.array.circleTitle';
+    this.arrayTitle.dataset.i18n = titleKey;
+    this.arrayTitle.textContent = t(titleKey);
+    this.arrayPanel.hidden = false;
+    this.statusMessage = null;
+    this.updateToolbar();
+    this.invalidate();
+    // Focus synchronously: a deferred focus could steal the caret from an
+    // input the user (or an automated test) already started editing.
+    const input = mode === 'rect' ? this.arrayColsInput : this.arrayCountInput;
+    input.focus();
+    input.select();
+  }
+
+  private closeArrayPanel(focus = true): void {
+    if (!this.arrayCommand) {
+      this.arrayPanel.hidden = true;
+      return;
+    }
+    this.arrayCommand = null;
+    this.arrayPanel.hidden = true;
+    this.updateToolbar();
+    this.invalidate();
+    if (focus) this.options?.canvas.focus();
+  }
+
+  private configureArrayPanel(
+    mode: 'rect' | 'circle',
+    scope: { geometry: Set<string>; constraints: Set<string> },
+  ): void {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const primitive of this.primitives) {
+      if (!scope.geometry.has(primitive.id) || primitive.type !== 'point') continue;
+      const point = primitive as unknown as { x: number; y: number };
+      minX = Math.min(minX, point.x);
+      minY = Math.min(minY, point.y);
+      maxX = Math.max(maxX, point.x);
+      maxY = Math.max(maxY, point.y);
+    }
+    if (!Number.isFinite(minX)) {
+      minX = minY = maxX = maxY = 0;
+    }
+    const width = maxX - minX;
+    const height = maxY - minY;
+    const tidy = (value: number): number => Number(value.toFixed(3));
+    if (mode === 'rect') {
+      this.arrayColsInput.value = '2';
+      this.arrayRowsInput.value = '2';
+      this.arrayDxInput.value = String(
+        tidy(width > 1e-6 ? Math.max(width * 1.25, 1) : 20),
+      );
+      this.arrayDyInput.value = String(
+        tidy(height > 1e-6 ? Math.max(height * 1.25, 1) : 20),
+      );
+    } else {
+      this.arrayCountInput.value = '4';
+      this.arrayAngleInput.value = '360';
+      this.arrayCxInput.value = String(tidy((minX + maxX) / 2));
+      this.arrayCyInput.value = String(tidy((minY + maxY) / 2));
+    }
+  }
+
+  private arrayNumber(input: HTMLInputElement): number {
+    const raw = input.value.trim();
+    return raw ? Number(raw) : Number.NaN;
+  }
+
+  private applyArrayCommand(): void {
+    const command = this.arrayCommand;
+    if (!command) return;
+    const { scope, mode } = command;
+    let created: string[] = [];
+    let statusKey: Parameters<typeof t>[0] = 'sketch.array.rectApplied';
+
+    if (mode === 'rect') {
+      const cols = this.arrayNumber(this.arrayColsInput);
+      const rows = this.arrayNumber(this.arrayRowsInput);
+      const dx = this.arrayNumber(this.arrayDxInput);
+      const dy = this.arrayNumber(this.arrayDyInput);
+      if (
+        !Number.isInteger(cols) ||
+        !Number.isInteger(rows) ||
+        cols < 1 ||
+        rows < 1 ||
+        cols > 100 ||
+        rows > 100 ||
+        cols * rows > 201 ||
+        cols * rows < 2 ||
+        !Number.isFinite(dx) ||
+        !Number.isFinite(dy) ||
+        (dx === 0 && dy === 0)
+      ) {
+        this.fail('sketch.error.arrayParams');
+        return;
+      }
+      this.pushUndo();
+      for (let row = 0; row < rows; row += 1) {
+        for (let col = 0; col < cols; col += 1) {
+          if (row === 0 && col === 0) continue;
+          const ox = col * dx;
+          const oy = row * dy;
+          created.push(
+            ...this.appendCommandScopeCopy(
+              scope,
+              (x, y) => ({ x: x + ox, y: y + oy }),
+              null,
+              false,
+              true,
+              'keep',
+            ),
+          );
+        }
+      }
+      statusKey = 'sketch.array.rectApplied';
+    } else {
+      const count = this.arrayNumber(this.arrayCountInput);
+      const angle = this.arrayNumber(this.arrayAngleInput);
+      const cx = this.arrayNumber(this.arrayCxInput);
+      const cy = this.arrayNumber(this.arrayCyInput);
+      if (
+        !Number.isInteger(count) ||
+        count < 2 ||
+        count > 200 ||
+        !Number.isFinite(angle) ||
+        angle === 0 ||
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy)
+      ) {
+        this.fail('sketch.error.arrayParams');
+        return;
+      }
+      const fullCircle = Math.abs(angle) >= 359.999999;
+      const totalRadians = (angle * Math.PI) / 180;
+      const step = fullCircle
+        ? ((Math.sign(angle) || 1) * TAU) / count
+        : totalRadians / (count - 1);
+      if (Math.abs(step) < 1e-9) {
+        this.fail('sketch.error.arrayParams');
+        return;
+      }
+      this.pushUndo();
+      for (let index = 1; index < count; index += 1) {
+        const theta = step * index;
+        const cos = Math.cos(theta);
+        const sin = Math.sin(theta);
+        const quarterTurns = theta / (Math.PI / 2);
+        const roundedQuarter = Math.round(quarterTurns);
+        const orientation: 'keep' | 'swap' | 'drop' =
+          Math.abs(quarterTurns - roundedQuarter) < 1e-6
+            ? Math.abs(roundedQuarter) % 2 === 1
+              ? 'swap'
+              : 'keep'
+            : 'drop';
+        created.push(
+          ...this.appendCommandScopeCopy(
+            scope,
+            (x, y) => {
+              const dx = x - cx;
+              const dy = y - cy;
+              return {
+                x: cx + dx * cos - dy * sin,
+                y: cy + dx * sin + dy * cos,
+              };
+            },
+            (angleValue) => normaliseAngle(angleValue + theta),
+            false,
+            true,
+            orientation,
+          ),
+        );
+      }
+      statusKey = 'sketch.array.circleApplied';
+    }
+
+    if (created.length === 0) {
+      this.undoStack.pop();
+      this.updateToolbar();
+      this.invalidate();
+      this.fail('sketch.error.arrayParams');
+      return;
+    }
+    this.selection = new Set(created);
+    this.constraintSelection.clear();
+    this.referenceSelection.clear();
+    this.closeArrayPanel(false);
+    this.finishEditCommand(statusKey, created.length);
+  }
+
+  /**
+   * Selected geometry plus the points it references, and every constraint whose
+   * referenced ids are all inside that closed set. Constraints that also
+   * reference geometry outside the selection are not copied.
+   */
+  private commandScope(): { geometry: Set<string>; constraints: Set<string> } | null {
+    const byId = new Map(
+      this.primitives.map((primitive) => [primitive.id, primitive]),
+    );
+    const geometry = new Set<string>();
+    const queue = [...this.selection].filter((id) => {
+      const primitive = byId.get(id);
+      return Boolean(primitive && !isConstraintType(primitive.type));
+    });
+    while (queue.length > 0) {
+      const id = queue.pop()!;
+      if (geometry.has(id)) continue;
+      const primitive = byId.get(id);
+      if (!primitive) continue;
+      geometry.add(id);
+      for (const ref of this.primitiveReferences(primitive)) {
+        if (byId.has(ref)) queue.push(ref);
+      }
+    }
+    if (geometry.size === 0) return null;
+    const constraints = new Set<string>();
+    for (const primitive of this.primitives) {
+      if (!isConstraintType(primitive.type)) continue;
+      const refs = this.primitiveReferences(primitive);
+      if (refs.length > 0 && refs.every((ref) => geometry.has(ref))) {
+        constraints.add(primitive.id);
+      }
+    }
+    return { geometry, constraints };
+  }
+
+  /** String ids referenced by `*_id` fields (single values or arrays). */
+  private primitiveReferences(primitive: SketchPrimitive): string[] {
+    const refs: string[] = [];
+    for (const [key, value] of Object.entries(primitive)) {
+      if (!key.endsWith('_id')) continue;
+      if (typeof value === 'string') refs.push(value);
+      else if (Array.isArray(value)) {
+        for (const item of value) {
+          if (typeof item === 'string') refs.push(item);
+        }
+      }
+    }
+    return refs;
+  }
+
+  private remapPrimitiveReferences(
+    target: SketchPrimitive,
+    idMap: Map<string, string>,
+  ): void {
+    const record = target as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(record)) {
+      if (!key.endsWith('_id')) continue;
+      if (typeof value === 'string') {
+        const mapped = idMap.get(value);
+        if (mapped) record[key] = mapped;
+      } else if (Array.isArray(value)) {
+        record[key] = value.map((item) =>
+          typeof item === 'string' ? idMap.get(item) ?? item : item,
+        );
+      }
+    }
+  }
+
+  private handleCopyClick(snap: SnapState): void {
+    const command = this.editCommand;
+    if (!command || command.kind !== 'copy') return;
+    if (!command.base) {
+      command.base = { x: snap.x, y: snap.y };
+      this.updateToolbar();
+      this.invalidate();
+      return;
+    }
+    const dx = snap.x - command.base.x;
+    const dy = snap.y - command.base.y;
+    if (Math.hypot(dx, dy) < 1e-9) {
+      this.fail('sketch.error.copyPoint');
+      return;
+    }
+    const count = this.duplicateCommandScope(
+      command,
+      (x, y) => ({ x: x + dx, y: y + dy }),
+      null,
+      false,
+      true,
+    );
+    this.finishEditCommand('sketch.copied', count);
+  }
+
+  private handleMirrorClick(point: Point2): void {
+    const command = this.editCommand;
+    if (!command || command.kind !== 'mirror') return;
+    const hit = this.hitPrimitive(point, true);
+    const axisLine = hit ? this.primitiveOf(hit.id) : null;
+    if (!hit || hit.type !== 'line' || !axisLine) {
+      this.fail('sketch.error.mirrorLine');
+      return;
+    }
+    const p1 = this.findPoint(
+      String((axisLine as { p1_id?: unknown }).p1_id ?? ''),
+    );
+    const p2 = this.findPoint(
+      String((axisLine as { p2_id?: unknown }).p2_id ?? ''),
+    );
+    if (!p1 || !p2) {
+      this.fail('sketch.error.mirrorLine');
+      return;
+    }
+    const length = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    if (length < 1e-9) {
+      this.fail('sketch.error.mirrorLine');
+      return;
+    }
+    const ux = (p2.x - p1.x) / length;
+    const uy = (p2.y - p1.y) / length;
+    const axisAngle = Math.atan2(uy, ux);
+    const axisAligned = Math.abs(Math.sin(axisAngle * 2)) < 1e-6;
+    // The mirror axis itself is not duplicated.
+    const geometry = new Set(command.geometry);
+    geometry.delete(hit.id);
+    if (geometry.size === 0) {
+      this.fail('sketch.error.selection');
+      return;
+    }
+    const byId = new Map(
+      this.primitives.map((primitive) => [primitive.id, primitive]),
+    );
+    const constraints = new Set<string>();
+    for (const id of command.constraints) {
+      const primitive = byId.get(id);
+      if (!primitive) continue;
+      const refs = this.primitiveReferences(primitive);
+      if (refs.every((ref) => geometry.has(ref))) constraints.add(id);
+    }
+    const scope = { geometry, constraints };
+    const count = this.duplicateCommandScope(
+      scope,
+      (x, y) => {
+        const dx = x - p1.x;
+        const dy = y - p1.y;
+        const projection = dx * ux + dy * uy;
+        return {
+          x: p1.x + 2 * projection * ux - dx,
+          y: p1.y + 2 * projection * uy - dy,
+        };
+      },
+      (angle) => normaliseAngle(2 * axisAngle - angle),
+      true,
+      axisAligned,
+    );
+    this.finishEditCommand('sketch.mirrored', count);
+  }
+
+  private duplicateCommandScope(
+    scope: { geometry: Set<string>; constraints: Set<string> },
+    transformPoint: (x: number, y: number) => Point2,
+    transformAngle: ((angle: number) => number) | null,
+    mirror: boolean,
+    axisAligned: boolean,
+  ): number {
+    if (!this.editCommand) return 0;
+    this.pushUndo();
+    const createdGeometry = this.appendCommandScopeCopy(
+      scope,
+      transformPoint,
+      transformAngle,
+      mirror,
+      axisAligned,
+    );
+    this.selection = new Set(createdGeometry);
+    this.constraintSelection.clear();
+    this.referenceSelection.clear();
+    return createdGeometry.length;
+  }
+
+  /**
+   * Duplicate one command scope without touching undo or selection. Array
+   * commands call this repeatedly to create every copy under one undo entry.
+   */
+  private appendCommandScopeCopy(
+    scope: { geometry: Set<string>; constraints: Set<string> },
+    transformPoint: (x: number, y: number) => Point2,
+    transformAngle: ((angle: number) => number) | null,
+    mirror: boolean,
+    axisAligned: boolean,
+    orientation: 'keep' | 'swap' | 'drop' = 'keep',
+  ): string[] {
+    const geometry = this.primitives.filter((primitive) =>
+      scope.geometry.has(primitive.id),
+    );
+    const idMap = new Map<string, string>();
+    for (const primitive of geometry) {
+      const prefix =
+        primitive.type === 'point'
+          ? 'p'
+          : primitive.type === 'line'
+            ? 'l'
+            : primitive.type === 'circle'
+              ? 'o'
+              : primitive.type === 'arc'
+                ? 'a'
+                : primitive.type === 'ellipse' || primitive.type === 'arc_of_ellipse'
+                  ? 'e'
+                  : 'k';
+      idMap.set(primitive.id, this.nextId(prefix));
+    }
+
+    const copied: SketchPrimitive[] = [];
+    const transformedPoints = new Map<string, Point2>();
+    // Points first: arc mirroring needs their reflected coordinates.
+    for (const primitive of geometry) {
+      if (primitive.type !== 'point') continue;
+      const x = Number((primitive as { x: number }).x);
+      const y = Number((primitive as { y: number }).y);
+      const point = transformPoint(x, y);
+      transformedPoints.set(primitive.id, point);
+      const copy = clone(primitive) as unknown as Record<string, unknown>;
+      copy.id = idMap.get(primitive.id)!;
+      copy.x = point.x;
+      copy.y = point.y;
+      copy.fixed = false;
+      copied.push(copy as unknown as SketchPrimitive);
+    }
+
+    for (const primitive of geometry) {
+      if (primitive.type === 'point') continue;
+      const newId = idMap.get(primitive.id)!;
+      if (mirror && primitive.type === 'arc') {
+        const arc = clone(primitive) as unknown as Record<string, unknown>;
+        const original = primitive as unknown as {
+          start_id?: string;
+          end_id?: string;
+          c_id?: string;
+          start_angle?: number;
+          end_angle?: number;
+        };
+        const startId = typeof original.start_id === 'string' ? original.start_id : '';
+        const endId = typeof original.end_id === 'string' ? original.end_id : '';
+        const centerId = typeof original.c_id === 'string' ? original.c_id : '';
+        arc.id = newId;
+        this.remapPrimitiveReferences(arc as unknown as SketchPrimitive, idMap);
+        const center = transformedPoints.get(centerId);
+        if (startId && endId && idMap.has(startId) && idMap.has(endId)) {
+          // A reflection reverses the traversal; swap the endpoints so the
+          // mirrored arc keeps the same physical span when parameterised CCW.
+          arc.start_id = idMap.get(endId)!;
+          arc.end_id = idMap.get(startId)!;
+          const reflectedStart = transformedPoints.get(endId);
+          const reflectedEnd = transformedPoints.get(startId);
+          if (center && reflectedStart && reflectedEnd) {
+            const start = Math.atan2(
+              reflectedStart.y - center.y,
+              reflectedStart.x - center.x,
+            );
+            let end = Math.atan2(
+              reflectedEnd.y - center.y,
+              reflectedEnd.x - center.x,
+            );
+            while (end <= start + 1e-12) end += TAU;
+            arc.start_angle = normaliseAngle(start);
+            arc.end_angle = end;
+          }
+        } else if (transformAngle) {
+          if (typeof original.end_angle === 'number') {
+            arc.start_angle = transformAngle(original.end_angle);
+          }
+          if (typeof original.start_angle === 'number') {
+            const start = Number(arc.start_angle ?? 0);
+            let end = transformAngle(original.start_angle);
+            while (end <= start + 1e-12) end += TAU;
+            arc.end_angle = end;
+          }
+        }
+        copied.push(arc as unknown as SketchPrimitive);
+      } else if (primitive.type === 'arc' && transformAngle) {
+        const arc = clone(primitive) as unknown as Record<string, unknown>;
+        const original = primitive as unknown as {
+          start_angle?: number;
+          end_angle?: number;
+        };
+        arc.id = newId;
+        this.remapPrimitiveReferences(arc as unknown as SketchPrimitive, idMap);
+        if (typeof original.start_angle === 'number') {
+          arc.start_angle = normaliseAngle(transformAngle(original.start_angle));
+        }
+        if (typeof original.end_angle === 'number') {
+          arc.end_angle = normaliseAngle(transformAngle(original.end_angle));
+        }
+        copied.push(arc as unknown as SketchPrimitive);
+      } else {
+        const copy = clone(primitive) as unknown as Record<string, unknown>;
+        copy.id = newId;
+        this.remapPrimitiveReferences(copy as unknown as SketchPrimitive, idMap);
+        copied.push(copy as unknown as SketchPrimitive);
+      }
+    }
+
+    for (const primitive of this.primitives) {
+      if (!scope.constraints.has(primitive.id)) continue;
+      if (primitive.type === 'horizontal_l' || primitive.type === 'vertical_l') {
+        if ((mirror && !axisAligned) || orientation === 'drop') continue;
+      }
+      const copy = clone(primitive) as unknown as Record<string, unknown>;
+      copy.id = this.nextId('k');
+      if (
+        orientation === 'swap' &&
+        (primitive.type === 'horizontal_l' || primitive.type === 'vertical_l')
+      ) {
+        copy.type = primitive.type === 'horizontal_l' ? 'vertical_l' : 'horizontal_l';
+      }
+      this.remapPrimitiveReferences(copy as unknown as SketchPrimitive, idMap);
+      const label = copy.label_offset as { x?: unknown; y?: unknown } | undefined;
+      if (label && typeof label.x === 'number' && typeof label.y === 'number') {
+        const moved = transformPoint(label.x, label.y);
+        copy.label_offset = { x: moved.x, y: moved.y };
+      }
+      copied.push(copy as unknown as SketchPrimitive);
+    }
+
+    this.primitives.push(...copied);
+    return copied
+      .filter((primitive) => !isConstraintType(primitive.type))
+      .map((primitive) => primitive.id);
+  }
+
+  private finishEditCommand(statusKey: Parameters<typeof t>[0], count: number): void {
+    this.editCommand = null;
+    this.tool = 'select';
+    this.pending = [];
+    this.updateToolbar();
+    this.invalidate();
+    // The solver clears statusMessage while publishing DOF; show the success
+    // message only after it has settled.
+    void this.solveNow().then((result) => {
+      if (!this.isOpen() || !result?.ok) return;
+      this.statusMessage = t(statusKey, { count });
+      this.updateToolbar();
+    });
+  }
+
+  /** True when a point is used by geometry other than `exceptId`. */
+  private pointUsedByOtherGeometry(pointId: string, exceptId: string): boolean {
+    for (const primitive of this.primitives) {
+      if (primitive.id === exceptId || !isGeometry(primitive)) continue;
+      if (primitive.type === 'line') {
+        if (primitive.p1_id === pointId || primitive.p2_id === pointId) return true;
+      } else if (primitive.type === 'circle') {
+        if (primitive.c_id === pointId) return true;
+      } else if (primitive.type === 'arc') {
+        if (
+          primitive.c_id === pointId ||
+          primitive.start_id === pointId ||
+          primitive.end_id === pointId
+        ) {
+          return true;
+        }
+      } else if (
+        primitive.type === 'ellipse' ||
+        primitive.type === 'arc_of_ellipse'
+      ) {
+        const ellipse = primitive as unknown as {
+          c_id?: string;
+          focus1_id?: string;
+          start_id?: string;
+          end_id?: string;
+        };
+        if (
+          ellipse.c_id === pointId ||
+          ellipse.focus1_id === pointId ||
+          ellipse.start_id === pointId ||
+          ellipse.end_id === pointId
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private removeOrphanPoint(pointId: string): void {
+    const primitive = this.findPoint(pointId);
+    if (!primitive) return;
+    if (this.isReferenced(pointId)) return;
+    this.primitives = this.primitives.filter((item) => item.id !== pointId);
+  }
+
+  /**
+   * Move the line endpoint nearest to `corner` to `point`. A point shared with
+   * other geometry is not moved (that would drag the neighbouring entity too);
+   * the trimmed line gets a fresh point instead.
+   */
+  private replaceLineEndpointNearCorner(
+    line: SketchPrimitive,
+    corner: Point2,
+    point: Point2,
+  ): string | null {
+    if (line.type !== 'line') return null;
+    const start = this.findPoint(String(line.p1_id));
+    const end = this.findPoint(String(line.p2_id));
+    if (!start || !end) return null;
+    const useStart =
+      Math.hypot(start.x - corner.x, start.y - corner.y) <=
+      Math.hypot(end.x - corner.x, end.y - corner.y);
+    const key = useStart ? 'p1_id' : 'p2_id';
+    const oldId = String((line as unknown as Record<string, unknown>)[key]);
+    if (this.pointUsedByOtherGeometry(oldId, line.id)) {
+      const newId = this.addPoint(point.x, point.y);
+      (line as unknown as Record<string, unknown>)[key] = newId;
+      this.removeOrphanPoint(oldId);
+      return newId;
+    }
+    const oldPoint = this.primitiveOf(oldId);
+    if (!oldPoint || oldPoint.type !== 'point') return null;
+    oldPoint.x = point.x;
+    oldPoint.y = point.y;
+    this.removeOrphanPoint(oldId);
+    return oldId;
+  }
+
+  /** Move an arc endpoint without dragging a shared neighbouring point. */
+  private replaceArcEndpoint(
+    arc: SketchPrimitive,
+    key: 'start_id' | 'end_id',
+    point: Point2,
+  ): string | null {
+    const value = arc as unknown as Record<string, unknown>;
+    const oldId = typeof value[key] === 'string' ? String(value[key]) : '';
+    if (!oldId) return null;
+    if (this.pointUsedByOtherGeometry(oldId, arc.id)) {
+      const newId = this.addPoint(point.x, point.y);
+      value[key] = newId;
+      this.removeOrphanPoint(oldId);
+      return newId;
+    }
+    const oldPoint = this.primitiveOf(oldId);
+    if (!oldPoint || oldPoint.type !== 'point') return null;
+    oldPoint.x = point.x;
+    oldPoint.y = point.y;
+    this.removeOrphanPoint(oldId);
+    return oldId;
+  }
+
+  /**
+   * Chamfer or round two adjacent/sketch-intersecting lines at their corner.
+   * The corner is the infinite-line intersection nearest the selected lines'
+   * endpoints. Geometry is edited directly (no solver movement) and the
+   * diagnostics are refreshed without applying the solution.
+   */
+  private applyCornerModifier(kind: 'fillet' | 'chamfer'): void {
+    if (!this.isOpen()) return;
+    const selected = this.selectedPrimitives();
+    if (
+      selected.length !== 2 ||
+      selected.some((primitive) => primitive.type !== 'line') ||
+      this.constraintSelection.size > 0
+    ) {
+      this.fail('sketch.error.cornerSelection');
+      return;
+    }
+    const [lineA, lineB] = selected;
+    const a1 = this.findPoint(String((lineA as { p1_id: string }).p1_id));
+    const a2 = this.findPoint(String((lineA as { p2_id: string }).p2_id));
+    const b1 = this.findPoint(String((lineB as { p1_id: string }).p1_id));
+    const b2 = this.findPoint(String((lineB as { p2_id: string }).p2_id));
+    if (!a1 || !a2 || !b1 || !b2) return;
+    const hit = lineLineIntersection(
+      { x: a1.x, y: a1.y },
+      { x: a2.x, y: a2.y },
+      { x: b1.x, y: b1.y },
+      { x: b2.x, y: b2.y },
+      { infiniteA: true, infiniteB: true },
+    );
+    if (!hit) {
+      this.fail('sketch.error.cornerParallel');
+      return;
+    }
+    const corner = { x: hit.point.x, y: hit.point.y };
+    const nearA = Math.hypot(a1.x - corner.x, a1.y - corner.y) <= Math.hypot(a2.x - corner.x, a2.y - corner.y) ? a1 : a2;
+    const farA = nearA === a1 ? a2 : a1;
+    const nearB = Math.hypot(b1.x - corner.x, b1.y - corner.y) <= Math.hypot(b2.x - corner.x, b2.y - corner.y) ? b1 : b2;
+    const farB = nearB === b1 ? b2 : b1;
+    const lengthA = Math.hypot(farA.x - corner.x, farA.y - corner.y);
+    const lengthB = Math.hypot(farB.x - corner.x, farB.y - corner.y);
+    if (lengthA < 1e-6 || lengthB < 1e-6) {
+      this.fail('sketch.error.cornerSelection');
+      return;
+    }
+    const ua = { x: (farA.x - corner.x) / lengthA, y: (farA.y - corner.y) / lengthA };
+    const ub = { x: (farB.x - corner.x) / lengthB, y: (farB.y - corner.y) / lengthB };
+    const dot = Math.max(-1, Math.min(1, ua.x * ub.x + ua.y * ub.y));
+    const angle = Math.acos(dot);
+    if (angle < 1e-3 || angle > Math.PI - 1e-3) {
+      this.fail('sketch.error.cornerParallel');
+      return;
+    }
+    const value = Number(this.filletRadiusInput.value);
+    if (!Number.isFinite(value) || value <= 1e-6) {
+      this.fail('sketch.error.cornerValue');
+      return;
+    }
+    let pointA: Point2;
+    let pointB: Point2;
+    let center: Point2 | null = null;
+    let tangentDistance = value;
+    if (kind === 'fillet') {
+      tangentDistance = value / Math.tan(angle / 2);
+      if (
+        tangentDistance > lengthA - 1e-6 ||
+        tangentDistance > lengthB - 1e-6
+      ) {
+        this.fail('sketch.error.cornerTooLarge');
+        return;
+      }
+      const bx = ua.x + ub.x;
+      const by = ua.y + ub.y;
+      const blen = Math.hypot(bx, by);
+      if (blen < 1e-6) {
+        this.fail('sketch.error.cornerParallel');
+        return;
+      }
+      center = {
+        x: corner.x + (bx / blen) * (value / Math.sin(angle / 2)),
+        y: corner.y + (by / blen) * (value / Math.sin(angle / 2)),
+      };
+    } else if (
+      value > lengthA - 1e-6 ||
+      value > lengthB - 1e-6
+    ) {
+      this.fail('sketch.error.cornerTooLarge');
+      return;
+    }
+    pointA = { x: corner.x + ua.x * tangentDistance, y: corner.y + ua.y * tangentDistance };
+    pointB = { x: corner.x + ub.x * tangentDistance, y: corner.y + ub.y * tangentDistance };
+
+    this.prepareCommand();
+    this.pushUndo();
+    const construction = lineA.construction ? { construction: true } : {};
+    const pointAId = this.replaceLineEndpointNearCorner(lineA, corner, pointA);
+    const pointBId = this.replaceLineEndpointNearCorner(lineB, corner, pointB);
+    if (!pointAId || !pointBId) {
+      this.undoStack.pop();
+      this.fail('sketch.error.cornerSelection');
+      return;
+    }
+    let createdId = '';
+    if (kind === 'fillet' && center) {
+      const centerId = this.addPoint(center.x, center.y);
+      const rawStart = Math.atan2(pointA.y - center.y, pointA.x - center.x);
+      const rawEnd = Math.atan2(pointB.y - center.y, pointB.x - center.x);
+      let start = normaliseAngle(rawStart);
+      let end = normaliseAngle(rawEnd);
+      if (arcSpan(start, end) > Math.PI + 1e-6) {
+        [start, end] = [end, start];
+      }
+      createdId = this.nextId('a');
+      this.primitives.push({
+        id: createdId,
+        type: 'arc',
+        c_id: centerId,
+        radius: value,
+        start_angle: start,
+        end_angle: end,
+        start_id: pointAId,
+        end_id: pointBId,
+        ...construction,
+      });
+      this.addConstraintPrimitive({ type: 'arc_rules', a_id: createdId });
+    } else {
+      createdId = this.nextId('l');
+      this.primitives.push({
+        id: createdId,
+        type: 'line',
+        p1_id: pointAId,
+        p2_id: pointBId,
+        ...construction,
+      });
+    }
+    this.selection = new Set([createdId]);
+    this.constraintSelection.clear();
+    this.statusMessage = t(
+      kind === 'fillet' ? 'sketch.filletApplied' : 'sketch.chamferApplied',
+    );
+    this.updateToolbar();
+    this.invalidate();
+    this.options?.onLog?.(
+      'info',
+      `${kind === 'fillet' ? 'Filleted' : 'Chamfered'} corner ${lineA.id}/${lineB.id}`,
+    );
+    void this.refreshSolverDiagnostics();
   }
 
   // ---------- constraints and dimensions ----------
@@ -2007,9 +3669,25 @@ export class SketchEditor {
     const circles = items.filter((primitive) => primitive.type === 'circle');
     const arcs = items.filter((primitive) => primitive.type === 'arc');
     const lines = items.filter((primitive) => primitive.type === 'line');
+    const totalSelection = items.length;
 
     let constraint: Record<string, unknown> | null = null;
-    if (action === 'distance' && points.length === 2) {
+    if (action === 'distance' && lines.length === 1 && totalSelection === 1) {
+      const line = lines[0] as unknown as { p1_id?: string; p2_id?: string };
+      const start = this.findPoint(String(line.p1_id ?? ''));
+      const end = this.findPoint(String(line.p2_id ?? ''));
+      if (start && end) {
+        const distance = Math.hypot(start.x - end.x, start.y - end.y);
+        if (distance > 1e-9) {
+          constraint = {
+            type: 'p2p_distance',
+            p1_id: line.p1_id,
+            p2_id: line.p2_id,
+            distance,
+          };
+        }
+      }
+    } else if (action === 'distance' && points.length === 2) {
       const distance = Math.hypot(
         (points[0] as { x: number }).x - (points[1] as { x: number }).x,
         (points[0] as { y: number }).y - (points[1] as { y: number }).y,
@@ -2287,7 +3965,7 @@ export class SketchEditor {
       this.selection.clear();
       this.constraintSelection.clear();
       this.updateToolbar();
-      void this.solveNow();
+      void this.refreshSolverDiagnostics();
       return;
     }
     let index = 0;
@@ -2299,19 +3977,9 @@ export class SketchEditor {
       y: a.y + dy * t,
     });
     if (left === null && right !== null) {
-      const point = pointAt(right);
-      const startPrimitive = this.primitiveOf(String((line as { p1_id: string }).p1_id));
-      if (startPrimitive?.type === 'point') {
-        startPrimitive.x = point.x;
-        startPrimitive.y = point.y;
-      }
+      this.replaceLineEndpointNearCorner(line, a, pointAt(right));
     } else if (left !== null && right === null) {
-      const point = pointAt(left);
-      const endPrimitive = this.primitiveOf(String((line as { p2_id: string }).p2_id));
-      if (endPrimitive?.type === 'point') {
-        endPrimitive.x = point.x;
-        endPrimitive.y = point.y;
-      }
+      this.replaceLineEndpointNearCorner(line, b, pointAt(left));
     } else if (left !== null && right !== null) {
       const cutLeft = this.addPoint(pointAt(left).x, pointAt(left).y);
       const cutRight = this.addPoint(pointAt(right).x, pointAt(right).y);
@@ -2340,7 +4008,7 @@ export class SketchEditor {
     this.constraintSelection.clear();
     this.statusMessage = null;
     this.updateToolbar();
-    void this.solveNow();
+    void this.refreshSolverDiagnostics();
   }
 
   private trimRound(primitive: SketchPrimitive, click: Point2): void {
@@ -2378,7 +4046,7 @@ export class SketchEditor {
       this.selection.clear();
       this.constraintSelection.clear();
       this.updateToolbar();
-      void this.solveNow();
+      void this.refreshSolverDiagnostics();
       return;
     }
     const pointOn = (angle: number): Point2 => ({
@@ -2422,7 +4090,7 @@ export class SketchEditor {
       this.constraintSelection.clear();
       this.statusMessage = null;
       this.updateToolbar();
-      void this.solveNow();
+      void this.refreshSolverDiagnostics();
       return;
     }
 
@@ -2461,7 +4129,7 @@ export class SketchEditor {
       this.constraintSelection.clear();
       this.statusMessage = null;
       this.updateToolbar();
-      void this.solveNow();
+      void this.refreshSolverDiagnostics();
       return;
     }
 
@@ -2483,27 +4151,13 @@ export class SketchEditor {
       rightU < span;
 
     const moveStart = (angle: number): void => {
-      const point = pointOn(angle);
-      const startPrimitive = this.primitiveOf(
-        String((primitive as { start_id: string }).start_id),
-      );
-      if (startPrimitive?.type === 'point') {
-        startPrimitive.x = point.x;
-        startPrimitive.y = point.y;
-      }
+      this.replaceArcEndpoint(primitive, 'start_id', pointOn(angle));
       (primitive as unknown as Record<string, unknown>).start_angle = angle;
       (primitive as unknown as Record<string, unknown>).end_angle =
         endAngle <= angle ? endAngle + Math.PI * 2 : endAngle;
     };
     const moveEnd = (angle: number): void => {
-      const point = pointOn(angle);
-      const endPrimitive = this.primitiveOf(
-        String((primitive as { end_id: string }).end_id),
-      );
-      if (endPrimitive?.type === 'point') {
-        endPrimitive.x = point.x;
-        endPrimitive.y = point.y;
-      }
+      this.replaceArcEndpoint(primitive, 'end_id', pointOn(angle));
       (primitive as unknown as Record<string, unknown>).end_angle =
         angle <= startAngle ? angle + Math.PI * 2 : angle;
     };
@@ -2542,7 +4196,7 @@ export class SketchEditor {
     this.constraintSelection.clear();
     this.statusMessage = null;
     this.updateToolbar();
-    void this.solveNow();
+    void this.refreshSolverDiagnostics();
   }
 
   private extendAt(sketch: Point2): void {
@@ -2977,6 +4631,22 @@ export class SketchEditor {
           'arc',
           Math.abs(Math.hypot(pos.x - center.x, pos.y - center.y) - primitive.radius),
         );
+      } else if (
+        primitive.type === 'ellipse' ||
+        primitive.type === 'arc_of_ellipse'
+      ) {
+        const samples = this.ellipseSamples(primitive);
+        if (!samples || samples.length < 2) continue;
+        let distance = Infinity;
+        for (let index = 0; index + 1 < samples.length; index += 1) {
+          const a = samples[index];
+          const b = samples[index + 1];
+          distance = Math.min(
+            distance,
+            distanceToSegment(pos.x, pos.y, a.x, a.y, b.x, b.y),
+          );
+        }
+        consider(primitive.id, primitive.type, distance);
       }
     }
     return best;
@@ -2993,7 +4663,13 @@ export class SketchEditor {
     } | null = null;
     const pxPerChar = 7;
     for (const primitive of this.primitives) {
-      if (!isConstraintType(primitive.type) || primitive.type === 'arc_rules') continue;
+      if (
+        !isConstraintType(primitive.type) ||
+        primitive.type === 'arc_rules' ||
+        primitive.type === 'arc_of_ellipse_rules'
+      ) {
+        continue;
+      }
       const anchor = this.constraintAnchor(primitive);
       if (!anchor) continue;
       const dimension = this.dimensionKey(primitive) !== null;
@@ -3049,6 +4725,29 @@ export class SketchEditor {
         }
       } else if (primitive.type === 'arc') {
         for (const pointId of [primitive.c_id, primitive.start_id, primitive.end_id]) {
+          const point = this.findPoint(String(pointId));
+          if (point && !dragged.has(point.id)) {
+            dragged.add(point.id);
+            points.push({ id: point.id, x: point.x, y: point.y });
+          }
+        }
+      } else if (
+        primitive.type === 'ellipse' ||
+        primitive.type === 'arc_of_ellipse'
+      ) {
+        const ellipse = primitive as unknown as {
+          c_id?: string;
+          focus1_id?: string;
+          start_id?: string;
+          end_id?: string;
+        };
+        for (const pointId of [
+          ellipse.c_id,
+          ellipse.focus1_id,
+          primitive.type === 'arc_of_ellipse' ? ellipse.start_id : null,
+          primitive.type === 'arc_of_ellipse' ? ellipse.end_id : null,
+        ]) {
+          if (!pointId) continue;
           const point = this.findPoint(String(pointId));
           if (point && !dragged.has(point.id)) {
             dragged.add(point.id);
@@ -3206,6 +4905,21 @@ const temporary: SketchPrimitive[] = [];
         maxY: center.y + primitive.radius,
       };
     }
+    if (primitive.type === 'ellipse' || primitive.type === 'arc_of_ellipse') {
+      const samples = this.ellipseSamples(primitive);
+      if (!samples || samples.length === 0) return null;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const point of samples) {
+        minX = Math.min(minX, point.x);
+        maxX = Math.max(maxX, point.x);
+        minY = Math.min(minY, point.y);
+        maxY = Math.max(maxY, point.y);
+      }
+      return { minX, maxX, minY, maxY };
+    }
     return null;
   }
 
@@ -3226,6 +4940,13 @@ const temporary: SketchPrimitive[] = [];
 
   private deleteSelection(): void {
     if (!this.isOpen()) return;
+    if (this.editCommand) {
+      this.editCommand = null;
+      this.statusMessage = null;
+      this.updateToolbar();
+      this.invalidate();
+      return;
+    }
     if (this.selection.size === 0 && this.constraintSelection.size === 0) {
       if (this.referenceSelection.size > 0) {
         this.referenceSelection.clear();
@@ -3266,6 +4987,20 @@ const temporary: SketchPrimitive[] = [];
         affectedPoints.add(String(primitive.c_id));
         affectedPoints.add(String(primitive.start_id));
         affectedPoints.add(String(primitive.end_id));
+      } else if (
+        primitive.type === 'ellipse' ||
+        primitive.type === 'arc_of_ellipse'
+      ) {
+        const ellipse = primitive as unknown as {
+          c_id?: string;
+          focus1_id?: string;
+          start_id?: string;
+          end_id?: string;
+        };
+        if (ellipse.c_id) affectedPoints.add(ellipse.c_id);
+        if (ellipse.focus1_id) affectedPoints.add(ellipse.focus1_id);
+        if (ellipse.start_id) affectedPoints.add(ellipse.start_id);
+        if (ellipse.end_id) affectedPoints.add(ellipse.end_id);
       }
     }
     this.primitives = this.primitives.filter((primitive) => {
@@ -3314,6 +5049,7 @@ const temporary: SketchPrimitive[] = [];
   }
 
   private undo(): void {
+    if (this.editCommand) this.editCommand = null;
     const previous = this.undoStack.pop();
     if (!previous) return;
     this.redoStack.push(clone(this.primitives));
@@ -3321,6 +5057,7 @@ const temporary: SketchPrimitive[] = [];
   }
 
   private redo(): void {
+    if (this.editCommand) this.editCommand = null;
     const next = this.redoStack.pop();
     if (!next) return;
     this.undoStack.push(clone(this.primitives));
@@ -3397,6 +5134,7 @@ private selectionCounts(): {
     const { points, lines, circles, arcs, total } = this.selectionCounts();
     if (action === 'distance') {
       return (
+        (lines.length === 1 && total === 1) ||
         (points.length === 2 && total === 2) ||
         (points.length === 1 && lines.length === 1 && total === 2)
       );
@@ -3445,7 +5183,8 @@ private selectionCounts(): {
 
   /** Re-run the solver for diagnostics only; geometry is not moved. */
   private async refreshSolverDiagnostics(): Promise<SketchSolveResult | null> {
-    if (!this.isOpen()) return null;
+    if (!this.isOpen() || this.solving) return null;
+    this.solving = true;
     try {
       const result = await solveSketch(this.primitives, [], { applySolution: false });
       if (!this.isOpen()) return null;
@@ -3463,6 +5202,11 @@ private selectionCounts(): {
       this.updateToolbar();
       this.invalidate();
       return null;
+    } finally {
+      this.solving = false;
+      const queued = this.queuedSolve;
+      this.queuedSolve = null;
+      if (queued) void this.solveNow(queued);
     }
   }
 
@@ -3475,6 +5219,12 @@ private selectionCounts(): {
         if (Math.hypot(end.x - start.x, end.y - start.y) <= 1e-7) return true;
       } else if (primitive.type === 'circle' || primitive.type === 'arc') {
         if (Number(primitive.radius) <= 1e-9) return true;
+      } else if (
+        primitive.type === 'ellipse' ||
+        primitive.type === 'arc_of_ellipse'
+      ) {
+        const frame = this.ellipseFrameFor(primitive);
+        if (!frame || frame.ry <= 1e-9 || frame.rx <= frame.ry + 1e-9) return true;
       }
     }
     return false;
@@ -3837,7 +5587,8 @@ private selectionCounts(): {
         this.referenceSelection.has(reference.id) ||
         this.hoverReferenceId === reference.id;
       ctx.strokeStyle = active ? this.theme.selection : this.theme.reference;
-      ctx.globalAlpha = active ? 1 : 0.78;
+      ctx.setLineDash(reference.hidden ? [5, 4] : []);
+      ctx.globalAlpha = active ? 1 : reference.hidden ? 0.5 : 0.78;
       ctx.beginPath();
       const points = reference.points;
       for (let index = 0; index + 1 < points.length; index += 2) {
@@ -3989,6 +5740,20 @@ private selectionCounts(): {
         );
         ctx.stroke();
       }
+    } else if (
+      primitive.type === 'ellipse' ||
+      primitive.type === 'arc_of_ellipse'
+    ) {
+      const samples = this.ellipseSamples(primitive);
+      if (samples && samples.length > 1) {
+        const first = this.sketchToScreen(samples[0].x, samples[0].y);
+        ctx.moveTo(first.x, first.y);
+        for (let index = 1; index < samples.length; index += 1) {
+          const point = this.sketchToScreen(samples[index].x, samples[index].y);
+          ctx.lineTo(point.x, point.y);
+        }
+        ctx.stroke();
+      }
     }
     ctx.setLineDash([]);
   }
@@ -3997,7 +5762,7 @@ private selectionCounts(): {
     ctx: CanvasRenderingContext2D,
     primitive: SketchPrimitive,
   ): void {
-    if (primitive.type === 'arc_rules') return;
+    if (primitive.type === 'arc_rules' || primitive.type === 'arc_of_ellipse_rules') return;
     const anchor = this.constraintAnchor(primitive);
     if (!anchor) return;
     const screen = this.sketchToScreen(anchor.x, anchor.y);
@@ -4091,6 +5856,78 @@ private selectionCounts(): {
         );
         ctx.stroke();
       }
+    } else if (this.tool === 'polygon') {
+      const sides = this.polygonSideCount() ?? 6;
+      const radius = Math.hypot(target.x - first.x, target.y - first.y);
+      const angle0 = Math.atan2(target.y - first.y, target.x - first.x);
+      for (let index = 0; index <= sides; index += 1) {
+        const angle = angle0 + (Math.PI * 2 * index) / sides;
+        const point = this.sketchToScreen(
+          first.x + Math.cos(angle) * radius,
+          first.y + Math.sin(angle) * radius,
+        );
+        if (index === 0) ctx.moveTo(point.x, point.y);
+        else ctx.lineTo(point.x, point.y);
+      }
+      ctx.stroke();
+    } else if (this.tool === 'circle3') {
+      const second = this.pending[1];
+      if (!second) {
+        const a = this.sketchToScreen(first.x, first.y);
+        const b = this.sketchToScreen(target.x, target.y);
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      } else {
+        const frame = this.circumcircle(first, second, target);
+        if (frame) {
+          const center = this.sketchToScreen(frame.x, frame.y);
+          ctx.arc(center.x, center.y, frame.radius * this.view.scale, 0, TAU);
+          ctx.stroke();
+        }
+      }
+    } else if (this.tool === 'ellipse' || this.tool === 'ellipseArc') {
+      const second = this.pending[1];
+      const third = this.pending[2];
+      if (!second) {
+        const a = this.sketchToScreen(first.x, first.y);
+        const b = this.sketchToScreen(target.x, target.y);
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      } else {
+        const definition = third
+          ? this.ellipseDefinition(first, second, third)
+          : this.ellipseDefinition(first, second, target);
+        if (definition) {
+          if (this.tool === 'ellipseArc' && third && this.pending[3]) {
+            const start = ellipseParameterAt(definition.frame, this.pending[3]);
+            const end = ellipseParameterAt(definition.frame, target);
+            const samples = ellipsePolyline(
+              definition.frame,
+              start,
+              start + arcSpan(start, end),
+              72,
+            );
+            const firstPoint = this.sketchToScreen(samples[0].x, samples[0].y);
+            ctx.moveTo(firstPoint.x, firstPoint.y);
+            for (let index = 1; index < samples.length; index += 1) {
+              const point = this.sketchToScreen(samples[index].x, samples[index].y);
+              ctx.lineTo(point.x, point.y);
+            }
+            ctx.stroke();
+          } else {
+            const samples = ellipsePolyline(definition.frame, 0, Math.PI * 2, 72);
+            const firstPoint = this.sketchToScreen(samples[0].x, samples[0].y);
+            ctx.moveTo(firstPoint.x, firstPoint.y);
+            for (let index = 1; index < samples.length; index += 1) {
+              const point = this.sketchToScreen(samples[index].x, samples[index].y);
+              ctx.lineTo(point.x, point.y);
+            }
+            ctx.stroke();
+          }
+        }
+      }
     }
     ctx.setLineDash([]);
   }
@@ -4099,13 +5936,25 @@ private selectionCounts(): {
     const snap = this.snap;
     if (!snap || !this.cursor) return;
     const screen = this.sketchToScreen(snap.x, snap.y);
-    const special = snap.snap === 'midpoint' || snap.snap === 'quadrant';
+    const special =
+      snap.snap === 'midpoint' ||
+      snap.snap === 'quadrant' ||
+      snap.snap === 'intersection';
     ctx.strokeStyle = snap.snap === 'point'
       ? this.theme.selection
       : special
         ? this.theme.dimension
         : this.theme.axis;
     ctx.lineWidth = snap.snap === 'point' || special ? 1.6 : 1;
+    if (snap.snap === 'intersection') {
+      ctx.beginPath();
+      ctx.moveTo(screen.x - 6, screen.y - 6);
+      ctx.lineTo(screen.x + 6, screen.y + 6);
+      ctx.moveTo(screen.x + 6, screen.y - 6);
+      ctx.lineTo(screen.x - 6, screen.y + 6);
+      ctx.stroke();
+      return;
+    }
     if (snap.snap === 'midpoint') {
       ctx.beginPath();
       ctx.moveTo(screen.x, screen.y - 6);
@@ -4355,6 +6204,7 @@ private selectionCounts(): {
       l: maxOf('l'),
       o: maxOf('o'),
       a: maxOf('a'),
+      e: maxOf('e'),
       k: maxOf('k'),
     };
   }
@@ -4365,7 +6215,7 @@ private selectionCounts(): {
     return id;
   }
 
-  private nextId(prefix: 'p' | 'l' | 'o' | 'a' | 'k'): string {
+  private nextId(prefix: 'p' | 'l' | 'o' | 'a' | 'e' | 'k'): string {
     let id: string;
     do {
       this.counters[prefix] += 1;

@@ -8,6 +8,7 @@
  * module validates and normalises the response shape; decoding BREP into live
  * TopoDS shapes happens in the kernel.
  */
+import { normalizePmColor, type PmRgbColor } from './pm-color';
 
 export interface PmDomain {
   id: string;
@@ -21,6 +22,12 @@ export interface PmPrimitive {
   properties: Record<string, unknown>;
   bytes: number | null;
   domain: PmDomain | null;
+  /**
+   * Optional service-provided RGB colour (each component 0..1). Invalid or
+   * missing values are `null`; the primitive still renders with the node
+   * colour.
+   */
+  color: PmRgbColor | null;
 }
 
 export interface PmEvaluateResult {
@@ -467,6 +474,7 @@ export function parsePmResponse(payload: unknown): PmEvaluateResult {
       properties,
       bytes,
       domain,
+      color: normalizePmColor(entry.color),
     });
   });
 

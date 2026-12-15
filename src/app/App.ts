@@ -125,6 +125,12 @@ import {
 import { decodeMcpCadFile, McpCadFileError } from '../cad/mcp-cad-file';
 import { PmServicesPanel } from '../ui/pm-services-panel';
 import {
+  ModelReferenceDialog,
+  modelReferenceViewLabel,
+  modelReferenceViewList,
+  type ModelReferenceChoice,
+} from '../ui/model-reference-dialog';
+import {
   WorkspaceDialog,
   type WorkspaceDialogResult,
 } from '../ui/workspace-dialog';
@@ -140,6 +146,12 @@ import {
   tryParseReferenceScript,
 } from '../cad/reference-model';
 import { getPmServicePath } from '../cad/pm-http';
+import {
+  getPmColorMode,
+  pmRgbToHex,
+  setPmColorMode,
+  type PmColorMode,
+} from '../cad/pm-color';
 import { normalizePmScriptSource } from '../cad/pm-lite';
 import {
   PmTreeError,
@@ -177,6 +189,10 @@ import {
   setSketchEngine,
   type SketchEngine,
 } from '../cad/sketch-engine';
+import {
+  getSketchHighPrecisionProjection,
+  setSketchHighPrecisionProjection,
+} from '../cad/sketch-projection-settings';
 import type { BodyMesh, OccHandle, OccShapeKind, Vec3 } from '../cad/types';
 import {
   initializeLanguage,
@@ -230,6 +246,7 @@ import type {
 } from '../ui/assistant/types';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
+import { ExportFormatDialog } from '../ui/export-format-dialog';
 import { FeatureTreeView } from '../ui/feature-tree';
 import { renderInspector, type InspectorNodeState } from '../ui/inspector';
 import { LogPanel, type LogEntry, type LogLevel } from '../ui/log-panel';
@@ -279,6 +296,17 @@ import {
 import { SketchPlaneDialog } from '../ui/sketch-plane-dialog';
 import { ClipPlaneDialog } from '../ui/clip-plane-dialog';
 import { ElementAppearanceDialog } from '../ui/element-appearance-dialog';
+import {
+  DrawingDialog,
+  type DrawingFormat,
+  type DrawingNodeOption,
+  type DrawingProjection,
+  type DrawingSettings,
+  type DrawingViewName,
+} from '../ui/drawing-dialog';
+import { DrawingPreviewDialog } from '../ui/drawing-preview-dialog';
+import { DrawingWorkerClient } from './drawing-worker-client';
+import { SketchProjectionClient } from './sketch-projection-client';
 import { JsketcherEditor } from '../ui/jsketcher-editor';
 import { ThemeManager, type ThemeMode } from '../ui/theme';
 import type {
@@ -288,7 +316,16 @@ import type {
   RenderMode,
   ViewName,
 } from '../viewer/Viewer';
-import { getBackfaceColored, setBackfaceColored } from '../viewer/viewer-settings';
+import {
+  getBackfaceColored,
+  getOriginAxesVisible,
+  getReferencePlanesVisible,
+  getSectionCapsVisible,
+  setBackfaceColored,
+  setOriginAxesVisible,
+  setReferencePlanesVisible,
+  setSectionCapsVisible,
+} from '../viewer/viewer-settings';
 import { pickKey, type PickMode, type PickResult } from '../viewer/pick-types';
 import { Viewer as ViewerClass } from '../viewer/Viewer';
 import { CooperativeTask } from './cooperative-task';
@@ -303,6 +340,8 @@ import {
   McpBridge,
   type McpNodeResult,
   type McpPmScriptResult,
+  type McpPmSnapshotOptions,
+  type McpPmSnapshotResult,
 } from './mcp-bridge';
 import {
   TreeModel,
@@ -316,7 +355,22 @@ import {
 } from './tree';
 
 const VIEW_KEYS: ViewName[] = ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom'];
-const RENDER_MODES: RenderMode[] = ['solid', 'wireframe', 'triangles'];
+const VIEW_META: Record<ViewName, { labelKey: MessageKey; icon: string }> = {
+  iso: { labelKey: 'view.iso', icon: 'iso' },
+  front: { labelKey: 'view.front', icon: 'viewFront' },
+  back: { labelKey: 'view.back', icon: 'viewBack' },
+  left: { labelKey: 'view.left', icon: 'viewLeft' },
+  right: { labelKey: 'view.right', icon: 'viewRight' },
+  top: { labelKey: 'view.top', icon: 'viewTop' },
+  bottom: { labelKey: 'view.bottom', icon: 'viewBottom' },
+};
+const RENDER_MODES: RenderMode[] = ['solid', 'wireframe', 'triangles', 'no-edges'];
+const RENDER_META: Record<RenderMode, { labelKey: MessageKey; icon: string }> = {
+  solid: { labelKey: 'render.solid', icon: 'renderSolid' },
+  wireframe: { labelKey: 'render.wireframe', icon: 'renderWire' },
+  triangles: { labelKey: 'render.triangles', icon: 'renderFacets' },
+  'no-edges': { labelKey: 'render.noEdges', icon: 'renderNoEdges' },
+};
 const VIEW_CUBE_KEY = 'mcl_web_viewcube';
 
 const EXPORT_FORMATS: ExportFormat[] = ['step', 'brep', 'iges', 'stl'];
@@ -354,6 +408,83 @@ const EXPORT_META: Record<
 /** Replace characters that browsers reject in a download file name. */
 function safeFileName(name: string): string {
   return name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'node';
+}
+
+/** Deduplicate file names inside one generated batch (case-insensitive). */
+function uniqueFileName(
+  base: string,
+  extension: string,
+  used: Set<string>,
+  separator = '.',
+): string {
+  const stem = safeFileName(base).replace(/\.+$/, '') || 'node';
+  const ext = extension.replace(/^\./, '');
+  const join = (value: string): string => `${value}${separator}${ext}`;
+  let candidate = join(stem);
+  let index = 2;
+  while (used.has(candidate.toLowerCase())) {
+    candidate = join(`${stem}${separator}${index}`);
+    index += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function sameColorMap(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const aKeys = Object.keys(a);
+  if (aKeys.length !== Object.keys(b).length) return false;
+  return aKeys.every((key) => a[key] === b[key]);
+}
+
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('The browser could not encode the snapshot PNG'));
+    }, 'image/png');
+  });
+}
+
+function loadDataUrlImage(source: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('The snapshot image could not be decoded'));
+    image.src = source;
+  });
+}
+
+/** Compose four square view images into one 2×2 PNG canvas. */
+async function composeSnapshotGrid(
+  sources: readonly string[],
+  tileSize: number,
+  background: string,
+): Promise<HTMLCanvasElement> {
+  const tile = Math.max(64, Math.round(tileSize));
+  const gap = Math.max(4, Math.round(tile * 0.015));
+  const canvas = document.createElement('canvas');
+  canvas.width = tile * 2 + gap * 3;
+  canvas.height = tile * 2 + gap * 3;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('The browser could not create a 2D canvas');
+  context.fillStyle = background;
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  const images = await Promise.all(sources.map((source) => loadDataUrlImage(source)));
+  images.forEach((image, index) => {
+    const column = index % 2;
+    const row = Math.floor(index / 2);
+    context.drawImage(
+      image,
+      gap + column * (tile + gap),
+      gap + row * (tile + gap),
+      tile,
+      tile,
+    );
+  });
+  return canvas;
 }
 
 const PICK_CATEGORIES = ['vertex', 'edge', 'wire', 'face', 'shell', 'body'] as const;
@@ -474,6 +605,8 @@ interface AppearanceSession {
   nodeId: string;
   beforeColor: string;
   beforeOpacity: number;
+  /** Per-primitive overrides before the session started. */
+  beforePrimitiveColors: Record<string, string>;
   snapshot: AppSnapshot;
 }
 
@@ -492,6 +625,9 @@ interface ClipboardNode {
   script: string;
   color: string;
   opacity: number;
+  /** Per-primitive colour overrides and PM service colours (index keys). */
+  primitiveColors: Record<string, string>;
+  pmPrimitiveColors: Record<string, string>;
   bodies: ClipboardBody[];
   /** PM nodes carry their cached execution results with the copied subtree. */
   pmResults?: PmRawPrimitive[];
@@ -634,6 +770,7 @@ export class App {
   private readonly featureMenu = new ContextMenu();
   private readonly pmNodeMenu = new ContextMenu();
   private readonly pickTreeMenu = new ContextMenu();
+  private readonly primitiveMenu = new ContextMenu();
   private readonly pmResultMenu = new ContextMenu();
   private readonly viewerMenu = new ContextMenu();
   private readonly resultViewer = new ResultViewer();
@@ -642,6 +779,7 @@ export class App {
   private readonly pmServicesPanel: PmServicesPanel;
   private readonly workspaceDialog = new WorkspaceDialog();
   private readonly jsonValueDialog = new JsonValueDialog();
+  private readonly exportFormatDialog = new ExportFormatDialog();
   private readonly pmQuickEdit = new PmQuickEditPanel(
     requireElement<HTMLElement>('#pm-quick-edit'),
     {
@@ -692,6 +830,9 @@ export class App {
     requireElement<HTMLButtonElement>('#btn-import-loader');
   private readonly loaderImportInput =
     requireElement<HTMLInputElement>('#loader-import-file');
+  private readonly topbar = requireElement<HTMLElement>('#topbar');
+  private readonly topbarToggle =
+    requireElement<HTMLButtonElement>('#btn-topbar-toggle');
   private readonly undoButton = requireElement<HTMLButtonElement>('#btn-undo');
   private readonly redoButton = requireElement<HTMLButtonElement>('#btn-redo');
   private readonly modeButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-mode]')];
@@ -700,9 +841,24 @@ export class App {
   private readonly pickModeLabel = requireElement<HTMLElement>('#pick-mode-label');
   private readonly pickModeIcon = requireElement<HTMLElement>('#pick-mode-icon');
   private readonly viewButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-view]')];
+  private readonly viewTrigger = requireElement<HTMLButtonElement>('#btn-view-mode');
+  private readonly viewMenu = requireElement<HTMLElement>('#view-menu');
+  private readonly viewModeLabel = requireElement<HTMLElement>('#view-mode-label');
+  private readonly viewModeIcon = requireElement<HTMLElement>('#view-mode-icon');
+  private readonly renderTrigger = requireElement<HTMLButtonElement>('#btn-render-mode');
+  private readonly renderMenu = requireElement<HTMLElement>('#render-menu');
+  private readonly renderModeLabel = requireElement<HTMLElement>('#render-mode-label');
+  private readonly renderModeIcon = requireElement<HTMLElement>('#render-mode-icon');
   private readonly renderButtons = [
     ...document.querySelectorAll<HTMLButtonElement>('[data-render]'),
   ];
+  private readonly outputTrigger = requireElement<HTMLButtonElement>('#btn-output');
+  private readonly outputMenu = requireElement<HTMLElement>('#output-menu');
+  private readonly snapshotScreenButton =
+    requireElement<HTMLButtonElement>('#btn-output-screen');
+  private readonly snapshotModelButton =
+    requireElement<HTMLButtonElement>('#btn-output-model');
+  private readonly drawingButton = requireElement<HTMLButtonElement>('#btn-output-drawing');
   private readonly themeButtons = [
     ...document.querySelectorAll<HTMLButtonElement>('[data-theme-mode]'),
   ];
@@ -750,11 +906,24 @@ export class App {
     requireElement<HTMLInputElement>('#vtk-viewer-enabled');
   private readonly backfaceColorInput =
     requireElement<HTMLInputElement>('#backface-color-enabled');
+  private readonly sectionCapsInput =
+    requireElement<HTMLInputElement>('#section-caps-enabled');
+  private readonly referencePlanesInput =
+    requireElement<HTMLInputElement>('#reference-planes-enabled');
+  private readonly originAxesInput =
+    requireElement<HTMLInputElement>('#origin-axes-enabled');
   private readonly pmSettingsModeButtons = [
     ...document.querySelectorAll<HTMLButtonElement>('[data-pm-settings-mode]'),
   ];
   private readonly pmSettingsModeHint =
     requireElement<HTMLElement>('#pm-settings-mode-hint');
+  private readonly pmColorModeButtons = [
+    ...document.querySelectorAll<HTMLButtonElement>('[data-pm-color-mode]'),
+  ];
+  private readonly pmColorModeHint =
+    requireElement<HTMLElement>('#pm-color-mode-hint');
+  private readonly sketchHighPrecisionProjectionInput =
+    requireElement<HTMLInputElement>('#sketch-high-precision-projection');
   private readonly sketchEngineSelect =
     requireElement<HTMLSelectElement>('#sketch-engine');
   private readonly sketchEngineHint =
@@ -778,10 +947,13 @@ export class App {
   private filebrowserLoginResolve: (() => void) | null = null;
   private mode: PickMode = 'face';
   private renderMode: RenderMode = 'solid';
+  private snapshotBusy = false;
+  private drawingBusy = false;
   private gridVisible = true;
   private viewCubeVisible = readViewCubeVisible();
   private hover: PickResult | null = null;
   private activeView: ViewName | null = 'iso';
+  private topbarOpen = true;
   private ready = false;
   private busy = false;
   /** True while the sketch editor owns the viewport and its own undo stack. */
@@ -897,6 +1069,11 @@ export class App {
   private assistantWidenedDock = false;
   private assistantSetupDone = false;
   private readonly assistantQuestionDialog = new AssistantQuestionDialog();
+  private readonly modelReferenceDialog = new ModelReferenceDialog();
+  private readonly drawingDialog = new DrawingDialog();
+  private readonly drawingPreviewDialog = new DrawingPreviewDialog();
+  private readonly drawingWorker = new DrawingWorkerClient();
+  private readonly sketchProjectionWorker = new SketchProjectionClient();
   private assistantQuestionTimer: ReturnType<typeof setTimeout> | null = null;
   private assistantQuestionPolling = false;
   private assistantActiveQuestion: string | null = null;
@@ -962,6 +1139,9 @@ export class App {
     );
     this.viewer.setTheme(this.theme.resolved);
     this.viewer.setBackfaceColored(getBackfaceColored());
+    this.viewer.setSectionCapsVisible(getSectionCapsVisible());
+    this.viewer.setReferencePlanesVisible(getReferencePlanesVisible());
+    this.viewer.setOriginAxesVisible(getOriginAxesVisible());
     this.theme.subscribe((theme) => {
       this.viewer.setTheme(theme);
       this.updateThemeUI();
@@ -974,6 +1154,7 @@ export class App {
     this.client = new CadClient();
 
     this.bindEvents();
+    this.setupTopbarToggle();
     this.renderSettings();
     this.updateHistoryUI();
     this.updateModeUI();
@@ -1039,6 +1220,8 @@ export class App {
     if (this.mcpBridge) return;
     this.mcpBridge = new McpBridge({
       runPmScript: (script, options) => this.runPmScriptFromMcp(script, options),
+      snapshotPmScript: (script, options) =>
+        this.snapshotPmScriptFromMcp(script, options),
       loadReferenceFile: (name, content) =>
         this.loadReferenceFileFromMcp(name, content),
       runOcctScript: (name, script) =>
@@ -1110,6 +1293,271 @@ export class App {
       name,
       bodyCount,
       pmResult: evaluated.pmResult.rawResponse,
+    };
+  }
+
+  /**
+   * Evaluate a PM script only to render snapshots. No node, body, selection,
+   * history entry or PM result cache is created. The temporary bodies live
+   * inside the viewer for one synchronous capture and are then removed.
+   */
+  private async snapshotPmScriptFromMcp(
+    script: string,
+    options: McpPmSnapshotOptions = {},
+  ): Promise<McpPmSnapshotResult> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(script);
+    } catch {
+      throw new Error('The "script" argument is not valid JSON.');
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('The "script" argument must be a JSON object.');
+    }
+    this.assertMcpCanMutate();
+
+    const snapshots = options.snapshots !== false;
+    const layout = options.layout === 'quad' ? 'quad' : 'views';
+    const modelFiles = [...new Set(options.modelFiles ?? [])];
+    for (const format of modelFiles) {
+      if (
+        format !== 'brep' &&
+        format !== 'step' &&
+        format !== 'iges' &&
+        format !== 'stl'
+      ) {
+        throw new Error(`Unsupported model file format "${format}".`);
+      }
+    }
+    if (!snapshots && !options.drawing && modelFiles.length === 0) {
+      throw new Error('Request at least one of snapshots, drawing or model files.');
+    }
+
+    const views: ViewName[] = [];
+    if (snapshots) {
+      const requestedViews =
+        layout === 'quad'
+          ? ['front', 'top', 'left', 'iso']
+          : options.views && options.views.length > 0
+            ? options.views
+            : ['iso'];
+      for (const view of requestedViews) {
+        if (!VIEW_KEYS.includes(view as ViewName)) {
+          throw new Error(
+            `Unsupported snapshot view "${view}". Use ${VIEW_KEYS.join(', ')}.`,
+          );
+        }
+        if (!views.includes(view as ViewName)) views.push(view as ViewName);
+      }
+    }
+    const requestedSize = Math.round(options.size ?? 1024);
+    const size = Math.min(
+      2048,
+      Math.max(256, Number.isFinite(requestedSize) ? requestedSize : 1024),
+    );
+
+    const normalized = normalizePmScriptSource(script);
+    if (normalized.converted) {
+      this.logPanel.info('mcp', 'Converted a lite PM document into a FeatureCollection');
+    }
+    const document = normalized.document ?? (parsed as Record<string, unknown>);
+    const documentName =
+      typeof document.name === 'string' && document.name.trim()
+        ? document.name.trim()
+        : '';
+    const base =
+      safeFileName(options.name?.trim() || documentName || 'pm-snapshot')
+        .replace(/\.(png|svg|dxf|brep|step|stp|iges|igs|stl)$/i, '')
+        .trim() || 'pm-snapshot';
+
+    const started = performance.now();
+    const evaluated = await this.evaluateNodeScript(
+      'pm',
+      normalized.source,
+      undefined,
+      undefined,
+      base,
+    );
+    const built = await this.buildPmBodies(evaluated);
+    if (built.length === 0) {
+      throw new Error('The PM script produced no BREP primitives for the requested outputs.');
+    }
+    const shapes = built.map((body) => body.body.shape);
+
+    let images: McpPmSnapshotResult['images'] = [];
+    if (snapshots) {
+      const colors = this.snapshotColors();
+      const captures = this.viewer.captureDetachedBodies(
+        built.map((body, index) => {
+          const color = evaluated.pmPrimitives[index]?.color;
+          return {
+            mesh: body.mesh,
+            ...(color ? { color: pmRgbToHex(color) } : {}),
+          };
+        }),
+        {
+          bodyIds: [],
+          views: views.map((view) => ({ view, label: view })),
+          size,
+          background: colors.background,
+          labelColor: colors.label,
+          showLabels: false,
+          sharedScale: layout === 'quad',
+        },
+      );
+      if (!captures || captures.length === 0) {
+        throw new Error('No snapshot images were rendered.');
+      }
+      const prefix = 'data:image/png;base64,';
+      if (layout === 'quad') {
+        if (captures.slice(0, 4).some((capture) => !capture.dataUrl.startsWith(prefix))) {
+          throw new Error('The browser did not produce PNG snapshot data.');
+        }
+        const grid = await composeSnapshotGrid(
+          captures.slice(0, 4).map((capture) => capture.dataUrl),
+          size,
+          colors.background,
+        );
+        const dataUrl = grid.toDataURL('image/png');
+        if (!dataUrl.startsWith(prefix)) {
+          throw new Error('The browser did not produce the quad snapshot PNG.');
+        }
+        images = [
+          {
+            view: 'quad',
+            name: `${base}-quad.png`,
+            mimeType: 'image/png' as const,
+            width: grid.width,
+            height: grid.height,
+            data: dataUrl.slice(prefix.length),
+          },
+        ];
+      } else {
+        images = captures.map((capture) => {
+          if (!capture.dataUrl.startsWith(prefix)) {
+            throw new Error('The browser did not produce PNG snapshot data.');
+          }
+          return {
+            view: capture.view,
+            name: `${base}-${capture.view}.png`,
+            mimeType: 'image/png' as const,
+            width: size,
+            height: size,
+            data: capture.dataUrl.slice(prefix.length),
+          };
+        });
+      }
+    }
+
+    const drawings: McpPmSnapshotResult['drawings'] = [];
+    if (options.drawing) {
+      const formats = [
+        ...new Set(
+          (options.drawing.formats && options.drawing.formats.length > 0
+            ? options.drawing.formats
+            : ['svg']
+          ).filter(
+            (format): format is DrawingFormat => format === 'svg' || format === 'dxf',
+          ),
+        ),
+      ];
+      if (formats.length === 0) {
+        throw new Error('Drawing formats must include "svg" or "dxf".');
+      }
+      const drawingViews: DrawingViewName[] = [];
+      for (const view of options.drawing.views && options.drawing.views.length > 0
+        ? options.drawing.views
+        : ['front', 'top', 'left']) {
+        if (
+          view !== 'front' &&
+          view !== 'back' &&
+          view !== 'left' &&
+          view !== 'right' &&
+          view !== 'top' &&
+          view !== 'bottom'
+        ) {
+          throw new Error(`Unsupported drawing view "${view}".`);
+        }
+        if (!drawingViews.includes(view)) drawingViews.push(view);
+      }
+      const projection: DrawingProjection =
+        options.drawing.projection === 'third-angle'
+          ? 'third-angle'
+          : 'first-angle';
+      const gap =
+        typeof options.drawing.gap === 'number' &&
+        Number.isFinite(options.drawing.gap) &&
+        options.drawing.gap >= 0
+          ? options.drawing.gap
+          : null;
+      const rendered = await this.renderDrawingFromShapes(
+        shapes,
+        {
+          views: drawingViews,
+          projection,
+          hidden: options.drawing.hidden !== false,
+          tangentEdges: options.drawing.tangentEdges === true,
+          gap,
+        },
+        formats,
+        formats.includes('svg'),
+      );
+      for (const format of formats) {
+        const text = format === 'svg' ? rendered.svg : rendered.dxf;
+        if (!text) {
+          throw new Error(`The drawing worker returned no ${format.toUpperCase()} data.`);
+        }
+        drawings.push({
+          format,
+          name: `${base}-drawing.${format}`,
+          mimeType: format === 'svg' ? 'image/svg+xml' : 'application/dxf',
+          data: bytesToBase64(new TextEncoder().encode(text)),
+        });
+      }
+    }
+
+    const files: McpPmSnapshotResult['files'] = [];
+    for (const format of modelFiles) {
+      const exportFormat = format as ExportFormat;
+      const meta = EXPORT_META[exportFormat];
+      try {
+        const bytes = this.client.exportShapes(
+          shapes,
+          exportFormat,
+          exportFormat === 'brep'
+            ? { brepVersion: getBrepWriteVersion() }
+            : undefined,
+        );
+        files.push({
+          format,
+          name: `${base}.${meta.extension}`,
+          mimeType: meta.mime,
+          data: bytesToBase64(bytes),
+        });
+      } catch (error) {
+        throw new Error(
+          `${meta.badge} export failed: ${this.client.describeError(error)}`,
+        );
+      }
+    }
+
+    const elapsedMs = Math.round(performance.now() - started);
+    this.logPanel.info(
+      'mcp',
+      `Rendered PM output "${base}" (${built.length} bodies, ` +
+        `${images.length} PNG, ${drawings.length} drawing, ${files.length} model file(s)) ` +
+        'without creating a node',
+    );
+    return {
+      name: base,
+      layout,
+      size,
+      bodyCount: built.length,
+      primitiveCount: evaluated.pmPrimitives.length,
+      elapsedMs,
+      images,
+      drawings,
+      files,
     };
   }
 
@@ -1779,6 +2227,7 @@ private registerAssistantWorkspacePanel(): void {
             onNewSession: () => {
               this.logPanel.info('assistant', 'Started a new assistant conversation');
             },
+            selectModelReferences: () => this.selectModelReferences(),
           },
           () => this.openAssistantSettings(),
         );
@@ -1798,6 +2247,168 @@ private registerAssistantWorkspacePanel(): void {
         this.assistantMountPromise = null;
       });
     return this.assistantMountPromise;
+  }
+
+  // ---------- assistant model references ----------
+
+  /** Selected script nodes, or every node inside a selected folder. */
+  private modelReferenceNodes(): ScriptNode[] {
+    const nodes: ScriptNode[] = [];
+    const seen = new Set<string>();
+    for (const id of this.topLevelNodeIds(this.selectedNodeIds)) {
+      const node = this.tree.get(id);
+      if (!node) continue;
+      const candidates =
+        node.type === 'folder' ? this.tree.scriptNodes(node) : [node];
+      for (const candidate of candidates) {
+        if (seen.has(candidate.id)) continue;
+        seen.add(candidate.id);
+        nodes.push(candidate);
+      }
+    }
+    return nodes;
+  }
+
+  /**
+   * Ask the user for a reference format and generate the corresponding files
+   * from the selected geometry-tree nodes. The assistant panel uploads the
+   * returned files through the normal attachment adapter.
+   */
+  private async selectModelReferences(): Promise<File[]> {
+    const nodes = this.modelReferenceNodes();
+    if (nodes.length === 0) {
+      this.showToast(t('modelRef.noNodes'), 'error');
+      return [];
+    }
+    const choice = await this.modelReferenceDialog.open({
+      nodeNames: nodes.map((node) => node.name),
+    });
+    if (!choice) return [];
+    try {
+      const files = await this.buildModelReferenceFiles(nodes, choice);
+      if (files.length === 0) {
+        this.showToast(t('modelRef.nothing'), 'error');
+        return [];
+      }
+      this.logPanel.info(
+        'assistant',
+        `Generated ${files.length} model reference file(s) for ${nodes.length} node(s) (${choice.mode})`,
+      );
+      return files;
+    } catch (error) {
+      this.logPanel.fail('assistant', error, 'Model reference generation failed');
+      this.showToast(
+        t('modelRef.failed', { message: this.client.describeError(error) }),
+        'error',
+      );
+      return [];
+    }
+  }
+
+  private async buildModelReferenceFiles(
+    nodes: readonly ScriptNode[],
+    choice: ModelReferenceChoice,
+  ): Promise<File[]> {
+    if (choice.mode === 'image') {
+      return this.buildModelReferenceImages(nodes, choice);
+    }
+    const files: File[] = [];
+    const used = new Set<string>();
+    if (choice.mode === 'script') {
+      for (const node of nodes) {
+        const base = safeFileName(node.name);
+        if (node.type === 'reference') {
+          try {
+            const reference = parseReferenceScript(node.script);
+            const bytes = decodeReferenceData(reference);
+            const name = uniqueFileName(
+              referenceFileStem(reference.fileName) || base,
+              referenceFileExtension(reference.format),
+              used,
+            );
+            files.push(
+              new File([bytes.slice().buffer as BlobPart], name, {
+                type: referenceMimeType(reference.format),
+              }),
+            );
+            continue;
+          } catch (error) {
+            this.logPanel.warn(
+              'assistant',
+              `Reference model "${node.name}" could not be decoded; using its JSON script (${this.client.describeError(error)})`,
+            );
+          }
+        }
+        const extension = node.type === 'geometry' ? 'js' : 'json';
+        files.push(
+          new File([node.script], uniqueFileName(base, extension, used), {
+            type: extension === 'js' ? 'text/javascript' : 'application/json',
+          }),
+        );
+      }
+      return files;
+    }
+
+    const format = choice.mode as ExportFormat;
+    const meta = EXPORT_META[format];
+    if (!meta) return [];
+    for (const node of nodes) {
+      if (node.bodyIds.length === 0) continue;
+      try {
+        const data = this.client.exportBodies(node.bodyIds, format);
+        const base = safeFileName(node.name);
+        files.push(
+          new File([data.slice().buffer as BlobPart], uniqueFileName(base, meta.extension, used), {
+            type: meta.mime,
+          }),
+        );
+      } catch (error) {
+        this.logPanel.warn(
+          'assistant',
+          `Could not export "${node.name}" as ${meta.badge}: ${this.client.describeError(error)}`,
+        );
+      }
+    }
+    return files;
+  }
+
+  private async buildModelReferenceImages(
+    nodes: readonly ScriptNode[],
+    choice: ModelReferenceChoice,
+  ): Promise<File[]> {
+    const bodyIds = new Set<string>();
+    for (const node of nodes) {
+      for (const bodyId of node.bodyIds) bodyIds.add(bodyId);
+    }
+    if (bodyIds.size === 0) throw new Error(t('modelRef.nothing'));
+    const views = modelReferenceViewList(choice.views.map((view) => view.key)).map(
+      (entry) => ({ view: entry.view, label: modelReferenceViewLabel(entry.key) }),
+    );
+    const colors = this.snapshotColors();
+    const captures = this.viewer.captureModelViews({
+      bodyIds: [...bodyIds],
+      views,
+      size: 896,
+      background: colors.background,
+      labelColor: colors.label,
+      showLabels: false,
+    });
+    if (!captures || captures.length === 0) {
+      throw new Error(t('modelRef.nothing'));
+    }
+    const base = safeFileName(nodes.length === 1 ? nodes[0].name : 'selection');
+    const used = new Set<string>();
+    const files: File[] = [];
+    for (const capture of captures) {
+      const response = await fetch(capture.dataUrl);
+      const blob = await response.blob();
+      files.push(
+        new File([blob], uniqueFileName(base, `${capture.view}.png`, used, '-'), {
+          type: 'image/png',
+        }),
+      );
+    }
+    return files;
   }
 
   private onAssistantEvent(event: AssistantUiEvent): void {
@@ -1835,6 +2446,31 @@ private registerAssistantWorkspacePanel(): void {
   /** Modal panel used to answer DSH `ask_user_question` requests. */
   getAssistantQuestionDialog(): AssistantQuestionDialog {
     return this.assistantQuestionDialog;
+  }
+
+  /** Format/view chooser behind the assistant's model-reference button. */
+  getModelReferenceDialog(): ModelReferenceDialog {
+    return this.modelReferenceDialog;
+  }
+
+  /** Engineering-drawing node/settings dialog. */
+  getDrawingDialog(): DrawingDialog {
+    return this.drawingDialog;
+  }
+
+  /** SVG preview window shown after generating a drawing. */
+  getDrawingPreviewDialog(): DrawingPreviewDialog {
+    return this.drawingPreviewDialog;
+  }
+
+  /** Primitive-list right-click menu (export actions). */
+  isPrimitiveMenuOpen(): boolean {
+    return this.primitiveMenu.isOpen;
+  }
+
+  /** BREP/STEP/IGES/STL chooser used by primitive export. */
+  getExportFormatDialog(): ExportFormatDialog {
+    return this.exportFormatDialog;
   }
 
   /** Latest runtime snapshot of the assistant panel (counts, connection). */
@@ -1903,6 +2539,7 @@ private registerAssistantWorkspacePanel(): void {
     vtkViewer: boolean;
     backfaceColored: boolean;
     settingsDialog: PmSettingsMode;
+    colorMode: PmColorMode;
     sketchEngine: SketchEngine;
     brepVersion: BrepWriteVersion;
   } {
@@ -1923,6 +2560,7 @@ private registerAssistantWorkspacePanel(): void {
       vtkViewer: getVtkViewerEnabled(),
       backfaceColored: getBackfaceColored(),
       settingsDialog: getPmSettingsMode(),
+      colorMode: getPmColorMode(),
       sketchEngine: getSketchEngine(),
       brepVersion: getBrepWriteVersion(),
     };
@@ -2024,6 +2662,11 @@ private registerAssistantWorkspacePanel(): void {
     return getSketchEngine();
   }
 
+  /** Active sketch-projection engine: `smlib` when high precision is on. */
+  getSketchProjectionMode(): 'smlib' | 'mesh' {
+    return getSketchHighPrecisionProjection() ? 'smlib' : 'mesh';
+  }
+
   getSketchPlaneDialog(): SketchPlaneDialog {
     return this.sketchPlaneDialog;
   }
@@ -2065,7 +2708,7 @@ private registerAssistantWorkspacePanel(): void {
     if (getSketchEngine() === 'jsketcher') {
       this.openJsketcherEditor(choice.plane, { mode: 'create' });
     } else {
-      this.openSketchEditor(choice.plane, { mode: 'create' });
+      void this.openSketchEditor(choice.plane, { mode: 'create' });
     }
   }
 
@@ -2097,6 +2740,7 @@ private registerAssistantWorkspacePanel(): void {
     const name =
       node?.name ??
       t('sketch.defaultName', { n: this.nextSketchNumber() });
+    this.setTopbarSketchMode(true);
     this.jsketcherEditor.open({
       mode: options.mode,
       plane,
@@ -2138,6 +2782,7 @@ private registerAssistantWorkspacePanel(): void {
   private onJsketcherEditorClosed(): void {
     this.sketching = false;
     this.jsketcherTarget = null;
+    this.setTopbarSketchMode(false);
     if (this.sketchCameraPose) {
       this.viewer.setCameraPose(this.sketchCameraPose);
       this.sketchCameraPose = null;
@@ -2666,6 +3311,7 @@ private registerAssistantWorkspacePanel(): void {
         selection,
         init,
         variant: 'basic',
+        openJsonValue: (request) => this.jsonValueDialog.open(request),
         labels: {
           titleKey: 'loader.configTitle',
           kickerKey: 'loader.configKicker',
@@ -2761,6 +3407,14 @@ private registerAssistantWorkspacePanel(): void {
 
   getBodies(): BodyMesh[] {
     return [...this.bodies.values()];
+  }
+
+  /** Effective display colour of one primitive (override → service → node). */
+  getPrimitiveColor(bodyId: string): string | null {
+    const node = this.tree.nodeForBody(bodyId);
+    if (!node) return null;
+    const index = node.bodyIds.indexOf(bodyId);
+    return index >= 0 ? this.primitiveColorFor(node, index) : null;
   }
 
   getPickedObjects(): PickResult[] {
@@ -3612,10 +4266,22 @@ private registerAssistantWorkspacePanel(): void {
     }
   }
 
-  private downloadBlob(content: Uint8Array | string, fileName: string, type: string): void {
-    const part: BlobPart =
-      typeof content === 'string' ? content : content.slice().buffer;
-    const blob = new Blob([part], { type });
+  private downloadBlob(
+    content: Uint8Array | string | Blob,
+    fileName: string,
+    type: string,
+  ): void {
+    const blob =
+      content instanceof Blob
+        ? content
+        : new Blob(
+            [
+              typeof content === 'string'
+                ? content
+                : (content.slice().buffer as BlobPart),
+            ],
+            { type },
+          );
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -3625,6 +4291,350 @@ private registerAssistantWorkspacePanel(): void {
     anchor.click();
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // ---------- snapshots ----------
+
+  private snapshotStamp(): string {
+    return new Date().toISOString().replace(/[:.]/g, '-');
+  }
+
+  /** Bodies owned by the selected tree nodes (folders include descendants). */
+  private selectionSnapshotBodyIds(): string[] {
+    const ids = new Set<string>();
+    for (const id of this.topLevelNodeIds(this.selectedNodeIds)) {
+      const node = this.tree.get(id);
+      if (!node) continue;
+      for (const scriptNode of this.tree.scriptNodes(node)) {
+        for (const bodyId of scriptNode.bodyIds) ids.add(bodyId);
+      }
+    }
+    return [...ids];
+  }
+
+  private updateSnapshotUI(): void {
+    this.snapshotScreenButton.disabled = this.snapshotBusy;
+    this.snapshotModelButton.disabled = this.snapshotBusy;
+    this.snapshotScreenButton.setAttribute('aria-busy', String(this.snapshotBusy));
+    this.snapshotModelButton.setAttribute('aria-busy', String(this.snapshotBusy));
+  }
+
+  private snapshotColors(): { background: string; label: string } {
+    return this.theme.resolved === 'dark'
+      ? { background: '#0e141d', label: '#c7d2e5' }
+      : { background: '#f4f7fc', label: '#475569' };
+  }
+
+  /** Full application screenshot (toolbar, docks and viewport) as a PNG. */
+  private async captureScreenSnapshot(): Promise<void> {
+    if (this.snapshotBusy) return;
+    this.snapshotBusy = true;
+    this.updateSnapshotUI();
+    try {
+      const { default: html2canvas } = await import('html2canvas');
+      const colors = this.snapshotColors();
+      const scale = Math.min(window.devicePixelRatio || 1, 2);
+      const canvas = await html2canvas(document.body, {
+        backgroundColor: colors.background,
+        width: window.innerWidth,
+        height: window.innerHeight,
+        windowWidth: window.innerWidth,
+        windowHeight: window.innerHeight,
+        scale,
+        logging: false,
+        useCORS: true,
+        // Transient notifications are not part of the saved interface.
+        ignoreElements: (element) => element.id === 'toasts',
+      });
+      const blob = await canvasToPngBlob(canvas);
+      const file = `snapshot-${this.snapshotStamp()}.png`;
+      this.downloadBlob(blob, file, 'image/png');
+      this.logPanel.info(
+        'viewer',
+        `Saved full-screen snapshot ${file} (${canvas.width}×${canvas.height})`,
+      );
+      this.showToast(t('toast.snapshotSaved', { file }));
+    } catch (error) {
+      this.logPanel.fail('viewer', error, 'Full-screen snapshot failed');
+      this.showToast(
+        t('toast.snapshotFailed', { message: this.client.describeError(error) }),
+        'error',
+      );
+    } finally {
+      this.snapshotBusy = false;
+      this.updateSnapshotUI();
+    }
+  }
+
+  /**
+   * UI-free model snapshot of the selected nodes: front / left / top / iso
+   * rendered into one 2×2 PNG.
+   */
+  private async captureModelSnapshot(): Promise<void> {
+    if (this.snapshotBusy) return;
+    const bodyIds = this.selectionSnapshotBodyIds();
+    if (bodyIds.length === 0) {
+      this.showToast(t('toast.snapshotNoModel'), 'error');
+      return;
+    }
+    this.snapshotBusy = true;
+    this.updateSnapshotUI();
+    try {
+      const colors = this.snapshotColors();
+      const tile = 1024;
+      const views: Array<{ view: ViewName; label: string }> = [
+        { view: 'front', label: t('modelRef.view.front') },
+        { view: 'left', label: t('modelRef.view.left') },
+        { view: 'top', label: t('modelRef.view.top') },
+        { view: 'iso', label: t('modelRef.view.iso') },
+      ];
+      const images = this.viewer.captureModelViews({
+        bodyIds,
+        views,
+        size: tile,
+        background: colors.background,
+        labelColor: colors.label,
+        // Keep the four tiles pure model renders; the fixed order is
+        // front / left / top / isometric.
+        showLabels: false,
+      });
+      if (!images || images.length === 0) {
+        this.showToast(t('toast.snapshotNoModel'), 'error');
+        return;
+      }
+      const grid = await composeSnapshotGrid(
+        images.map((image) => image.dataUrl),
+        tile,
+        colors.background,
+      );
+      const blob = await canvasToPngBlob(grid);
+      const selected = this.tree.get(this.selectedNodeIds[0] ?? '');
+      const base = selected ? safeFileName(selected.name) : 'model';
+      const file = `${base}-views-${this.snapshotStamp()}.png`;
+      this.downloadBlob(blob, file, 'image/png');
+      this.logPanel.info(
+        'viewer',
+        `Saved four-view model snapshot ${file} (${grid.width}×${grid.height})`,
+      );
+      this.showToast(t('toast.snapshotSaved', { file }));
+    } catch (error) {
+      this.logPanel.fail('viewer', error, 'Model snapshot failed');
+      this.showToast(
+        t('toast.snapshotFailed', { message: this.client.describeError(error) }),
+        'error',
+      );
+    } finally {
+      this.snapshotBusy = false;
+      this.updateSnapshotUI();
+    }
+  }
+
+  // ---------- engineering drawings ----------
+
+  private drawingNodeOptions(): DrawingNodeOption[] {
+    const result: DrawingNodeOption[] = [];
+    const visit = (nodes: TreeNode[], depth: number): void => {
+      for (const node of nodes) {
+        if (node.type === 'folder') {
+          result.push({ kind: 'folder', id: node.id, name: node.name, depth });
+          visit(this.tree.children(node.id), depth + 1);
+        } else {
+          result.push({
+            kind: 'node',
+            id: node.id,
+            name: node.name,
+            depth,
+            type: node.type,
+            bodyCount: node.bodyIds.length,
+          });
+        }
+      }
+    };
+    visit(this.tree.roots(), 0);
+    return result;
+  }
+
+  private initialDrawingNodeIds(nodes: readonly DrawingNodeOption[]): string[] {
+    const available = new Set(
+      nodes.filter((node) => node.kind === 'node').map((node) => node.id),
+    );
+    const selected: string[] = [];
+    for (const id of this.selectedNodeIds) {
+      const node = this.tree.get(id);
+      if (!node) continue;
+      for (const scriptNode of this.tree.scriptNodes(node)) {
+        if (available.has(scriptNode.id)) selected.push(scriptNode.id);
+      }
+    }
+    if (selected.length > 0) return [...new Set(selected)];
+    // With nothing selected, start from every node that owns geometry.
+    return nodes
+      .filter((node) => node.kind === 'node' && node.bodyCount > 0)
+      .map((node) => node.id);
+  }
+
+  private async openEngineeringDrawing(): Promise<void> {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen || this.drawingBusy) {
+      this.showToast(t('drawing.busy'), 'error');
+      return;
+    }
+    const nodes = this.drawingNodeOptions();
+    if (!nodes.some((node) => node.kind === 'node')) {
+      this.showToast(t('drawing.noNodes'), 'error');
+      return;
+    }
+    const result = await this.drawingDialog.open({
+      nodes,
+      selectedIds: this.initialDrawingNodeIds(nodes),
+    });
+    if (!result) return;
+    await this.generateEngineeringDrawing(result);
+  }
+
+  /**
+   * Render one drawing in the background worker. BREP is the fast exact path;
+   * a worker import failure retries the same bodies through STEP.
+   */
+  private async renderDrawingFromShapes(
+    shapes: any[],
+    settings: {
+      views: DrawingViewName[];
+      projection: DrawingProjection;
+      hidden: boolean;
+      tangentEdges: boolean;
+      gap: number | null;
+    },
+    formats: DrawingFormat[],
+    needSvg: boolean,
+  ): Promise<{ svg?: string; dxf?: string }> {
+    const request = {
+      views: settings.views,
+      projection: settings.projection,
+      hidden: settings.hidden,
+      tangentEdges: settings.tangentEdges,
+      gap: settings.gap,
+      formats,
+      needSvg,
+    };
+    try {
+      return await this.drawingWorker.render({
+        source: 'brep',
+        data: this.client.exportShapes(shapes, 'brep'),
+        ...request,
+      });
+    } catch (error) {
+      const stage = (error as { stage?: string }).stage;
+      if (stage && stage !== 'import') throw error;
+      this.logPanel.warn(
+        'drawing',
+        `BREP drawing import failed; retrying via STEP: ${this.client.describeError(error)}`,
+      );
+      return await this.drawingWorker.render({
+        source: 'step',
+        data: this.client.exportShapes(shapes, 'step'),
+        ...request,
+      });
+    }
+  }
+
+  private async renderDrawingInWorker(
+    bodyIds: string[],
+    settings: {
+      views: DrawingViewName[];
+      projection: DrawingProjection;
+      hidden: boolean;
+      tangentEdges: boolean;
+      gap: number | null;
+    },
+    formats: DrawingFormat[],
+    needSvg: boolean,
+  ): Promise<{ svg?: string; dxf?: string }> {
+    const shapes = bodyIds
+      .map((bodyId) => this.client.getOccObjects(bodyId)?.shape)
+      .filter((shape): shape is any => Boolean(shape));
+    return this.renderDrawingFromShapes(
+      shapes,
+      settings,
+      formats,
+      needSvg,
+    );
+  }
+
+  private async generateEngineeringDrawing(result: {
+    nodeIds: string[];
+    settings: DrawingSettings;
+  }): Promise<void> {
+    if (this.drawingBusy) return;
+    const selectedNodes = [...new Set(result.nodeIds)]
+      .map((id) => this.tree.getScriptNode(id))
+      .filter((node): node is ScriptNode => Boolean(node));
+    const bodyIds: string[] = [];
+    for (const node of selectedNodes) {
+      for (const bodyId of node.bodyIds) {
+        const body = this.bodies.get(bodyId);
+        if (body && body.info.faceCount > 0) bodyIds.push(bodyId);
+      }
+    }
+    if (bodyIds.length === 0) {
+      this.showToast(t('drawing.noBodies'), 'error');
+      return;
+    }
+
+    this.drawingBusy = true;
+    this.setCreateEnabled(this.ready);
+    try {
+      this.logPanel.info(
+        'drawing',
+        `Generating a drawing in the background from ${selectedNodes.length} node(s), ` +
+          `${bodyIds.length} solid body/bodies`,
+      );
+      const rendered = await this.renderDrawingInWorker(
+        bodyIds,
+        result.settings,
+        [result.settings.format],
+        result.settings.preview || result.settings.format === 'svg',
+      );
+      const isDxf = result.settings.format === 'dxf';
+      const output = isDxf ? rendered.dxf : rendered.svg;
+      if (!output) {
+        throw new Error(`The drawing worker returned no ${result.settings.format.toUpperCase()} data.`);
+      }
+      const extension = isDxf ? 'dxf' : 'svg';
+      const mime = isDxf ? 'application/dxf' : 'image/svg+xml';
+      const base =
+        selectedNodes.length === 1
+          ? safeFileName(selectedNodes[0].name)
+          : 'assembly';
+      const file = `${base}-drawing-${this.snapshotStamp()}.${extension}`;
+      this.downloadBlob(output, file, mime);
+      const viewNames = result.settings.views.join(', ');
+      this.logPanel.info(
+        'drawing',
+        `Generated ${viewNames} drawing (${result.settings.projection}, ` +
+          `${result.settings.hidden ? 'hidden lines' : 'visible lines only'}) as ${file}`,
+      );
+      this.showToast(t('drawing.saved', { file }));
+      if (result.settings.preview) {
+        const svg = rendered.svg ?? output;
+        this.drawingPreviewDialog.open(
+          svg,
+          `${base} · ${t('drawing.previewTitle')}`,
+        );
+      }
+    } catch (error) {
+      this.logPanel.fail('drawing', error, 'Drawing generation failed');
+      this.showToast(
+        t('drawing.failed', { message: this.client.describeError(error) }),
+        'error',
+      );
+    } finally {
+      this.drawingBusy = false;
+      this.setCreateEnabled(this.ready);
+    }
   }
 
   // ---------- settings ----------
@@ -3645,9 +4655,14 @@ private registerAssistantWorkspacePanel(): void {
     this.brepVersionSelect.value = settings.brepVersion;
     this.vtkViewerInput.checked = settings.vtkViewer;
     this.backfaceColorInput.checked = settings.backfaceColored;
+    this.sectionCapsInput.checked = getSectionCapsVisible();
+    this.referencePlanesInput.checked = getReferencePlanesVisible();
+    this.originAxesInput.checked = getOriginAxesVisible();
+    this.sketchHighPrecisionProjectionInput.checked = getSketchHighPrecisionProjection();
     this.sketchEngineSelect.value = getSketchEngine();
     this.renderSketchEngineSetting();
     this.renderPmSettingsMode();
+    this.renderPmColorMode();
     this.updatePmTimeoutHint();
     this.updateKernelMemoryHint();
     this.updateKernelMemoryStatus();
@@ -3663,6 +4678,18 @@ private registerAssistantWorkspacePanel(): void {
           : 'settings.sketchEnginePlanegcs',
       ),
     });
+  }
+
+  private saveSketchHighPrecisionProjection(): void {
+    const enabled = this.sketchHighPrecisionProjectionInput.checked;
+    setSketchHighPrecisionProjection(enabled);
+    this.logPanel.info(
+      'settings',
+      `High-precision sketch projection ${enabled ? 'enabled' : 'disabled'}`,
+    );
+    this.showToast(
+      t(enabled ? 'toast.sketchProjectionOn' : 'toast.sketchProjectionOff'),
+    );
   }
 
   private saveSketchEngine(engine: SketchEngine): void {
@@ -3706,6 +4733,40 @@ private registerAssistantWorkspacePanel(): void {
     setPmSettingsMode(mode);
     this.renderPmSettingsMode();
     this.logPanel.info('settings', `PM settings dialog set to ${mode}`);
+  }
+
+  private renderPmColorMode(): void {
+    const mode = getPmColorMode();
+    for (const button of this.pmColorModeButtons) {
+      const active = button.dataset.pmColorMode === mode;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-checked', String(active));
+      button.tabIndex = active ? 0 : -1;
+    }
+    this.pmColorModeHint.textContent = t('settings.currentPmColorMode', {
+      mode: t(
+        mode === 'primitive'
+          ? 'settings.pmColorModePrimitive'
+          : 'settings.pmColorModeNode',
+      ),
+    });
+  }
+
+  private savePmColorMode(mode: PmColorMode): void {
+    if (getPmColorMode() === mode) return;
+    setPmColorMode(mode);
+    this.renderPmColorMode();
+    this.refreshBodyAppearance();
+    this.renderPrimitiveList();
+    this.renderInspector();
+    this.logPanel.info('settings', `PM colour logic set to ${mode}`);
+    this.showToast(
+      t(
+        mode === 'primitive'
+          ? 'toast.pmColorModePrimitive'
+          : 'toast.pmColorModeNode',
+      ),
+    );
   }
 
   private updatePmTimeoutHint(): void {
@@ -3850,6 +4911,36 @@ private registerAssistantWorkspacePanel(): void {
     if (!enabled) this.vtkViewer.close();
     this.logPanel.info('settings', `Data viewer ${enabled ? 'enabled' : 'disabled'}`);
     this.showToast(t(enabled ? 'toast.vtkViewerOn' : 'toast.vtkViewerOff'));
+  }
+
+  private saveSectionCaps(): void {
+    const enabled = this.sectionCapsInput.checked;
+    setSectionCapsVisible(enabled);
+    this.viewer.setSectionCapsVisible(enabled);
+    this.logPanel.info(
+      'settings',
+      `Section caps ${enabled ? 'enabled' : 'disabled'}`,
+    );
+  }
+
+  private saveReferencePlanes(): void {
+    const enabled = this.referencePlanesInput.checked;
+    setReferencePlanesVisible(enabled);
+    this.viewer.setReferencePlanesVisible(enabled);
+    this.logPanel.info(
+      'settings',
+      `Reference planes ${enabled ? 'enabled' : 'disabled'}`,
+    );
+  }
+
+  private saveOriginAxes(): void {
+    const enabled = this.originAxesInput.checked;
+    setOriginAxesVisible(enabled);
+    this.viewer.setOriginAxesVisible(enabled);
+    this.logPanel.info(
+      'settings',
+      `Origin coordinate axes ${enabled ? 'enabled' : 'disabled'}`,
+    );
   }
 
   private saveBackfaceColor(): void {
@@ -4176,6 +5267,7 @@ private registerAssistantWorkspacePanel(): void {
         const previous = [...node.bodyIds];
         node.bodyIds = bodyIds;
         node.primitiveVisible = Object.fromEntries(bodyIds.map((bodyId) => [bodyId, true]));
+        node.pmPrimitiveColors = this.pmPrimitiveColorMap(evaluated);
         for (const bodyId of previous) this.client.remove(bodyId);
         this.rememberPmResults(node.id, evaluated.rawPmPrimitives);
         this.syncScene(false);
@@ -4315,6 +5407,7 @@ private registerAssistantWorkspacePanel(): void {
         node.primitiveVisible = Object.fromEntries(
           bodyIds.map((bodyId) => [bodyId, true]),
         );
+        node.pmPrimitiveColors = this.pmPrimitiveColorMap(evaluated);
         for (const bodyId of previous) this.client.remove(bodyId);
         this.rememberPmResults(node.id, evaluated.rawPmPrimitives);
         this.syncScene(false);
@@ -4455,6 +5548,9 @@ private registerAssistantWorkspacePanel(): void {
     this.treeHost.addEventListener('change', this.onTreeColorCommit);
     this.treeHost.addEventListener('change', this.onTreeOpacityCommit);
     this.primitiveHost.addEventListener('click', this.onPrimitiveClick);
+    this.primitiveHost.addEventListener('contextmenu', this.onPrimitiveContextMenu);
+    this.primitiveHost.addEventListener('input', this.onPrimitiveColorInput);
+    this.primitiveHost.addEventListener('change', this.onPrimitiveColorCommit);
     this.pickTreeHost.addEventListener('click', this.onPickTreeClick);
     this.pickTreeHost.addEventListener('contextmenu', this.onPickTreeContextMenu);
     this.pmResultHost.addEventListener('click', this.onPmResultClick);
@@ -4475,12 +5571,10 @@ private registerAssistantWorkspacePanel(): void {
     this.pickMenu.addEventListener('keydown', this.onPickMenuKeyDown);
     document.addEventListener('pointerdown', this.onDocumentPointerDown);
 
-    for (const button of this.viewButtons) {
-      button.addEventListener('click', () => {
-        const view = button.dataset.view as ViewName | undefined;
-        if (view && VIEW_KEYS.includes(view)) this.viewer.setView(view);
-      });
-    }
+    this.viewTrigger.addEventListener('click', () => this.toggleViewMenu());
+    this.viewTrigger.addEventListener('keydown', this.onViewTriggerKeyDown);
+    this.viewMenu.addEventListener('click', this.onViewMenuItemClick);
+    this.viewMenu.addEventListener('keydown', this.onViewMenuKeyDown);
 
     this.fitButton.addEventListener('click', () => this.viewer.fit(true));
     this.zoomWindowButton.addEventListener('click', () => {
@@ -4499,12 +5593,23 @@ private registerAssistantWorkspacePanel(): void {
       this.viewer.rotateViewQuarter(1),
     );
 
-    for (const button of this.renderButtons) {
-      button.addEventListener('click', () => {
-        const mode = button.dataset.render as RenderMode | undefined;
-        if (mode && RENDER_MODES.includes(mode)) this.setRenderMode(mode);
-      });
-    }
+    this.renderTrigger.addEventListener('click', () => this.toggleRenderMenu());
+    this.renderTrigger.addEventListener('keydown', this.onRenderTriggerKeyDown);
+    this.renderMenu.addEventListener('click', this.onRenderMenuItemClick);
+    this.renderMenu.addEventListener('keydown', this.onRenderMenuKeyDown);
+    this.snapshotScreenButton.addEventListener('click', () => {
+      void this.captureScreenSnapshot();
+    });
+    this.snapshotModelButton.addEventListener('click', () => {
+      void this.captureModelSnapshot();
+    });
+    this.drawingButton.addEventListener('click', () => {
+      void this.openEngineeringDrawing();
+    });
+    this.outputTrigger.addEventListener('click', () => this.toggleOutputMenu());
+    this.outputTrigger.addEventListener('keydown', this.onOutputTriggerKeyDown);
+    this.outputMenu.addEventListener('click', () => this.setOutputMenuOpen(false));
+    this.outputMenu.addEventListener('keydown', this.onOutputMenuKeyDown);
 
     this.gridButton.addEventListener('click', () => this.setGridVisible(!this.gridVisible));
     this.cubeButton.addEventListener('click', () =>
@@ -4535,11 +5640,26 @@ private registerAssistantWorkspacePanel(): void {
     );
     this.vtkViewerInput.addEventListener('change', () => this.saveVtkViewerEnabled());
     this.backfaceColorInput.addEventListener('change', () => this.saveBackfaceColor());
+    this.sectionCapsInput.addEventListener('change', () => this.saveSectionCaps());
+    this.referencePlanesInput.addEventListener('change', () =>
+      this.saveReferencePlanes(),
+    );
+    this.originAxesInput.addEventListener('change', () => this.saveOriginAxes());
+    this.sketchHighPrecisionProjectionInput.addEventListener('change', () =>
+      this.saveSketchHighPrecisionProjection(),
+    );
     for (const button of this.pmSettingsModeButtons) {
       button.addEventListener('click', () => {
         const mode = button.dataset.pmSettingsMode;
         if (button.disabled) return;
         if (mode === 'basic' || mode === 'advanced') this.savePmSettingsMode(mode);
+      });
+    }
+    for (const button of this.pmColorModeButtons) {
+      button.addEventListener('click', () => {
+        const mode = button.dataset.pmColorMode;
+        if (button.disabled) return;
+        if (mode === 'node' || mode === 'primitive') this.savePmColorMode(mode);
       });
     }
     this.pmTimeoutInput.addEventListener('keydown', (event) => {
@@ -4633,6 +5753,7 @@ private registerAssistantWorkspacePanel(): void {
       nodeId: node.id,
       beforeColor: node.color,
       beforeOpacity: node.opacity,
+      beforePrimitiveColors: { ...node.primitiveColors },
       snapshot: this.captureSnapshot(),
     };
   }
@@ -4644,7 +5765,9 @@ private registerAssistantWorkspacePanel(): void {
     const node = this.tree.getScriptNode(session.nodeId);
     if (
       !node ||
-      (node.color === session.beforeColor && node.opacity === session.beforeOpacity)
+      (node.color === session.beforeColor &&
+        node.opacity === session.beforeOpacity &&
+        sameColorMap(node.primitiveColors, session.beforePrimitiveColors))
     ) {
       return;
     }
@@ -4969,7 +6092,7 @@ private registerAssistantWorkspacePanel(): void {
       .filter((pick): pick is PickResult => Boolean(pick));
   }
 
-  private openSketchEditor(
+  private async openSketchEditor(
     plane: SketchPlane,
     options: {
       mode: 'create' | 'edit';
@@ -4977,18 +6100,37 @@ private registerAssistantWorkspacePanel(): void {
       pmNode?: PmNode;
       document?: SketchDocument;
     },
-  ): void {
+  ): Promise<void> {
     if (!this.ready || this.editor.isOpen || this.jsketcherEditor.isOpen) return;
     const parentId =
       options.node?.parentId ??
       options.pmNode?.parentId ??
       this.tree.creationParent(this.selectedNodeId);
+    const excludeNodeId = options.node?.id ?? options.pmNode?.id ?? null;
     this.sketchTarget = { node: options.node ?? null, parentId };
     this.sketchPmTarget = options.pmNode ?? null;
     this.sketching = true;
+    this.updateHistoryUI();
+    // Fast mesh fallback so the editor still opens if SMLib rejects the
+    // model; the worker outline replaces it before the editor is shown. When
+    // "高精度草图投影" is off, keep this fast mesh projection only.
+    let projection = this.collectSketchProjection(plane, excludeNodeId);
+    if (getSketchHighPrecisionProjection()) {
+      const smlibProjection = await this.collectSketchProjectionWithSmlib(
+        plane,
+        excludeNodeId,
+      );
+      if (
+        smlibProjection &&
+        (smlibProjection.lines.length > 0 || projection.lines.length === 0)
+      ) {
+        projection = smlibProjection;
+      }
+    }
     this.sketchCameraPose = this.viewer.getCameraPose();
     this.viewer.setViewDirection(plane.normal, plane.yAxis);
     this.updateHistoryUI();
+    this.setTopbarSketchMode(true);
     this.sketchEditor.open({
       plane,
       name: options.pmNode?.name ?? options.node?.name ?? t('sketch.defaultName', {
@@ -4996,14 +6138,13 @@ private registerAssistantWorkspacePanel(): void {
       }),
       document: options.document,
       mode: options.mode,
-      projection: this.collectSketchProjection(
-        plane,
-        options.node?.id ?? options.pmNode?.id ?? null,
-      ),
+      projection,
     });
     this.logPanel.info(
       'sketch',
-      `${options.mode === 'create' ? 'Creating' : 'Editing'} sketch on the ${plane.type.toUpperCase()} plane`,
+      `${options.mode === 'create' ? 'Creating' : 'Editing'} sketch on the ${plane.type.toUpperCase()} plane` +
+        ` (${projection.source ?? 'mesh'} projection: ${projection.lines.length} line(s), ${projection.points.length} point(s)` +
+        `${projection.truncated ? ', truncated' : ''})`,
     );
   }
 
@@ -5018,10 +6159,16 @@ private registerAssistantWorkspacePanel(): void {
         throw new Error('The PM node root is not a PlanegcsScript operator');
       }
       const source = root.feature.geometry.parameters?.script;
-      if (typeof source !== 'string' || !source.trim()) {
+      const text =
+        typeof source === 'string'
+          ? source
+          : source && typeof source === 'object' && !Array.isArray(source)
+            ? JSON.stringify(source)
+            : '';
+      if (!text.trim()) {
         throw new Error('The PlanegcsScript node has no embedded sketch script');
       }
-      document = parseSketchScript(source);
+      document = parseSketchScript(text);
     } catch (error) {
       const message = this.client.describeError(error);
       this.showToast(t('tree.sketchError', { message }), 'error');
@@ -5032,7 +6179,7 @@ private registerAssistantWorkspacePanel(): void {
       );
       return;
     }
-    this.openSketchEditor(document.plane, {
+    void this.openSketchEditor(document.plane, {
       mode: 'edit',
       document,
       pmNode,
@@ -5098,7 +6245,73 @@ private registerAssistantWorkspacePanel(): void {
       }
     };
     for (const root of this.tree.roots()) visit(root.id);
-    return { lines, points, truncated };
+    return { lines, points, truncated, source: 'mesh' };
+  }
+
+  /** Visible bodies with faces that should appear in the sketch reference. */
+  private collectVisibleProjectionBodyIds(excludeNodeId: string | null): string[] {
+    const ids: string[] = [];
+    const visit = (nodeId: string): void => {
+      const node = this.tree.get(nodeId);
+      if (!node) return;
+      if (node.type === 'folder') {
+        for (const child of this.tree.children(node.id)) visit(child.id);
+        return;
+      }
+      if (node.id === excludeNodeId || !this.tree.effectivelyVisible(node)) return;
+      for (const bodyId of node.bodyIds) {
+        if (node.primitiveVisible[bodyId] === false) continue;
+        const body = this.bodies.get(bodyId);
+        if (body && body.info.faceCount > 0) ids.push(bodyId);
+      }
+    };
+    for (const root of this.tree.roots()) visit(root.id);
+    return ids;
+  }
+
+  /**
+   * Project the visible bodies onto the sketch plane with SMLib's hidden-line
+   * outline, matching the engineering-drawing engine. Returns null when there
+   * is nothing to project or the worker fails, so the caller can fall back to
+   * the mesh projection.
+   */
+  private async collectSketchProjectionWithSmlib(
+    plane: SketchPlane,
+    excludeNodeId: string | null,
+  ): Promise<SketchProjection | null> {
+    const bodyIds = this.collectVisibleProjectionBodyIds(excludeNodeId);
+    if (bodyIds.length === 0) return null;
+    let data: Uint8Array;
+    try {
+      data = this.client.exportBodies(bodyIds, 'brep');
+    } catch (error) {
+      this.logPanel.debug(
+        'sketch',
+        `SMLib sketch projection skipped (BREP export failed): ${this.client.describeError(error)}`,
+      );
+      return null;
+    }
+    try {
+      const projection = await this.sketchProjectionWorker.project({
+        data,
+        plane,
+        maxSegments: 30000,
+      });
+      const visible = projection.lines.filter((line) => !line.hidden).length;
+      const hidden = projection.lines.length - visible;
+      this.logPanel.debug(
+        'sketch',
+        `SMLib outline projection: ${visible} visible / ${hidden} hidden line(s), ${projection.points.length} point(s)` +
+          `${projection.truncated ? ' (truncated)' : ''}`,
+      );
+      return projection;
+    } catch (error) {
+      this.logPanel.debug(
+        'sketch',
+        `SMLib sketch projection failed; using mesh fallback: ${this.client.describeError(error)}`,
+      );
+      return null;
+    }
   }
 
   private nextSketchNumber(): number {
@@ -5121,7 +6334,7 @@ private registerAssistantWorkspacePanel(): void {
       this.logPanel.fail('sketch', error, `Sketch node "${node.name}" could not be opened`);
       return;
     }
-    this.openSketchEditor(document.plane, { mode: 'edit', node, document });
+    void this.openSketchEditor(document.plane, { mode: 'edit', node, document });
   }
 
   /** The sketch editor's Finish action: commit through the normal node path. */
@@ -5143,7 +6356,7 @@ private registerAssistantWorkspacePanel(): void {
         }));
       }
       const parameters = root.geometry.parameters ?? {};
-      parameters.script = serializeSketchDocument(result.document);
+      parameters.script = JSON.parse(serializeSketchDocument(result.document));
       root.geometry.parameters = parameters;
       // The editor is still open; lift the mutation guard for the sync itself.
       this.sketching = false;
@@ -5183,6 +6396,7 @@ private registerAssistantWorkspacePanel(): void {
     this.sketching = false;
     this.sketchTarget = null;
     this.sketchPmTarget = null;
+    this.setTopbarSketchMode(false);
     if (this.sketchCameraPose) {
       this.viewer.setCameraPose(this.sketchCameraPose);
       this.sketchCameraPose = null;
@@ -5348,6 +6562,7 @@ private registerAssistantWorkspacePanel(): void {
         node.primitiveVisible = Object.fromEntries(created.map((id) => [id, true]));
         if (node.type === 'pm') {
           node.serviceUrl = pmService?.url ?? node.serviceUrl ?? null;
+          node.pmPrimitiveColors = this.pmPrimitiveColorMap(evaluated);
         }
         for (const bodyId of previous) this.client.remove(bodyId);
         if (type === 'pm') {
@@ -5392,6 +6607,7 @@ private registerAssistantWorkspacePanel(): void {
                   ? this.tree.createReference(name, parentId, source, created)
                   : this.tree.createGeometry(name, parentId, source, created);
         if (createdNode.type === 'pm') {
+          createdNode.pmPrimitiveColors = this.pmPrimitiveColorMap(evaluated);
           this.rememberPmResults(createdNode.id, evaluated.rawPmPrimitives);
         }
         this.tree.expandAncestors(createdNode.id);
@@ -5563,6 +6779,23 @@ private registerAssistantWorkspacePanel(): void {
       return this.registerPrimitives(evaluated.primitives);
     }
 
+    const built = await this.buildPmBodies(evaluated, task, onProgress);
+    const total = evaluated.pmPrimitives.length;
+    if (task) await task.step(true);
+    onProgress?.({ phase: 'commit', current: total, total });
+    return this.client.commitBodies(built);
+  }
+
+  /**
+   * Decode and tessellate PM primitives into detached bodies without adding
+   * them to the kernel body table. `registerEvaluatedBodies` commits them;
+   * `pm_snapshot` only mounts them in the viewer for one capture.
+   */
+  private async buildPmBodies(
+    evaluated: EvaluatedNodeScript,
+    task?: CooperativeTask,
+    onProgress?: (progress: PmEvaluationProgress) => void,
+  ): Promise<BuiltBody[]> {
     const total = evaluated.pmPrimitives.length;
     if (task) await task.yieldNow();
     const built: BuiltBody[] = [];
@@ -5584,14 +6817,27 @@ private registerAssistantWorkspacePanel(): void {
       built.push(await this.client.createBodyAsync(shape, primitive.name, checkpoint));
       onProgress?.({ phase: 'decode', current: index + 1, total, name: primitive.name });
     }
-
-    if (task) await task.step(true);
-    onProgress?.({ phase: 'commit', current: total, total });
-    return this.client.commitBodies(built);
+    return built;
   }
 
   private rememberPmResults(nodeId: string, results: PmRawPrimitive[]): void {
     this.pmRawResults.set(nodeId, [...results]);
+  }
+
+  /**
+   * Convert the service colours of the evaluated primitives into the same
+   * 0-based index map used by per-primitive user overrides. Primitives without
+   * a valid colour (or without BREP) simply have no entry and fall back to the
+   * node colour.
+   */
+  private pmPrimitiveColorMap(
+    evaluated: EvaluatedNodeScript,
+  ): Record<string, string> {
+    const colors: Record<string, string> = {};
+    evaluated.pmPrimitives.forEach((primitive, index) => {
+      if (primitive.color) colors[String(index)] = pmRgbToHex(primitive.color);
+    });
+    return colors;
   }
 
   private registerPrimitives(primitives: ScriptPrimitive[]): string[] {
@@ -5644,6 +6890,7 @@ private registerAssistantWorkspacePanel(): void {
       node.bodyIds = created;
       node.serviceUrl = service?.url ?? node.serviceUrl;
       node.primitiveVisible = Object.fromEntries(created.map((id) => [id, true]));
+      node.pmPrimitiveColors = this.pmPrimitiveColorMap(evaluated);
       for (const bodyId of previous) this.client.remove(bodyId);
       this.rememberPmResults(node.id, evaluated.rawPmPrimitives);
       if (this.selectedPrimitiveId && previous.includes(this.selectedPrimitiveId)) {
@@ -5819,6 +7066,7 @@ private registerAssistantWorkspacePanel(): void {
         const previous = [...pmNode.bodyIds];
         pmNode.bodyIds = created;
         pmNode.primitiveVisible = Object.fromEntries(created.map((id) => [id, true]));
+        pmNode.pmPrimitiveColors = this.pmPrimitiveColorMap(evaluated);
         for (const bodyId of previous) this.client.remove(bodyId);
         this.rememberPmResults(pmNode.id, evaluated.rawPmPrimitives);
         if (this.selectedPrimitiveId && previous.includes(this.selectedPrimitiveId)) {
@@ -5869,6 +7117,7 @@ private registerAssistantWorkspacePanel(): void {
       target: 'feature',
       name: node.name,
       source: JSON.stringify(node.feature, null, 2),
+      openJsonValue: (request) => this.jsonValueDialog.open(request),
       onConfirm: async ({ source }) => {
         try {
           await this.editFeatureJson(path, source);
@@ -6237,6 +7486,9 @@ private registerAssistantWorkspacePanel(): void {
   private buildPmQuickPanelBody(group: PmQuickGroup): HTMLElement {
     const root = document.createElement('div');
     root.className = 'pm-quick-sections';
+    const hasCreator = group.sections.some((section) => section.group === 'creator');
+    const hasOperator = group.sections.some((section) => section.group === 'operator');
+    root.classList.toggle('is-split', hasCreator && hasOperator);
 
     for (const section of group.sections) {
       const sectionEl = document.createElement('section');
@@ -6653,6 +7905,7 @@ private registerAssistantWorkspacePanel(): void {
         selection,
         init,
         variant: getPmSettingsMode(),
+        openJsonValue: (request) => this.jsonValueDialog.open(request),
         labels: shapeWriter
           ? { confirmKey: 'pmSettings.confirmLoaderShapes' }
           : undefined,
@@ -7023,6 +8276,8 @@ private registerAssistantWorkspacePanel(): void {
         script: '',
         color: '',
         opacity: 1,
+        primitiveColors: {},
+        pmPrimitiveColors: {},
         bodies: [],
         children,
       };
@@ -7040,6 +8295,8 @@ private registerAssistantWorkspacePanel(): void {
       script: node.script,
       color: node.color,
       opacity: node.opacity,
+      primitiveColors: { ...node.primitiveColors },
+      pmPrimitiveColors: { ...node.pmPrimitiveColors },
       bodies: bodyCopies,
       pmResults:
         node.type === 'pm'
@@ -7160,6 +8417,8 @@ private registerAssistantWorkspacePanel(): void {
     node.visible = item.visible;
     node.opacity = item.opacity;
     node.primitiveVisible = Object.fromEntries(bodyIds.map((id) => [id, true]));
+    node.primitiveColors = { ...item.primitiveColors };
+    node.pmPrimitiveColors = { ...item.pmPrimitiveColors };
     if (node.type === 'pm' && item.pmResults) {
       this.rememberPmResults(node.id, item.pmResults);
     }
@@ -7300,20 +8559,43 @@ private registerAssistantWorkspacePanel(): void {
   }
 
   private refreshBodyAppearance(): void {
+    const colorMode = getPmColorMode();
     for (const scriptNode of this.allScriptNodes()) {
-      for (const bodyId of scriptNode.bodyIds) {
-        if (!this.bodies.has(bodyId)) continue;
-        this.viewer.setBodyColor(bodyId, scriptNode.color);
+      scriptNode.bodyIds.forEach((bodyId, index) => {
+        if (!this.bodies.has(bodyId)) return;
+        this.viewer.setBodyColor(
+          bodyId,
+          this.primitiveColorFor(scriptNode, index, colorMode),
+        );
         this.viewer.setBodyOpacity(bodyId, scriptNode.opacity);
         this.viewer.setBodyVisible(
           bodyId,
           this.tree.visiblePrimitive(scriptNode, bodyId),
         );
-      }
+      });
     }
     // Visibility changes alter what Fit View frames and how far the camera may
     // zoom, so keep the adaptive range in sync.
     this.viewer.refreshRange();
+  }
+
+  /**
+   * Effective display colour of one primitive. A user override from the
+   * primitive list always wins; otherwise PM nodes follow the global colour
+   * logic (service colour or one node colour).
+   */
+  private primitiveColorFor(
+    node: ScriptNode,
+    index: number,
+    mode: PmColorMode = getPmColorMode(),
+  ): string {
+    const override = node.primitiveColors[String(index)];
+    if (override) return override;
+    if (node.type === 'pm' && mode === 'primitive') {
+      const service = node.pmPrimitiveColors[String(index)];
+      if (service) return service;
+    }
+    return node.color;
   }
 
   private allScriptNodes(): ScriptNode[] {
@@ -7770,6 +9052,7 @@ private registerAssistantWorkspacePanel(): void {
       );
       node.opacity = document.opacity;
       node.visible = document.visible;
+      node.primitiveColors = { ...(document.primitiveColors ?? {}) };
       pmIds.push(node.id);
       return node.id;
     }
@@ -7817,6 +9100,7 @@ private registerAssistantWorkspacePanel(): void {
           );
     node.opacity = document.opacity;
     node.visible = document.visible;
+    node.primitiveColors = { ...(document.primitiveColors ?? {}) };
     return node.id;
   }
 
@@ -8044,6 +9328,17 @@ private registerAssistantWorkspacePanel(): void {
     if (!node) return;
     this.beginAppearanceSession(node);
     node.color = input.value;
+    if (node.type === 'pm' && getPmColorMode() === 'primitive') {
+      // In per-primitive mode the node colour is inactive until edited. Once
+      // it is edited every current primitive adopts it; later per-row edits
+      // can still override individual primitives.
+      node.primitiveColors = Object.fromEntries(
+        node.bodyIds.map((_, index) => [String(index), input.value]),
+      );
+    } else {
+      // Node-unified mode (and every non-PM node) uses the node colour.
+      node.primitiveColors = {};
+    }
     this.refreshBodyAppearance();
     this.renderPrimitiveList();
     this.renderInspector();
@@ -8089,6 +9384,9 @@ private registerAssistantWorkspacePanel(): void {
     const row = target.closest<HTMLElement>('[data-body-id]');
     const bodyId = row?.dataset.bodyId;
     if (!bodyId) return;
+    // The colour swatch is an <input type="color">; its own input/change
+    // handlers edit the colour and must not also change the row selection.
+    if (target.closest('[data-action="primitive-color"]')) return;
     if (target.closest('[data-action="toggle-primitive"]')) {
       this.togglePrimitiveVisibility(bodyId);
       return;
@@ -8099,6 +9397,177 @@ private registerAssistantWorkspacePanel(): void {
     }
     this.selectPrimitive(bodyId, event.ctrlKey || event.metaKey);
   };
+
+  private primitiveColorTarget(event: Event): {
+    input: HTMLInputElement;
+    node: ScriptNode;
+    index: number;
+  } | null {
+    const input = (event.target as HTMLElement | null)?.closest<HTMLInputElement>(
+      'input[data-action="primitive-color"]',
+    );
+    const bodyId = input?.closest<HTMLElement>('[data-body-id]')?.dataset.bodyId;
+    if (!input || !bodyId) return null;
+    const node = this.tree.nodeForBody(bodyId);
+    if (!node) return null;
+    const index = node.bodyIds.indexOf(bodyId);
+    return index >= 0 ? { input, node, index } : null;
+  }
+
+  private onPrimitiveColorInput = (event: Event): void => {
+    if (this.isMutationBlocked()) return;
+    const target = this.primitiveColorTarget(event);
+    if (!target) return;
+    this.beginAppearanceSession(target.node);
+    target.node.primitiveColors[String(target.index)] = target.input.value;
+    this.refreshBodyAppearance();
+  };
+
+  private onPrimitiveColorCommit = (event: Event): void => {
+    if (!this.primitiveColorTarget(event)) return;
+    this.flushAppearanceSession();
+    this.renderPrimitiveList();
+  };
+
+  private onPrimitiveContextMenu = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement | null;
+    const row = target?.closest<HTMLElement>('[data-body-id]');
+    const bodyId = row?.dataset.bodyId;
+    if (!row || !bodyId || !this.bodies.has(bodyId)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!this.selectedPrimitiveIds.includes(bodyId)) {
+      this.selectPrimitive(bodyId);
+    }
+    const ids = [...this.selectedPrimitiveIds];
+    if (ids.length === 0) return;
+    const node = this.tree.getScriptNode(this.selectedNodeId);
+    const items: ContextMenuItem[] = [
+      {
+        id: 'primitive-export',
+        label: t('primitive.export'),
+        icon: 'download',
+        badge: String(ids.length),
+        action: () => this.choosePrimitiveExportFormat(ids, 'separate', node),
+      },
+      {
+        id: 'primitive-export-compound',
+        label: t('primitive.exportCompound'),
+        icon: 'box',
+        badge: String(ids.length),
+        disabled: ids.length < 2,
+        action: () => this.choosePrimitiveExportFormat(ids, 'compound', node),
+      },
+    ];
+    this.primitiveMenu.open(event.clientX, event.clientY, items, { anchor: row });
+  };
+
+  private choosePrimitiveExportFormat(
+    ids: string[],
+    mode: 'separate' | 'compound',
+    node: ScriptNode | null,
+  ): void {
+    const count = ids.length;
+    this.exportFormatDialog.open({
+      titleKey:
+        mode === 'compound'
+          ? 'primitive.exportCompoundTitle'
+          : 'primitive.exportTitle',
+      hintKey:
+        mode === 'compound'
+          ? 'primitive.exportCompoundHint'
+          : 'primitive.exportHint',
+      params: { count },
+      onChoose: (format) => {
+        if (mode === 'compound') this.exportPrimitivesCompound(ids, format, node);
+        else this.exportPrimitiveFiles(ids, format, node);
+      },
+    });
+  }
+
+  /** One download per selected primitive. */
+  private exportPrimitiveFiles(
+    ids: string[],
+    format: ExportFormat,
+    node: ScriptNode | null,
+  ): void {
+    const meta = EXPORT_META[format];
+    const used = new Set<string>();
+    let success = 0;
+    for (const bodyId of ids) {
+      const body = this.bodies.get(bodyId);
+      if (!body) continue;
+      const base = safeFileName(body.info.name || 'primitive') || 'primitive';
+      let file = `${base}.${meta.extension}`;
+      let suffix = 2;
+      while (used.has(file.toLowerCase())) {
+        file = `${base}-${suffix}.${meta.extension}`;
+        suffix += 1;
+      }
+      used.add(file.toLowerCase());
+      try {
+        const data = this.client.exportBodies([bodyId], format);
+        this.downloadBlob(data, file, meta.mime);
+        success += 1;
+        this.logPanel.info(
+          'export',
+          `Exported primitive "${body.info.name}"${node ? ` from "${node.name}"` : ''} to ${file.toUpperCase()} (${data.length} bytes)`,
+        );
+      } catch (error) {
+        this.logPanel.fail(
+          'export',
+          error,
+          `${meta.badge} export of primitive "${body.info.name}" failed`,
+        );
+        this.showToast(
+          t('toast.exportFailed', { message: this.client.describeError(error) }),
+          'error',
+        );
+      }
+    }
+    if (success > 0) {
+      if (success === 1 && ids.length === 1) {
+        const body = this.bodies.get(ids[0]);
+        const base = safeFileName(body?.info.name || 'primitive') || 'primitive';
+        this.showToast(
+          t('toast.exported', { file: `${base}.${meta.extension}` }),
+        );
+      } else {
+        this.showToast(t('toast.exportedCount', { count: success }));
+      }
+    }
+  }
+
+  /** One compound download for the whole primitive selection. */
+  private exportPrimitivesCompound(
+    ids: string[],
+    format: ExportFormat,
+    node: ScriptNode | null,
+  ): void {
+    if (ids.length < 2) return;
+    const meta = EXPORT_META[format];
+    const base = safeFileName(node?.name || 'compound') || 'compound';
+    const file = `${base}-compound.${meta.extension}`;
+    try {
+      const data = this.client.exportBodies(ids, format);
+      this.downloadBlob(data, file, meta.mime);
+      this.logPanel.info(
+        'export',
+        `Exported ${ids.length} primitive(s)${node ? ` from "${node.name}"` : ''} as one compound to ${file.toUpperCase()} (${data.length} bytes)`,
+      );
+      this.showToast(t('toast.exported', { file }));
+    } catch (error) {
+      this.logPanel.fail(
+        'export',
+        error,
+        `${meta.badge} compound export of ${ids.length} primitive(s) failed`,
+      );
+      this.showToast(
+        t('toast.exportFailed', { message: this.client.describeError(error) }),
+        'error',
+      );
+    }
+  }
 
   // ---------- pick tree ----------
 
@@ -8413,10 +9882,17 @@ private registerAssistantWorkspacePanel(): void {
     this.viewerMenu.close();
     this.updateHint();
     this.updateModeUI();
+    this.updateViewUI();
+    this.updateRenderUI();
+    this.refreshTopbarToggle();
     this.renderPanels();
     this.pmServicesPanel.refreshLanguage();
     this.renderSketchEngineSetting();
     this.renderPmSettingsMode();
+    this.renderPmColorMode();
+    this.updatePmTimeoutHint();
+    this.updateKernelMemoryHint();
+    this.updateKernelMemoryStatus();
     this.updatePmProgressUI();
     this.logPanel.refreshLanguage();
     this.viewer.setLanguage();
@@ -8435,6 +9911,9 @@ private registerAssistantWorkspacePanel(): void {
     this.sketchPlaneDialog.refreshLanguage();
     this.clipPlaneDialog.refreshLanguage();
     this.elementAppearanceDialog.refreshLanguage();
+    this.modelReferenceDialog.refreshLanguage();
+    this.drawingDialog.refreshLanguage();
+    this.exportFormatDialog.refreshLanguage();
     this.workspaceDialog.refreshLanguage();
     this.assistantSettingsPanel?.refreshLanguage();
     this.workspacePanel?.refreshLanguage();
@@ -9002,6 +10481,7 @@ private registerAssistantWorkspacePanel(): void {
       return;
     }
 
+    const colorMode = getPmColorMode();
     const availableIds = new Set(
       node.bodyIds.filter((bodyId) => this.bodies.has(bodyId)),
     );
@@ -9011,15 +10491,16 @@ private registerAssistantWorkspacePanel(): void {
     this.selectedPrimitiveId = this.selectedPrimitiveIds[0] ?? null;
 
     const rows = node.bodyIds
-      .map((bodyId) => {
+      .map((bodyId, index) => {
         const body = this.bodies.get(bodyId);
         if (!body) return '';
         const visible = this.tree.visiblePrimitive(node, bodyId);
         const active = this.selectedPrimitiveIds.includes(bodyId) ? ' is-active' : '';
         const hidden = visible ? '' : ' is-hidden-node';
+        const color = this.primitiveColorFor(node, index, colorMode);
         return `
           <div class="primitive-row${active}${hidden}" data-body-id="${bodyId}">
-            <span class="primitive-dot" style="background:${node.color}"></span>
+            <input class="tree-color primitive-color" type="color" data-action="primitive-color" data-body-id="${bodyId}" value="${color}" aria-label="${t('primitive.color')}" title="${t('primitive.color')}" />
             <span class="primitive-main">
               <span class="primitive-name">${escapeHtml(body.info.name)}</span>
               <span class="primitive-meta">${t('primitive.withFaces', {
@@ -9263,6 +10744,8 @@ private registerAssistantWorkspacePanel(): void {
     if (this.confirmDialog.isOpen) return;
     // The assistant question panel owns its keys (Escape cancels the question).
     if (this.assistantQuestionDialog.isOpen) return;
+    if (this.modelReferenceDialog.isOpen) return;
+    if (this.drawingDialog.isOpen || this.drawingPreviewDialog.isOpen) return;
     if (this.clipPlaneDialog.isOpen || this.elementAppearanceDialog.isOpen) return;
     // The result viewers are non-modal tool windows: the editor behind them
     // keeps its shortcuts, while keys pressed inside a viewer belong to it.
@@ -9434,10 +10917,341 @@ private registerAssistantWorkspacePanel(): void {
   };
 
   private onDocumentPointerDown = (event: PointerEvent): void => {
-    if (!this.isPickMenuOpen()) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest('.pick-dropdown')) return;
-    this.setPickMenuOpen(false);
+    if (this.isPickMenuOpen()) {
+      if (!target?.closest('#pick-dropdown')) this.setPickMenuOpen(false);
+    }
+    if (this.isViewMenuOpen()) {
+      if (!target?.closest('#view-dropdown')) this.setViewMenuOpen(false);
+    }
+    if (this.isRenderMenuOpen()) {
+      if (!target?.closest('#render-dropdown')) this.setRenderMenuOpen(false);
+    }
+    if (this.isOutputMenuOpen()) {
+      if (!target?.closest('#output-dropdown')) this.setOutputMenuOpen(false);
+    }
+  };
+
+  // ---------- snapshot / drawing output dropdown ----------
+
+  isOutputMenuOpen(): boolean {
+    return !this.outputMenu.hasAttribute('hidden');
+  }
+
+  private toggleOutputMenu(): void {
+    this.setOutputMenuOpen(!this.isOutputMenuOpen());
+  }
+
+  private setOutputMenuOpen(
+    open: boolean,
+    focus: 'first' | 'last' | 'none' = 'none',
+  ): void {
+    if (this.isOutputMenuOpen() === open) {
+      if (open && focus !== 'none') this.focusOutputMenuItem(focus);
+      return;
+    }
+    this.outputMenu.toggleAttribute('hidden', !open);
+    this.outputTrigger.setAttribute('aria-expanded', String(open));
+    this.outputTrigger.classList.toggle('is-open', open);
+    if (!open) {
+      if (document.activeElement && this.outputMenu.contains(document.activeElement)) {
+        this.outputTrigger.focus();
+      }
+      return;
+    }
+    if (focus !== 'none') this.focusOutputMenuItem(focus);
+  }
+
+  private outputMenuItems(): HTMLButtonElement[] {
+    return [
+      ...this.outputMenu.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitem"]:not(:disabled)',
+      ),
+    ];
+  }
+
+  private focusOutputMenuItem(focus: 'first' | 'last'): void {
+    const items = this.outputMenuItems();
+    if (items.length === 0) return;
+    (focus === 'last' ? items[items.length - 1] : items[0]).focus();
+  }
+
+  private onOutputTriggerKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setOutputMenuOpen(true, event.key === 'ArrowUp' ? 'last' : 'first');
+    } else if (event.key === 'Escape' && this.isOutputMenuOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setOutputMenuOpen(false);
+    }
+  };
+
+  private onOutputMenuKeyDown = (event: KeyboardEvent): void => {
+    const items = this.outputMenuItems();
+    if (items.length === 0) return;
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape', 'Tab'].includes(event.key)) {
+      event.stopPropagation();
+    }
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const next = (index + step + items.length) % items.length;
+      items[next].focus();
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      items[event.key === 'Home' ? 0 : items.length - 1].focus();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      this.setOutputMenuOpen(false);
+    } else if (event.key === 'Tab') {
+      this.setOutputMenuOpen(false);
+    }
+  };
+
+  // ---------- top toolbar collapse ----------
+
+  private setupTopbarToggle(): void {
+    let stored: string | null = null;
+    try {
+      stored = localStorage.getItem('mcl_web_topbar_open');
+    } catch {
+      stored = null;
+    }
+    this.applyTopbarOpen(stored !== '0');
+    this.topbarToggle.addEventListener('click', () => {
+      this.applyTopbarOpen(!this.topbarOpen);
+      try {
+        localStorage.setItem('mcl_web_topbar_open', this.topbarOpen ? '1' : '0');
+      } catch {
+        // Private mode or a full quota: collapsing still works for this session.
+      }
+    });
+  }
+
+  isTopbarOpen(): boolean {
+    return this.topbarOpen;
+  }
+
+  private applyTopbarOpen(open: boolean): void {
+    this.topbarOpen = open;
+    this.topbar.classList.toggle('is-collapsed', !open);
+    this.topbar.inert = !open;
+    this.topbar.setAttribute('aria-hidden', String(!open));
+    document.documentElement.dataset.topbar = open ? 'open' : 'closed';
+    this.topbarToggle.setAttribute('aria-expanded', String(open));
+    this.refreshTopbarToggle();
+    if (!open) {
+      this.setPickMenuOpen(false);
+      this.setViewMenuOpen(false);
+      this.setRenderMenuOpen(false);
+      this.setOutputMenuOpen(false);
+    }
+  }
+
+  private refreshTopbarToggle(): void {
+    const key: MessageKey = this.topbarOpen ? 'topbar.collapse' : 'topbar.expand';
+    this.topbarToggle.dataset.tip = t(key);
+    this.topbarToggle.setAttribute('aria-label', t(key));
+  }
+
+  /** Sketch mode reuses the top bar even when the CAD toolbar is collapsed. */
+  private setTopbarSketchMode(active: boolean): void {
+    if (active) {
+      this.topbar.inert = false;
+      this.topbar.removeAttribute('aria-hidden');
+    } else {
+      this.topbar.inert = !this.topbarOpen;
+      this.topbar.setAttribute('aria-hidden', String(!this.topbarOpen));
+    }
+  }
+
+  // ---------- standard-view dropdown ----------
+
+  isViewMenuOpen(): boolean {
+    return !this.viewMenu.hasAttribute('hidden');
+  }
+
+  private toggleViewMenu(): void {
+    this.setViewMenuOpen(!this.isViewMenuOpen());
+  }
+
+  private setViewMenuOpen(
+    open: boolean,
+    focus: 'first' | 'last' | 'none' = 'none',
+  ): void {
+    if (this.isViewMenuOpen() === open) {
+      if (open && focus !== 'none') this.focusViewMenuItem(focus);
+      return;
+    }
+    this.viewMenu.toggleAttribute('hidden', !open);
+    this.viewTrigger.setAttribute('aria-expanded', String(open));
+    this.viewTrigger.classList.toggle('is-open', open);
+    if (!open) {
+      if (
+        document.activeElement &&
+        this.viewMenu.contains(document.activeElement)
+      ) {
+        this.viewTrigger.focus();
+      }
+      return;
+    }
+    if (focus !== 'none') this.focusViewMenuItem(focus);
+  }
+
+  private focusViewMenuItem(focus: 'first' | 'last'): void {
+    const items = this.viewMenuItems();
+    const target =
+      focus === 'last'
+        ? items[items.length - 1]
+        : (items.find((item) => item.getAttribute('aria-checked') === 'true') ??
+          items[0]);
+    target?.focus();
+  }
+
+  private viewMenuItems(): HTMLButtonElement[] {
+    return [...this.viewMenu.querySelectorAll<HTMLButtonElement>('[data-view]')];
+  }
+
+  private onViewTriggerKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setViewMenuOpen(true, event.key === 'ArrowUp' ? 'last' : 'first');
+    } else if (event.key === 'Escape' && this.isViewMenuOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setViewMenuOpen(false);
+    }
+  };
+
+  private onViewMenuItemClick = (event: Event): void => {
+    const target = event.target as HTMLElement | null;
+    const button = target?.closest<HTMLButtonElement>('[data-view]');
+    if (!button) return;
+    const view = button.dataset.view as ViewName | undefined;
+    if (view && VIEW_KEYS.includes(view)) this.viewer.setView(view);
+    this.setViewMenuOpen(false);
+  };
+
+  private onViewMenuKeyDown = (event: KeyboardEvent): void => {
+    const items = this.viewMenuItems();
+    if (items.length === 0) return;
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape', 'Tab'].includes(event.key)) {
+      event.stopPropagation();
+    }
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const next = (index + step + items.length) % items.length;
+      items[next].focus();
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      items[event.key === 'Home' ? 0 : items.length - 1].focus();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      this.setViewMenuOpen(false);
+    } else if (event.key === 'Tab') {
+      this.setViewMenuOpen(false);
+    }
+  };
+
+  // ---------- display-mode dropdown ----------
+
+  isRenderMenuOpen(): boolean {
+    return !this.renderMenu.hasAttribute('hidden');
+  }
+
+  private toggleRenderMenu(): void {
+    this.setRenderMenuOpen(!this.isRenderMenuOpen());
+  }
+
+  private setRenderMenuOpen(
+    open: boolean,
+    focus: 'first' | 'last' | 'none' = 'none',
+  ): void {
+    if (this.isRenderMenuOpen() === open) {
+      if (open && focus !== 'none') this.focusRenderMenuItem(focus);
+      return;
+    }
+    this.renderMenu.toggleAttribute('hidden', !open);
+    this.renderTrigger.setAttribute('aria-expanded', String(open));
+    this.renderTrigger.classList.toggle('is-open', open);
+    if (!open) {
+      if (
+        document.activeElement &&
+        this.renderMenu.contains(document.activeElement)
+      ) {
+        this.renderTrigger.focus();
+      }
+      return;
+    }
+    if (focus !== 'none') this.focusRenderMenuItem(focus);
+  }
+
+  private focusRenderMenuItem(focus: 'first' | 'last'): void {
+    const items = this.renderMenuItems();
+    const target =
+      focus === 'last'
+        ? items[items.length - 1]
+        : (items.find((item) => item.getAttribute('aria-checked') === 'true') ??
+          items[0]);
+    target?.focus();
+  }
+
+  private renderMenuItems(): HTMLButtonElement[] {
+    return [
+      ...this.renderMenu.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitemradio"]',
+      ),
+    ];
+  }
+
+  private onRenderTriggerKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setRenderMenuOpen(true, event.key === 'ArrowUp' ? 'last' : 'first');
+    } else if (event.key === 'Escape' && this.isRenderMenuOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setRenderMenuOpen(false);
+    }
+  };
+
+  private onRenderMenuItemClick = (event: Event): void => {
+    const target = event.target as HTMLElement | null;
+    const button = target?.closest<HTMLButtonElement>('[data-render]');
+    if (!button) return;
+    const mode = button.dataset.render as RenderMode | undefined;
+    if (mode && RENDER_MODES.includes(mode)) this.setRenderMode(mode);
+    this.setRenderMenuOpen(false);
+  };
+
+  private onRenderMenuKeyDown = (event: KeyboardEvent): void => {
+    const items = this.renderMenuItems();
+    if (items.length === 0) return;
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape', 'Tab'].includes(event.key)) {
+      event.stopPropagation();
+    }
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const next = (index + step + items.length) % items.length;
+      items[next].focus();
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      items[event.key === 'Home' ? 0 : items.length - 1].focus();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      this.setRenderMenuOpen(false);
+    } else if (event.key === 'Tab') {
+      this.setRenderMenuOpen(false);
+    }
   };
 
   private onZoomWindowChange = (active: boolean): void => {
@@ -9453,7 +11267,11 @@ private registerAssistantWorkspacePanel(): void {
     for (const button of this.viewButtons) {
       const active = this.activeView !== null && button.dataset.view === this.activeView;
       button.classList.toggle('is-active', active);
+      button.setAttribute('aria-checked', String(active));
     }
+    const meta = this.activeView ? VIEW_META[this.activeView] : null;
+    this.viewModeLabel.textContent = meta ? t(meta.labelKey) : t('view.group');
+    this.viewModeIcon.innerHTML = icon(meta?.icon ?? 'iso');
   }
 
   private updateRenderUI(): void {
@@ -9462,6 +11280,10 @@ private registerAssistantWorkspacePanel(): void {
       button.classList.toggle('is-active', active);
       button.setAttribute('aria-checked', String(active));
     }
+    // The dropdown trigger mirrors the active mode's icon and label.
+    const meta = RENDER_META[this.renderMode];
+    this.renderModeLabel.textContent = t(meta.labelKey);
+    this.renderModeIcon.innerHTML = icon(meta.icon);
   }
 
   private updateGridUI(): void {
@@ -9489,11 +11311,20 @@ private registerAssistantWorkspacePanel(): void {
     this.newFolderButton.disabled = !enabled;
     this.loadWorkspaceButton.disabled = !enabled;
     this.loaderImportButton.disabled = !enabled || this.loaderImportBusy;
+    this.drawingButton.disabled = !enabled || this.drawingBusy;
   }
 
   private hideLoading(): void {
-    this.loading.classList.add('is-hidden');
-    window.setTimeout(() => this.loading.remove(), 650);
+    if (!this.loading.isConnected || this.loading.classList.contains('is-ready')) return;
+    // The engine animation hands over to the MCL wordmark before the overlay
+    // fades out, so startup ends with the system logo rather than a spinner.
+    this.loading.classList.add('is-ready');
+    this.loading.setAttribute('aria-busy', 'false');
+    this.loadingStatus.textContent = t('loading.ready');
+    window.setTimeout(() => {
+      this.loading.classList.add('is-hidden');
+      window.setTimeout(() => this.loading.remove(), 650);
+    }, 700);
   }
 
   private showLoadingError(error: unknown): void {

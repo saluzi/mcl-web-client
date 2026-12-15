@@ -23,6 +23,8 @@ export interface WorkspaceNodeDocument {
   color: string;
   opacity: number;
   visible: boolean;
+  /** Per-primitive colour overrides keyed by the 0-based primitive index. */
+  primitiveColors?: Record<string, string>;
   pmServiceUrl?: string | null;
 }
 
@@ -75,6 +77,17 @@ function clampOpacity(value: unknown): number {
     : 1;
 }
 
+function readPrimitiveColors(value: unknown): Record<string, string> {
+  if (!isRecord(value)) return {};
+  const colors: Record<string, string> = {};
+  for (const [key, color] of Object.entries(value)) {
+    if (!/^\d+$/.test(key)) continue;
+    if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color.trim())) continue;
+    colors[key] = color.trim();
+  }
+  return colors;
+}
+
 export function isWorkspaceNodeKind(value: unknown): value is WorkspaceNodeKind {
   return (
     value === 'geometry' ||
@@ -96,6 +109,9 @@ export function toWorkspaceNodeDocument(node: TreeNode): WorkspaceNodeDocument |
     color: node.color,
     opacity: node.opacity,
     visible: node.visible,
+    ...(Object.keys(node.primitiveColors).length > 0
+      ? { primitiveColors: { ...node.primitiveColors } }
+      : {}),
     ...(node.type === 'pm' ? { pmServiceUrl: node.serviceUrl } : {}),
   };
 }
@@ -136,6 +152,7 @@ export function parseWorkspaceNodeDocument(
         : '#6f8cff',
     opacity: clampOpacity(parsed.opacity),
     visible: parsed.visible !== false,
+    primitiveColors: readPrimitiveColors(parsed.primitiveColors),
     ...(parsed.kind === 'pm'
       ? {
           pmServiceUrl:
