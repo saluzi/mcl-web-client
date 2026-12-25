@@ -13,13 +13,16 @@ import {
   type WorkspaceFolderManifest,
 } from './workspace-tree';
 import {
+  createFilebrowserDirectory,
   createFilebrowserWorkspaceProvider,
+  deleteFilebrowserEntry,
   fetchFilebrowserFileBlob,
   fetchFilebrowserSession,
   isFilebrowserEnabled,
   loginFilebrowser,
   logoutFilebrowser,
   openFilebrowserUi,
+  renameFilebrowserEntry,
   uploadFilebrowserFile,
   type FilebrowserSession,
 } from '../filebrowser/client';
@@ -129,11 +132,13 @@ import {
   modelReferenceViewLabel,
   modelReferenceViewList,
   type ModelReferenceChoice,
+  type ModelReferenceDrawingSettings,
 } from '../ui/model-reference-dialog';
 import {
   WorkspaceDialog,
   type WorkspaceDialogResult,
 } from '../ui/workspace-dialog';
+import { WorkspaceReferenceDialog } from '../ui/workspace-reference-dialog';
 import {
   REFERENCE_FILE_ACCEPT,
   buildReferenceScript,
@@ -145,6 +150,45 @@ import {
   referenceMimeType,
   tryParseReferenceScript,
 } from '../cad/reference-model';
+import {
+  THREE_MODEL_FILE_ACCEPT,
+  buildThreeModelScript,
+  decodeThreeModelData,
+  loadThreeModelReference,
+  parseThreeModelScript,
+  threeModelDefaultUpAxis,
+  threeModelFormatForFile,
+  threeModelFormatLabel,
+  tryParseThreeModelScript,
+  withThreeModelAnimation,
+  type ThreeModelAnimationConfig,
+} from '../cad/three-model';
+import { decodeMcpModelFile } from '../cad/mcp-model-file';
+import {
+  VTK_MODEL_FILE_ACCEPT,
+  applyVtkModelColor,
+  applyVtkVisualization,
+  buildVtkModelScript,
+  decodeVtkModelData,
+  getVtkModelInfo,
+  loadVtkModelReference,
+  normalizeVtkVisualizationConfig,
+  parseVtkModelScript,
+  tryParseVtkModelScript,
+  vtkModelFormatForFile,
+  vtkModelFormatLabel,
+  vtkModelDefaultUpAxis,
+  withVtkModelMeshMode,
+  withVtkModelVisualization,
+  type VtkMeshMode,
+  type VtkModelFormat,
+} from '../cad/vtk-model';
+import type { VtkVisualizationConfig } from '../cad/vtk-coloring';
+import {
+  VtkVisualizationPanel,
+  type VtkVisualizationTarget,
+} from '../ui/vtk-visualization-panel';
+import { decodeMcpVtkModelFile } from '../cad/mcp-vtk-file';
 import { getPmServicePath } from '../cad/pm-http';
 import {
   getPmColorMode,
@@ -224,6 +268,14 @@ import {
   type AssistantQuestionAnswer,
   type AssistantQuestionRequest,
 } from '../ui/assistant/questions';
+import { AssistantPermissionDialog } from '../ui/assistant/permission-dialog';
+import {
+  cancelAssistantPermission,
+  fetchAssistantPermissions,
+  submitAssistantPermissionDecision,
+  type AssistantPermissionDecision,
+  type AssistantPermissionRequest,
+} from '../ui/assistant/permissions';
 import {
   WorkspacePanel,
   type WorkspacePmArtifact,
@@ -243,6 +295,7 @@ import type {
   AssistantPanelHandle,
   AssistantRuntimeState,
   AssistantUiEvent,
+  WorkspaceReferenceSelection,
 } from '../ui/assistant/types';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
@@ -281,6 +334,12 @@ import {
   ResultViewerRegistry,
   type ViewableResult,
 } from '../ui/result-viewer-registry';
+import { ResultExtractorRegistry } from '../ui/result-extractor-registry';
+import {
+  VTK_RESULT_DOMAIN_TYPES,
+  VTK_VIEWER_DOMAIN_ID,
+  createVtkResultExtractor,
+} from '../cad/vtk-result-extractor';
 import {
   getVtkViewerEnabled,
   setVtkViewerEnabled,
@@ -328,6 +387,12 @@ import {
 } from '../viewer/viewer-settings';
 import { pickKey, type PickMode, type PickResult } from '../viewer/pick-types';
 import { Viewer as ViewerClass } from '../viewer/Viewer';
+import {
+  createThreeReferenceScene,
+  type ThreeReferenceAnimationState,
+  type ThreeReferenceScene,
+  type ThreeReferenceSceneStats,
+} from '../viewer/three-reference-scene';
 import { CooperativeTask } from './cooperative-task';
 import {
   TREE_STORAGE_KEY,
@@ -335,13 +400,28 @@ import {
   parseStoredTreeState,
   storedTreeToSnapshot,
 } from './tree-storage';
+import { decodeScenePackage, encodeScenePackage } from './scene-package';
 import { History, type HistoryState } from './history';
 import {
   McpBridge,
   type McpNodeResult,
+  type McpNodeTargetOptions,
   type McpPmScriptResult,
   type McpPmSnapshotOptions,
   type McpPmSnapshotResult,
+  type McpRefModelOptions,
+  type McpRefModelResult,
+  type McpRunOptions,
+  type McpThreeSceneOptions,
+  type McpThreeSceneResult,
+  type McpVtkModelOptions,
+  type McpVtkModelResult,
+  type McpTreeDeleteResult,
+  type McpTreeNodeInfo,
+  type McpTreeNodeUpdate,
+  type McpTreeMoveResult,
+  type McpTreeStructureNode,
+  type McpTreeStructureResult,
 } from './mcp-bridge';
 import {
   TreeModel,
@@ -350,11 +430,18 @@ import {
   type ReferenceNode,
   type ScriptNode,
   type SketchNode,
+  type ThreeModelNode,
+  type VtkModelNode,
   type TreeSnapshot,
   type TreeNode,
 } from './tree';
 
 const VIEW_KEYS: ViewName[] = ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom'];
+/**
+ * Row-major 2×2 snapshot order: front (top-left), left (top-right),
+ * top (bottom-left) and isometric (bottom-right).
+ */
+const QUAD_VIEW_ORDER: ViewName[] = ['front', 'left', 'top', 'iso'];
 const VIEW_META: Record<ViewName, { labelKey: MessageKey; icon: string }> = {
   iso: { labelKey: 'view.iso', icon: 'iso' },
   front: { labelKey: 'view.front', icon: 'viewFront' },
@@ -446,6 +533,71 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
       else reject(new Error('The browser could not encode the snapshot PNG'));
     }, 'image/png');
   });
+}
+
+/**
+ * Rasterize an engineering-drawing SVG to a white-background PNG Blob. The
+ * longest side is scaled to 2000 px so fine drawing lines remain legible.
+ */
+async function svgToPngBlob(svg: string): Promise<Blob> {
+  const documentSvg = new DOMParser().parseFromString(svg, 'image/svg+xml');
+  if (documentSvg.querySelector('parsererror')) {
+    throw new Error('The engineering drawing SVG could not be parsed');
+  }
+  const root = documentSvg.documentElement;
+  const viewBox = (root.getAttribute('viewBox') ?? '')
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  let width = 1000;
+  let height = 1000;
+  if (
+    viewBox.length === 4 &&
+    viewBox.every((value) => Number.isFinite(value)) &&
+    viewBox[2] > 0 &&
+    viewBox[3] > 0
+  ) {
+    width = viewBox[2];
+    height = viewBox[3];
+  } else {
+    const parsedWidth = Number.parseFloat(root.getAttribute('width') ?? '');
+    const parsedHeight = Number.parseFloat(root.getAttribute('height') ?? '');
+    if (parsedWidth > 0 && parsedHeight > 0) {
+      width = parsedWidth;
+      height = parsedHeight;
+    }
+  }
+  const maxDimension = 2000;
+  const scale = maxDimension / Math.max(width, height, 1e-6);
+  const pixelWidth = Math.max(1, Math.round(width * scale));
+  const pixelHeight = Math.max(1, Math.round(height * scale));
+  root.setAttribute('width', String(pixelWidth));
+  root.setAttribute('height', String(pixelHeight));
+  root.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  const xml = new XMLSerializer().serializeToString(documentSvg);
+  const url = URL.createObjectURL(
+    new Blob([xml], { type: 'image/svg+xml;charset=utf-8' }),
+  );
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () =>
+        reject(new Error('The engineering drawing SVG could not be rasterized'));
+      element.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('The browser could not create a 2D canvas');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, pixelWidth, pixelHeight);
+    context.drawImage(image, 0, 0, pixelWidth, pixelHeight);
+    return await canvasToPngBlob(canvas);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 function loadDataUrlImage(source: string): Promise<HTMLImageElement> {
@@ -560,6 +712,8 @@ interface EvaluatedNodeScript {
   rawPmPrimitives: PmRawPrimitive[];
   /** Full PM service response for this evaluation (PM nodes only). */
   pmResult: PmEvaluateResult | null;
+  /** ThreeScene nodes only: the migrated reference group awaiting commit. */
+  threeScene?: ThreeReferenceScene;
 }
 
 type PmEvaluationPhase = 'request' | 'decode' | 'commit';
@@ -633,6 +787,9 @@ interface ClipboardNode {
   pmResults?: PmRawPrimitive[];
   /** PM nodes keep their owning service through copy/cut/paste. */
   serviceUrl?: string | null;
+  /** ThreeScene nodes keep their transform through copy/cut/paste. */
+  threeScale?: number;
+  threeUpAxis?: 'y' | 'z';
   children: ClipboardNode[];
 }
 
@@ -703,6 +860,10 @@ export interface PmSkillsDeploymentState {
   reason: string | null;
   /** Selected workspace (empty = root) or the bridge's workspace name. */
   workspace: string | null;
+  /** Backend whose skills directory was targeted (dsh -> .dsh/skills, claude -> .claude/skills). */
+  backend: string | null;
+  /** Relative skills directory reported by the bridge (e.g. ".dsh/skills"). */
+  directory: string | null;
   services: number;
   skills: number;
   counts: AssistantSkillDeployCounts | null;
@@ -788,8 +949,22 @@ export class App {
       closeJsonValue: () => this.jsonValueDialog.close(),
     },
   );
+  private readonly vtkVisualizationPanel = new VtkVisualizationPanel(
+    requireElement<HTMLElement>('#vtk-visualization-panel'),
+    {
+      onConfigChange: (nodeId, config) =>
+        this.applyVtkVisualizationConfig(nodeId, config),
+      onMeshModeChange: (nodeId, meshMode) =>
+        this.applyVtkModelMeshMode(nodeId, meshMode),
+      onToast: (message, kind) =>
+        this.showToast(message, kind === 'error' ? 'error' : 'info'),
+      onLog: (message, level = 'info') =>
+        this.logPanel.add(level, 'vtk', message),
+    },
+  );
   private readonly vtkViewer = new VtkViewer();
   private readonly resultViewers = new ResultViewerRegistry();
+  private readonly resultExtractors = new ResultExtractorRegistry();
   private readonly featureMenuItems: FeatureContextMenuItem[] = [];
   private readonly viewerMenuItems: ViewerContextMenuItem[] = [];
   private readonly pmResultHost = requireElement<HTMLElement>('#pm-result-list');
@@ -880,7 +1055,14 @@ export class App {
   private readonly uploadInput = requireElement<HTMLInputElement>('#upload-source');
   private readonly uploadReferenceInput =
     requireElement<HTMLInputElement>('#upload-reference');
+  private readonly uploadThreeSceneInput =
+    requireElement<HTMLInputElement>('#upload-three-scene');
+  private readonly uploadThreeModelInput =
+    requireElement<HTMLInputElement>('#upload-three-model');
+  private readonly uploadVtkModelInput =
+    requireElement<HTMLInputElement>('#upload-vtk-model');
   private readonly pmTreeInput = requireElement<HTMLInputElement>('#pm-tree-import');
+  private readonly uploadSceneInput = requireElement<HTMLInputElement>('#upload-scene');
   private readonly pmTimeoutInput = requireElement<HTMLInputElement>('#pm-timeout-seconds');
   private readonly pmTimeoutHint = requireElement<HTMLElement>('#pm-timeout-hint');
   private readonly savePmTimeoutButton =
@@ -1045,8 +1227,19 @@ export class App {
   private loaderImportBusy = false;
   /** Reference node waiting for a replacement file, or null for a new import. */
   private pendingReferenceNodeId: string | null = null;
+  /** ThreeModel node waiting for a replacement model file. */
+  private pendingThreeModelNodeId: string | null = null;
+  /** VtkModel node waiting for a replacement VTK file. */
+  private pendingVtkModelNodeId: string | null = null;
+  /** Async model loads in flight, keyed by node id. */
+  private readonly pendingThreeModelLoads = new Map<
+    string,
+    { token: number; source: string }
+  >();
+  private threeModelLoadSequence = 0;
   /** True while a PM-tree archive is decoded and mounted. */
   private pmTreeImportBusy = false;
+  private sceneImportBusy = false;
   /** Active cooperative PM evaluation; also blocks conflicting mutations. */
   private pmEvaluation: PmEvaluationState | null = null;
 
@@ -1069,7 +1262,9 @@ export class App {
   private assistantWidenedDock = false;
   private assistantSetupDone = false;
   private readonly assistantQuestionDialog = new AssistantQuestionDialog();
+  private readonly assistantPermissionDialog = new AssistantPermissionDialog();
   private readonly modelReferenceDialog = new ModelReferenceDialog();
+  private readonly workspaceReferenceDialog = new WorkspaceReferenceDialog();
   private readonly drawingDialog = new DrawingDialog();
   private readonly drawingPreviewDialog = new DrawingPreviewDialog();
   private readonly drawingWorker = new DrawingWorkerClient();
@@ -1078,6 +1273,10 @@ export class App {
   private assistantQuestionPolling = false;
   private assistantActiveQuestion: string | null = null;
   private readonly dismissedAssistantQuestions = new Set<string>();
+  private assistantPermissionTimer: ReturnType<typeof setTimeout> | null = null;
+  private assistantPermissionPolling = false;
+  private assistantActivePermission: string | null = null;
+  private readonly dismissedAssistantPermissions = new Set<string>();
   private pmSkillDeployTimer: ReturnType<typeof setTimeout> | null = null;
   private pmSkillDeployRunning = false;
   private pmSkillDeployPending = false;
@@ -1087,6 +1286,8 @@ export class App {
     busy: false,
     reason: null,
     workspace: null,
+    backend: null,
+    directory: null,
     services: 0,
     skills: 0,
     counts: null,
@@ -1118,6 +1319,11 @@ export class App {
     this.menubar = new MenuBar(requireElement<HTMLElement>('#menubar'));
     this.setupFileMenu();
     this.syncVtkViewerBinding();
+    this.resultExtractors.register(
+      createVtkResultExtractor(),
+      VTK_VIEWER_DOMAIN_ID,
+      VTK_RESULT_DOMAIN_TYPES,
+    );
     subscribePmIcons(() => {
       this.renderTree();
       this.renderInspector();
@@ -1132,6 +1338,7 @@ export class App {
       {
         onHover: this.onHover,
         onSelect: this.onSelect,
+        onReferenceSelect: this.onReferenceSelect,
         onViewChange: this.onViewChange,
         onContextMenu: this.onViewerContextMenu,
         onZoomWindowChange: this.onZoomWindowChange,
@@ -1222,12 +1429,25 @@ export class App {
       runPmScript: (script, options) => this.runPmScriptFromMcp(script, options),
       snapshotPmScript: (script, options) =>
         this.snapshotPmScriptFromMcp(script, options),
-      loadReferenceFile: (name, content) =>
-        this.loadReferenceFileFromMcp(name, content),
-      runOcctScript: (name, script) =>
-        this.runGeometryScriptFromMcp('run_occt_script', name, script),
-      runSmlibScript: (name, script) =>
-        this.runGeometryScriptFromMcp('run_smlib_script', name, script),
+      loadReferenceFile: (name, content, options) =>
+        this.loadReferenceFileFromMcp(name, content, options),
+      loadRefModel: (name, content, options) =>
+        this.loadRefModelFromMcp(name, content, options),
+      loadThreeScene: (script, options) =>
+        this.loadThreeSceneFromMcp(script, options),
+      loadVtkModel: (name, content, options) =>
+        this.loadVtkModelFromMcp(name, content, options),
+      runOcctScript: (name, script, options) =>
+        this.runGeometryScriptFromMcp('run_occt_script', name, script, options),
+      runSmlibScript: (name, script, options) =>
+        this.runGeometryScriptFromMcp('run_smlib_script', name, script, options),
+      getTreeStructure: async () => this.getTreeStructureFromMcp(),
+      createTreeFolder: async (name, parentId) =>
+        this.createTreeFolderFromMcp(name, parentId),
+      updateTreeNode: async (update) => this.updateTreeNodeFromMcp(update),
+      deleteTreeNodes: async (nodeIds) => this.deleteTreeNodesFromMcp(nodeIds),
+      moveTreeNode: async (nodeId, parentId) =>
+        this.moveTreeNodeFromMcp(nodeId, parentId),
       onLog: (message, level = 'info') => this.logPanel.add(level, 'mcp', message),
     });
     this.mcpBridge.connect();
@@ -1241,7 +1461,7 @@ export class App {
    */
   private async runPmScriptFromMcp(
     script: string,
-    options: { highlight?: boolean } = {},
+    options: McpRunOptions = {},
   ): Promise<McpPmScriptResult> {
     let parsed: unknown;
     try {
@@ -1260,23 +1480,31 @@ export class App {
         'The CAD application is busy (an editor is open or a PM evaluation is running); retry when it is idle.',
       );
     }
+    const target = this.resolveMcpNodeTarget(options.nodeId, 'pm');
+    const parentId = target ? target.parentId : this.resolveMcpParentId(options.parentId);
     const normalized = normalizePmScriptSource(script);
     if (normalized.converted) {
       this.logPanel.info('mcp', 'Converted a lite PM document into a FeatureCollection');
     }
     const document = normalized.document ?? (parsed as Record<string, unknown>);
     const rawName = document.name;
-    const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : t('mcp.nodeName');
+    const name =
+      typeof rawName === 'string' && rawName.trim()
+        ? rawName.trim()
+        : (target?.name ?? t('mcp.nodeName'));
     const evaluated = await this.commitScriptNode(
-      null,
+      target,
       'pm',
       name,
       normalized.source,
-      null,
+      parentId,
+      undefined,
+      { forceEvaluate: true },
     );
     if (!evaluated?.pmResult) {
-      throw new Error('The PM service response was not available after creating the node.');
+      throw new Error('The PM service response was not available after evaluating the node.');
     }
+    if (target) this.selectMcpTreeNode(target.id);
     const selected = this.getSelectedNode();
     const nodeId = selected && selected.type !== 'folder' ? selected.id : '';
     const bodyCount = selected && selected.type !== 'folder' ? selected.bodyIds.length : 0;
@@ -1287,7 +1515,10 @@ export class App {
         `Highlighted PM node "${name}"; all other script nodes were hidden`,
       );
     }
-    this.logPanel.info('mcp', `Created PM node "${name}" (${bodyCount} bodies) from run_pm_script`);
+    this.logPanel.info(
+      'mcp',
+      `${target ? 'Updated' : 'Created'} PM node "${name}" (${bodyCount} bodies) from run_pm_script`,
+    );
     return {
       nodeId,
       name,
@@ -1337,7 +1568,7 @@ export class App {
     if (snapshots) {
       const requestedViews =
         layout === 'quad'
-          ? ['front', 'top', 'left', 'iso']
+          ? QUAD_VIEW_ORDER
           : options.views && options.views.length > 0
             ? options.views
             : ['iso'];
@@ -1590,6 +1821,1014 @@ export class App {
     };
   }
 
+  private assertMcpReadyForRead(): void {
+    if (!this.ready) {
+      throw new Error('The CAD application is still loading; retry in a moment.');
+    }
+  }
+
+  /** Resolve an MCP `parent_id` to an existing folder id (null = root). */
+  private resolveMcpParentId(parentId: string | null | undefined): string | null {
+    if (parentId === undefined || parentId === null) return null;
+    const parent = this.tree.get(parentId);
+    if (!parent) {
+      throw new Error(`Parent folder "${parentId}" was not found.`);
+    }
+    if (parent.type !== 'folder') {
+      throw new Error(`Parent node "${parentId}" is not a folder.`);
+    }
+    return parent.id;
+  }
+
+  /** Resolve an MCP `node_id` update target and verify its node type. */
+  private resolveMcpNodeTarget(
+    nodeId: string | null | undefined,
+    expectedType: ScriptNode['type'],
+  ): ScriptNode | null {
+    if (!nodeId) return null;
+    const node = this.tree.get(nodeId);
+    if (!node) {
+      throw new Error(`Tree node "${nodeId}" was not found.`);
+    }
+    if (node.type === 'folder') {
+      throw new Error(`Tree node "${nodeId}" is a folder, not a ${expectedType} node.`);
+    }
+    if (node.type !== expectedType) {
+      throw new Error(
+        `Tree node "${nodeId}" is a ${node.type} node, not a ${expectedType} node.`,
+      );
+    }
+    return node;
+  }
+
+  /** Select and reveal a node created or updated through an MCP tool. */
+  private selectMcpTreeNode(nodeId: string): void {
+    if (!this.tree.get(nodeId)) return;
+    this.tree.expandAncestors(nodeId);
+    this.applyNodeSelection([nodeId]);
+    this.clearSubSelections();
+    this.renderPanels();
+  }
+
+  private mcpTreeNodeInfo(node: TreeNode, changed?: string[]): McpTreeNodeInfo {
+    return {
+      nodeId: node.id,
+      name: node.name,
+      type: node.type,
+      parentId: node.parentId,
+      visible: node.visible,
+      ...(node.type === 'folder'
+        ? { expanded: node.expanded }
+        : { color: node.color, opacity: node.opacity }),
+      ...(changed ? { changed } : {}),
+    };
+  }
+
+  private normalizeMcpColor(value: string): string {
+    const text = value.trim();
+    const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(text);
+    if (short) {
+      return `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}`.toLowerCase();
+    }
+    if (/^#[0-9a-f]{6}$/i.test(text)) return text.toLowerCase();
+    throw new Error(`Invalid colour "${value}". Use a #RRGGBB or #RGB hex colour.`);
+  }
+
+  /**
+   * `get_tree_structure`: expose only the geometry-tree hierarchy metadata
+   * (ids, types, names, visibility/expanded flags and children). Scripts,
+   * files, colours, body ids and other node contents are deliberately omitted.
+   */
+  private getTreeStructureFromMcp(): McpTreeStructureResult {
+    this.assertMcpReadyForRead();
+    const build = (node: TreeNode): McpTreeStructureNode => ({
+      id: node.id,
+      type: node.type,
+      name: node.name,
+      parentId: node.parentId,
+      visible: node.visible,
+      ...(node.type === 'folder' ? { expanded: node.expanded } : {}),
+      children:
+        node.type === 'folder'
+          ? this.tree.children(node.id).map(build)
+          : [],
+    });
+    const roots = this.tree.roots().map(build);
+    const scriptNodeCount = this.allScriptNodes().length;
+    return {
+      isEmpty: this.tree.size === 0,
+      roots,
+      totalNodes: this.tree.size,
+      folderCount: this.tree.size - scriptNodeCount,
+      scriptNodeCount,
+      selectedNodeIds: [...this.selectedNodeIds],
+    };
+  }
+
+  /** `create_tree_folder`: create a folder under `parent_id` (or the root). */
+  private createTreeFolderFromMcp(
+    name: string,
+    parentId: string | null,
+  ): McpTreeNodeInfo {
+    this.assertMcpCanMutate();
+    const folderName = typeof name === 'string' ? name.trim() : '';
+    if (!folderName) throw new Error('The folder name is empty.');
+    const parent = this.resolveMcpParentId(parentId);
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    const folder = this.tree.createFolder(folderName, parent);
+    this.folderCounter += 1;
+    this.tree.expandAncestors(folder.id);
+    this.applyNodeSelection([folder.id]);
+    this.clearSubSelections();
+    this.renderPanels();
+    this.commitHistory(before);
+    this.showToast(t('toast.folderCreatedName', { name: folder.name }));
+    this.logPanel.info(
+      'mcp',
+      `Created folder "${folder.name}" (${folder.id}) from create_tree_folder`,
+    );
+    return this.mcpTreeNodeInfo(folder);
+  }
+
+  /** `update_tree_node`: rename, restyle or toggle visibility/folder state. */
+  private updateTreeNodeFromMcp(update: McpTreeNodeUpdate): McpTreeNodeInfo {
+    this.assertMcpCanMutate();
+    const node = this.tree.get(update.nodeId);
+    if (!node) {
+      throw new Error(`Tree node "${update.nodeId}" was not found.`);
+    }
+    if (
+      update.name === undefined &&
+      update.color === undefined &&
+      update.opacity === undefined &&
+      update.visible === undefined &&
+      update.expanded === undefined
+    ) {
+      throw new Error(
+        'Provide at least one of name, color, opacity, visible or expanded.',
+      );
+    }
+    let name: string | undefined;
+    if (update.name !== undefined) {
+      name = update.name.trim();
+      if (!name) throw new Error('The node name is empty.');
+    }
+    let color: string | undefined;
+    if (update.color !== undefined) {
+      if (node.type === 'folder') {
+        throw new Error('Folders do not have a colour.');
+      }
+      color = this.normalizeMcpColor(update.color);
+    }
+    let opacity: number | undefined;
+    if (update.opacity !== undefined) {
+      if (node.type === 'folder') {
+        throw new Error('Folders do not have an opacity.');
+      }
+      if (!Number.isFinite(update.opacity) || update.opacity < 0 || update.opacity > 1) {
+        throw new Error('opacity must be a number between 0 and 1.');
+      }
+      opacity = update.opacity;
+    }
+    if (update.expanded !== undefined && node.type !== 'folder') {
+      throw new Error('Only folders have an expanded state.');
+    }
+
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    const changed: string[] = [];
+    if (name !== undefined && name !== node.name) {
+      node.name = name;
+      changed.push('name');
+    }
+    if (color !== undefined && node.type !== 'folder' && color !== node.color) {
+      node.color = color;
+      if (node.type === 'pm' && getPmColorMode() === 'primitive') {
+        node.primitiveColors = Object.fromEntries(
+          node.bodyIds.map((_, index) => [String(index), color!]),
+        );
+      } else {
+        node.primitiveColors = {};
+      }
+      changed.push('color');
+    }
+    if (opacity !== undefined && node.type !== 'folder' && opacity !== node.opacity) {
+      node.opacity = opacity;
+      changed.push('opacity');
+    }
+    if (update.visible !== undefined && update.visible !== node.visible) {
+      node.visible = update.visible;
+      changed.push('visible');
+    }
+    if (
+      update.expanded !== undefined &&
+      node.type === 'folder' &&
+      update.expanded !== node.expanded
+    ) {
+      node.expanded = update.expanded;
+      changed.push('expanded');
+    }
+    if (changed.length > 0) {
+      this.refreshBodyAppearance();
+      this.renderPanels();
+      this.commitHistory(before);
+      this.logPanel.info(
+        'mcp',
+        `Updated tree node "${node.name}" (${node.id}): ${changed.join(', ')}`,
+      );
+    } else {
+      this.renderPanels();
+    }
+    return this.mcpTreeNodeInfo(node, changed);
+  }
+
+  /** `delete_tree_nodes`: recursively delete one or more nodes/folders. */
+  private deleteTreeNodesFromMcp(nodeIds: string[]): McpTreeDeleteResult {
+    this.assertMcpCanMutate();
+    const unique = [...new Set(nodeIds.map((id) => id.trim()).filter(Boolean))];
+    if (unique.length === 0) throw new Error('No node ids were provided.');
+    for (const id of unique) {
+      if (!this.tree.get(id)) throw new Error(`Tree node "${id}" was not found.`);
+    }
+    const targets = this.topLevelNodeIds(unique);
+    const deleted: Array<{ id: string; name: string; type: string }> = [];
+    const visit = (id: string): void => {
+      const node = this.tree.get(id);
+      if (!node) return;
+      deleted.push({ id: node.id, name: node.name, type: node.type });
+      if (node.type === 'folder') {
+        for (const child of this.tree.children(node.id)) visit(child.id);
+      }
+    };
+    for (const id of targets) visit(id);
+    this.deleteNodes(targets, 'toast.nodesDeleted');
+    this.logPanel.info(
+      'mcp',
+      `Deleted ${deleted.length} tree node(s) from delete_tree_nodes`,
+    );
+    return { deleted, deletedCount: deleted.length };
+  }
+
+  /** `move_tree_node`: reparent a node under a folder (or the tree root). */
+  private moveTreeNodeFromMcp(
+    nodeId: string,
+    parentId: string | null,
+  ): McpTreeMoveResult {
+    this.assertMcpCanMutate();
+    const node = this.tree.get(nodeId);
+    if (!node) throw new Error(`Tree node "${nodeId}" was not found.`);
+    const parent = this.resolveMcpParentId(parentId);
+    if (parent !== null) {
+      let cursor: TreeNode | null = this.tree.get(parent);
+      while (cursor) {
+        if (cursor.id === node.id) {
+          throw new Error('A folder cannot be moved into itself or one of its descendants.');
+        }
+        cursor = cursor.parentId ? this.tree.get(cursor.parentId) : null;
+      }
+    }
+    if (node.parentId === parent) {
+      return { nodeId: node.id, parentId: node.parentId, moved: false };
+    }
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    const moved = this.tree.move(node.id, parent);
+    if (moved) {
+      this.tree.expandAncestors(node.id);
+      this.renderPanels();
+      this.commitHistory(before);
+      const targetName =
+        parent === null
+          ? 'the tree root'
+          : `folder "${this.tree.get(parent)?.name ?? parent}"`;
+      this.logPanel.info(
+        'mcp',
+        `Moved tree node "${node.name}" (${node.id}) into ${targetName}`,
+      );
+    }
+    return { nodeId: node.id, parentId: node.parentId, moved };
+  }
+
+  /**
+   * Capture the requested views of the currently visible scene (CAD bodies
+   * plus attached reference scenes) for an MCP reference-node tool.
+   */
+  private async captureMcpReferenceSnapshots(
+    base: string,
+    layout: 'views' | 'quad',
+    views: ViewName[],
+    size: number,
+    warnings: string[],
+  ): Promise<McpPmSnapshotResult['images']> {
+    const targets = this.visibleSceneSnapshotTargets();
+    const colors = this.snapshotColors();
+    const captures = this.viewer.captureModelViews({
+      bodyIds: targets.bodyIds,
+      referenceSceneIds: targets.referenceSceneIds,
+      views: views.map((view) => ({ view, label: view })),
+      size,
+      background: colors.background,
+      labelColor: colors.label,
+      showLabels: false,
+      sharedScale: layout === 'quad',
+    });
+    if (!captures || captures.length === 0) {
+      warnings.push('The loaded scene has no visible geometry to render in a snapshot.');
+      return [];
+    }
+    const prefix = 'data:image/png;base64,';
+    if (layout === 'quad') {
+      if (
+        captures.slice(0, 4).some((capture) => !capture.dataUrl.startsWith(prefix))
+      ) {
+        throw new Error('The browser did not produce PNG snapshot data.');
+      }
+      const grid = await composeSnapshotGrid(
+        captures.slice(0, 4).map((capture) => capture.dataUrl),
+        size,
+        colors.background,
+      );
+      const dataUrl = grid.toDataURL('image/png');
+      if (!dataUrl.startsWith(prefix)) {
+        throw new Error('The browser did not produce the quad snapshot PNG.');
+      }
+      return [
+        {
+          view: 'quad',
+          name: `${base}-quad.png`,
+          mimeType: 'image/png' as const,
+          width: grid.width,
+          height: grid.height,
+          data: dataUrl.slice(prefix.length),
+        },
+      ];
+    }
+    return captures.map((capture) => {
+      if (!capture.dataUrl.startsWith(prefix)) {
+        throw new Error('The browser did not produce PNG snapshot data.');
+      }
+      return {
+        view: capture.view,
+        name: `${base}-${capture.view}.png`,
+        mimeType: 'image/png' as const,
+        width: size,
+        height: size,
+        data: capture.dataUrl.slice(prefix.length),
+      };
+    });
+  }
+
+  /**
+   * Create a ThreeScene reference node from an MCP `load_three_scene` call.
+   * The node stores the supplied `createScene()` script verbatim, renders its
+   * migrated THREE.Group in the shared Viewer scene and stays outside the OCCT
+   * body table. The optional snapshot images capture the resulting visible
+   * scene so the caller can inspect and iterate on the generated scene.
+   */
+  private async loadThreeSceneFromMcp(
+    script: string,
+    options: McpThreeSceneOptions = {},
+  ): Promise<McpThreeSceneResult> {
+    this.assertMcpCanMutate();
+    if (typeof script !== 'string' || !script.trim()) {
+      throw new Error('The scene script is empty.');
+    }
+    const target = this.resolveMcpNodeTarget(options.nodeId, 'three-scene');
+    const parentId = target ? target.parentId : this.resolveMcpParentId(options.parentId);
+    const scale = options.scale ?? 1;
+    if (!Number.isFinite(scale) || scale <= 0) {
+      throw new Error('scale must be a positive finite number.');
+    }
+    const upAxis: 'y' | 'z' = options.upAxis === 'z' ? 'z' : 'y';
+    const name = options.name?.trim() || target?.name || t('mcp.threeSceneName');
+    const snapshots = options.snapshots !== false;
+    const layout = options.layout === 'quad' ? 'quad' : 'views';
+    const views: ViewName[] = [];
+    if (snapshots) {
+      const requested =
+        layout === 'quad'
+          ? QUAD_VIEW_ORDER
+          : options.views && options.views.length > 0
+            ? options.views
+            : ['iso'];
+      for (const view of requested) {
+        if (!VIEW_KEYS.includes(view as ViewName)) {
+          throw new Error(
+            `Unsupported snapshot view "${view}". Use ${VIEW_KEYS.join(', ')}.`,
+          );
+        }
+        if (!views.includes(view as ViewName)) views.push(view as ViewName);
+      }
+    }
+    const requestedSize = Math.round(options.size ?? 1024);
+    const size = Math.min(
+      2048,
+      Math.max(256, Number.isFinite(requestedSize) ? requestedSize : 1024),
+    );
+
+    await this.commitScriptNode(
+      target,
+      'three-scene',
+      name,
+      script,
+      parentId,
+      undefined,
+      {
+        threeScale: scale,
+        threeUpAxis: upAxis,
+      },
+    );
+    if (target) this.selectMcpTreeNode(target.id);
+    const selected = this.getSelectedNode();
+    const nodeId =
+      target?.id ?? (selected && selected.type === 'three-scene' ? selected.id : '');
+    const reference = nodeId ? this.viewer.getReferenceScene(nodeId) : null;
+    const stats = reference?.stats ?? this.viewer.getReferenceScene()?.stats;
+    if (!stats) {
+      throw new Error('The ThreeScene connection could not be created.');
+    }
+    const warnings = [...stats.warnings];
+    for (const warning of warnings) this.logPanel.warn('mcp', warning);
+    this.viewer.fit(true);
+
+    let images: McpPmSnapshotResult['images'] = [];
+    if (snapshots) {
+      const base =
+        safeFileName(options.name?.trim() || name || 'three-scene')
+          .replace(/\.(png|js)$/i, '')
+          .trim() || 'three-scene';
+      images = await this.captureMcpReferenceSnapshots(
+        base,
+        layout,
+        views,
+        size,
+        warnings,
+      );
+    }
+
+    this.logPanel.info(
+      'mcp',
+      `${target ? 'Updated' : 'Created'} ThreeScene reference node "${name}" (${stats.objectCount} object(s), ` +
+        `${stats.meshCount} mesh(es), ${stats.lightCount} light(s), scale ${scale}, up axis ${upAxis}, ` +
+        `${images.length} snapshot image(s))`,
+    );
+    this.showToast(
+      t('toast.threeSceneLoaded', {
+        meshes: stats.meshCount,
+        lights: stats.lightCount,
+      }),
+    );
+    return {
+      loaded: true,
+      nodeId,
+      name,
+      objectCount: stats.objectCount,
+      meshCount: stats.meshCount,
+      lightCount: stats.lightCount,
+      ignoredCameraCount: stats.ignoredCameraCount,
+      ignoredBackground: stats.ignoredBackground,
+      ignoredFog: stats.ignoredFog,
+      ignoredEnvironment: stats.ignoredEnvironment,
+      scale,
+      upAxis,
+      warnings,
+      layout,
+      size,
+      images,
+    };
+  }
+
+  /**
+   * Create a `three-model` reference node from an MCP `load_ref_model` call.
+   * The server sends the model file as raw text or base64; this browser method
+   * decodes it, stores it as a self-contained three-model script, lets the
+   * three.js loader ecosystem build the display-only reference group and
+   * optionally returns PNG snapshots of the visible scene.
+   */
+  private async loadRefModelFromMcp(
+    name: string,
+    content: string,
+    options: McpRefModelOptions = {},
+  ): Promise<McpRefModelResult> {
+    this.assertMcpCanMutate();
+    const target = this.resolveMcpNodeTarget(options.nodeId, 'three-model');
+    const parentId = target ? target.parentId : this.resolveMcpParentId(options.parentId);
+    const decoded = decodeMcpModelFile(name, content, options.format);
+    const scale = options.scale ?? 1;
+    if (!Number.isFinite(scale) || scale <= 0) {
+      throw new Error('scale must be a positive finite number.');
+    }
+    const upAxis: 'y' | 'z' =
+      options.upAxis === 'y' || options.upAxis === 'z'
+        ? options.upAxis
+        : threeModelDefaultUpAxis(decoded.format);
+    const snapshots = options.snapshots !== false;
+    const layout = options.layout === 'quad' ? 'quad' : 'views';
+    const views: ViewName[] = [];
+    if (snapshots) {
+      const requested =
+        layout === 'quad'
+          ? QUAD_VIEW_ORDER
+          : options.views && options.views.length > 0
+            ? options.views
+            : ['iso'];
+      for (const view of requested) {
+        if (!VIEW_KEYS.includes(view as ViewName)) {
+          throw new Error(
+            `Unsupported snapshot view "${view}". Use ${VIEW_KEYS.join(', ')}.`,
+          );
+        }
+        if (!views.includes(view as ViewName)) views.push(view as ViewName);
+      }
+    }
+    const requestedSize = Math.round(options.size ?? 1024);
+    const size = Math.min(
+      2048,
+      Math.max(256, Number.isFinite(requestedSize) ? requestedSize : 1024),
+    );
+
+    const source = buildThreeModelScript(
+      decoded.fileName,
+      decoded.format,
+      decoded.bytes,
+      { scale, upAxis, animation: options.animation },
+    );
+    await this.commitScriptNode(
+      target,
+      'three-model',
+      decoded.nodeName,
+      source,
+      parentId,
+    );
+    if (target) this.selectMcpTreeNode(target.id);
+    const selected = this.getSelectedNode();
+    const nodeId =
+      target?.id ?? (selected && selected.type === 'three-model' ? selected.id : '');
+    const reference = nodeId ? this.viewer.getReferenceScene(nodeId) : null;
+    const stats = reference?.stats;
+    if (!stats) {
+      throw new Error('The reference model could not be loaded.');
+    }
+    const animation = reference.getAnimationState();
+    const warnings = [...stats.warnings];
+    for (const warning of warnings) this.logPanel.warn('mcp', warning);
+    this.viewer.fit(true);
+
+    let images: McpPmSnapshotResult['images'] = [];
+    if (snapshots) {
+      const base =
+        safeFileName(decoded.nodeName)
+          .replace(/\.(png|js|gltf|glb|obj|ply|3mf|fbx|3dm|usd|usda|usdc|usdz|dae)$/i, '')
+          .trim() || 'reference-model';
+      images = await this.captureMcpReferenceSnapshots(
+        base,
+        layout,
+        views,
+        size,
+        warnings,
+      );
+    }
+
+    this.logPanel.info(
+      'mcp',
+      `${target ? 'Updated' : 'Created'} reference model node "${decoded.nodeName}" (${decoded.format}, ` +
+        `${decoded.bytes.length} bytes, ${stats.objectCount} object(s), ${stats.meshCount} mesh(es), ` +
+        `${stats.lightCount} light(s), scale ${scale}, up axis ${upAxis}, ` +
+        `${animation.clips.length} animation clip(s), ${images.length} snapshot image(s))`,
+    );
+    return {
+      loaded: true,
+      nodeId,
+      name: decoded.nodeName,
+      format: decoded.format,
+      fileName: decoded.fileName,
+      fileSize: decoded.bytes.length,
+      objectCount: stats.objectCount,
+      meshCount: stats.meshCount,
+      lightCount: stats.lightCount,
+      ignoredCameraCount: stats.ignoredCameraCount,
+      ignoredBackground: stats.ignoredBackground,
+      ignoredFog: stats.ignoredFog,
+      ignoredEnvironment: stats.ignoredEnvironment,
+      scale,
+      upAxis,
+      animation,
+      warnings,
+      layout,
+      size,
+      images,
+    };
+  }
+
+  /**
+   * Create a `vtk-model` reference node from an MCP `load_vtk_model` call.
+   * The main file (VTP/VTU/VTS/VTI/VTM) and optional VTM resources are decoded,
+   * stored as one self-contained script, parsed into three.js geometry and
+   * optionally returned as PNG snapshots of the visible scene.
+   */
+  private async loadVtkModelFromMcp(
+    name: string,
+    content: string,
+    options: McpVtkModelOptions = {},
+  ): Promise<McpVtkModelResult> {
+    this.assertMcpCanMutate();
+    const target = this.resolveMcpNodeTarget(options.nodeId, 'vtk-model');
+    const parentId = target ? target.parentId : this.resolveMcpParentId(options.parentId);
+    const decoded = decodeMcpVtkModelFile(name, content, {
+      format: options.format,
+      resources: options.resources,
+    });
+    const scale = options.scale ?? 1;
+    if (!Number.isFinite(scale) || scale <= 0) {
+      throw new Error('scale must be a positive finite number.');
+    }
+    const upAxis: 'y' | 'z' =
+      options.upAxis === 'y' || options.upAxis === 'z'
+        ? options.upAxis
+        : vtkModelDefaultUpAxis(decoded.format);
+    const snapshots = options.snapshots !== false;
+    const layout = options.layout === 'quad' ? 'quad' : 'views';
+    const views: ViewName[] = [];
+    if (snapshots) {
+      const requested =
+        layout === 'quad'
+          ? QUAD_VIEW_ORDER
+          : options.views && options.views.length > 0
+            ? options.views
+            : ['iso'];
+      for (const view of requested) {
+        if (!VIEW_KEYS.includes(view as ViewName)) {
+          throw new Error(
+            `Unsupported snapshot view "${view}". Use ${VIEW_KEYS.join(', ')}.`,
+          );
+        }
+        if (!views.includes(view as ViewName)) views.push(view as ViewName);
+      }
+    }
+    const requestedSize = Math.round(options.size ?? 1024);
+    const size = Math.min(
+      2048,
+      Math.max(256, Number.isFinite(requestedSize) ? requestedSize : 1024),
+    );
+
+    const source = buildVtkModelScript(
+      decoded.fileName,
+      decoded.format,
+      decoded.bytes,
+      {
+        scale,
+        upAxis,
+        resources: decoded.resources.map((resource) => ({
+          path: resource.path,
+          format: resource.format,
+          bytes: resource.bytes,
+        })),
+      },
+    );
+    await this.commitScriptNode(
+      target,
+      'vtk-model',
+      decoded.nodeName,
+      source,
+      parentId,
+    );
+    if (target) this.selectMcpTreeNode(target.id);
+    const selected = this.getSelectedNode();
+    const nodeId =
+      target?.id ?? (selected && selected.type === 'vtk-model' ? selected.id : '');
+    const reference = nodeId ? this.viewer.getReferenceScene(nodeId) : null;
+    const stats = reference?.stats;
+    if (!stats) {
+      throw new Error('The VTK reference model could not be loaded.');
+    }
+    const warnings = [...stats.warnings];
+    for (const warning of warnings) this.logPanel.warn('mcp', warning);
+    this.viewer.fit(true);
+
+    let images: McpPmSnapshotResult['images'] = [];
+    if (snapshots) {
+      const base =
+        safeFileName(decoded.nodeName)
+          .replace(/\.(png|js|vtp|vtu|vts|vti|vtm)$/i, '')
+          .trim() || 'vtk-reference-model';
+      images = await this.captureMcpReferenceSnapshots(
+        base,
+        layout,
+        views,
+        size,
+        warnings,
+      );
+    }
+
+    this.logPanel.info(
+      'mcp',
+      `${target ? 'Updated' : 'Created'} VTK reference model node "${decoded.nodeName}" (${decoded.format}, ` +
+        `${decoded.bytes.length} bytes, ${stats.objectCount} object(s), ${stats.meshCount} mesh(es), ` +
+        `${stats.lightCount} light(s), scale ${scale}, up axis ${upAxis}, ` +
+        `${images.length} snapshot image(s))`,
+    );
+    return {
+      loaded: true,
+      nodeId,
+      name: decoded.nodeName,
+      format: decoded.format,
+      fileName: decoded.fileName,
+      fileSize: decoded.bytes.length,
+      objectCount: stats.objectCount,
+      meshCount: stats.meshCount,
+      lightCount: stats.lightCount,
+      ignoredCameraCount: stats.ignoredCameraCount,
+      ignoredBackground: stats.ignoredBackground,
+      ignoredFog: stats.ignoredFog,
+      ignoredEnvironment: stats.ignoredEnvironment,
+      scale,
+      upAxis,
+      warnings,
+      layout,
+      size,
+      images,
+    };
+  }
+
+  /** Stats of one attached ThreeScene reference node (or the first one). */
+  getThreeReferenceSceneInfo(nodeId?: string): ThreeReferenceSceneStats | null {
+    return this.viewer.getReferenceScene(nodeId)?.stats ?? null;
+  }
+
+  private animationTarget(
+    nodeId?: string,
+  ): { node: ThreeModelNode; reference: ThreeReferenceScene } | null {
+    const id = nodeId?.trim() || this.selectedNodeId || '';
+    const node = this.tree.getScriptNode(id);
+    if (!node || node.type !== 'three-model') return null;
+    const reference = this.viewer.getReferenceScene(node.id);
+    return reference ? { node, reference } : null;
+  }
+
+  /** Animation playback state of a three-model reference node (or the selected one). */
+  getReferenceAnimationState(
+    nodeId?: string,
+  ): ThreeReferenceAnimationState | null {
+    const target = this.animationTarget(nodeId);
+    return target ? target.reference.getAnimationState() : null;
+  }
+
+  /** Runtime-only playback controls for a three-model reference node. */
+  setReferenceAnimationPlaying(nodeId: string, playing: boolean): boolean {
+    const target = this.animationTarget(nodeId);
+    if (!target || !target.reference.getAnimationState().hasAnimations) return false;
+    target.reference.setAnimationPlaying(playing);
+    if (this.selectedNodeId === target.node.id) this.renderInspector();
+    return true;
+  }
+
+  playReferenceAnimation(nodeId?: string): boolean {
+    return this.setReferenceAnimationPlaying(nodeId ?? this.selectedNodeId ?? '', true);
+  }
+
+  pauseReferenceAnimation(nodeId?: string): boolean {
+    return this.setReferenceAnimationPlaying(nodeId ?? this.selectedNodeId ?? '', false);
+  }
+
+  toggleReferenceAnimation(nodeId?: string): boolean {
+    const id = nodeId ?? this.selectedNodeId ?? '';
+    const state = this.getReferenceAnimationState(id);
+    if (!state || !state.hasAnimations) return false;
+    return this.setReferenceAnimationPlaying(id, !state.playing);
+  }
+
+  restartReferenceAnimation(nodeId?: string): boolean {
+    const target = this.animationTarget(nodeId);
+    if (!target || !target.reference.getAnimationState().hasAnimations) return false;
+    target.reference.restartAnimation();
+    if (this.selectedNodeId === target.node.id) this.renderInspector();
+    return true;
+  }
+
+  seekReferenceAnimation(nodeId: string, seconds: number): boolean {
+    const target = this.animationTarget(nodeId);
+    if (!target || !target.reference.getAnimationState().hasAnimations) return false;
+    target.reference.seekAnimation(seconds);
+    return true;
+  }
+
+  /** Persist clip selection, loop or speed in the node script (undoable). */
+  private updateThreeModelAnimationConfig(
+    nodeId: string,
+    patch: Partial<ThreeModelAnimationConfig>,
+    logVerb: string,
+  ): boolean {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return false;
+    const target = this.animationTarget(nodeId);
+    if (!target) return false;
+    const { node, reference } = target;
+    const state = reference.getAnimationState();
+    if (!state.hasAnimations) return false;
+    const nextSource = withThreeModelAnimation(node.script, patch);
+    const applyRuntime = (): void => {
+      if (
+        'clipIndex' in patch &&
+        typeof patch.clipIndex === 'number' &&
+        Number.isFinite(patch.clipIndex)
+      ) {
+        reference.setAnimationClip(Math.trunc(patch.clipIndex));
+      } else if ('clip' in patch) {
+        reference.setAnimationClipByName(patch.clip ?? '');
+      }
+      if ('speed' in patch && patch.speed !== undefined) {
+        reference.setAnimationSpeed(patch.speed);
+      }
+      if ('loop' in patch && patch.loop !== undefined) {
+        reference.setAnimationLoop(patch.loop);
+      }
+      if ('autoplay' in patch && patch.autoplay !== undefined) {
+        reference.setAnimationPlaying(patch.autoplay);
+      }
+    };
+    if (nextSource === node.script) {
+      applyRuntime();
+      return false;
+    }
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    node.script = nextSource;
+    // Keep the attached scene: only animation settings changed, not the file.
+    reference.group.userData.mclModelSource = nextSource;
+    applyRuntime();
+    this.commitHistory(before);
+    this.scheduleTreePersist();
+    this.logPanel.info('viewer', `${logVerb} on reference model "${node.name}"`);
+    if (this.selectedNodeId === node.id) this.renderInspector();
+    return true;
+  }
+
+  setReferenceAnimationClip(nodeId: string, clipIndex: number): boolean {
+    const target = this.animationTarget(nodeId);
+    if (!target) return false;
+    const state = target.reference.getAnimationState();
+    const clip = state.clips[Math.trunc(clipIndex)];
+    if (!clip) return false;
+    return this.updateThreeModelAnimationConfig(
+      nodeId,
+      { clip: clip.name, clipIndex: Math.trunc(clipIndex) },
+      `Switched animation clip to "${clip.name || clipIndex + 1}"`,
+    );
+  }
+
+  setReferenceAnimationSpeed(nodeId: string, speed: number): boolean {
+    const parsed = typeof speed === 'number' ? speed : Number(speed);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      if (this.selectedNodeId === nodeId) this.renderInspector();
+      return false;
+    }
+    const normalized = Math.min(10, Math.max(0.01, parsed));
+    return this.updateThreeModelAnimationConfig(
+      nodeId,
+      { speed: normalized },
+      `Set animation speed to ${normalized}x`,
+    );
+  }
+
+  setReferenceAnimationLoop(nodeId: string, loop: boolean): boolean {
+    return this.updateThreeModelAnimationConfig(
+      nodeId,
+      { loop: loop === true },
+      loop ? 'Enabled animation looping' : 'Disabled animation looping',
+    );
+  }
+
+  private animationUiTimer = 0;
+
+  private ensureAnimationInspectorTimer(): void {
+    if (this.animationUiTimer) return;
+    this.animationUiTimer = window.setInterval(() => {
+      this.syncAnimationInspector();
+    }, 100);
+  }
+
+  /** Keep the inspector timeline/readout and play button in sync while playing. */
+  private syncAnimationInspector(): void {
+    const readout = this.inspector.querySelector<HTMLElement>(
+      '[data-insp-animation-readout]',
+    );
+    const range = this.inspector.querySelector<HTMLInputElement>(
+      '[data-insp-animation="time"]',
+    );
+    const toggle = this.inspector.querySelector<HTMLButtonElement>(
+      '[data-insp-animation="toggle"]',
+    );
+    if (!readout && !range && !toggle) return;
+    const target = this.animationTarget(this.selectedNodeId ?? undefined);
+    if (!target) return;
+    const state = target.reference.getAnimationState();
+    if (!state.hasAnimations) return;
+    if (readout) {
+      readout.textContent = `${state.currentTime.toFixed(2)} / ${state.duration.toFixed(2)} s`;
+    }
+    if (range && document.activeElement !== range) {
+      range.value = String(state.currentTime);
+    }
+    if (toggle) {
+      const label = state.playing ? t('insp.animationPause') : t('insp.animationPlay');
+      if (toggle.textContent !== label) toggle.textContent = label;
+    }
+  }
+
+  private updateInspectorAnimationReadout(
+    reference: ThreeReferenceScene,
+  ): void {
+    const readout = this.inspector.querySelector<HTMLElement>(
+      '[data-insp-animation-readout]',
+    );
+    if (!readout) return;
+    const state = reference.getAnimationState();
+    readout.textContent = `${state.currentTime.toFixed(2)} / ${state.duration.toFixed(2)} s`;
+  }
+
+  private onInspectorAnimationClick = (event: MouseEvent): void => {
+    const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+      '[data-insp-animation]',
+    );
+    if (!target) return;
+    const action = target.dataset.inspAnimation;
+    const nodeId = this.selectedNodeId ?? '';
+    if (action === 'toggle') {
+      this.toggleReferenceAnimation(nodeId);
+    } else if (action === 'restart') {
+      this.restartReferenceAnimation(nodeId);
+    }
+  };
+
+  private onInspectorAnimationChange = (event: Event): void => {
+    const target = (event.target as HTMLElement | null)?.closest<
+      HTMLInputElement | HTMLSelectElement
+    >('[data-insp-animation]');
+    if (!target) return;
+    const action = target.dataset.inspAnimation;
+    const nodeId = this.selectedNodeId ?? '';
+    if (action === 'clip') {
+      const index = Number(target.value);
+      if (Number.isFinite(index)) this.setReferenceAnimationClip(nodeId, index);
+      return;
+    }
+    if (action === 'loop' && target instanceof HTMLInputElement) {
+      this.setReferenceAnimationLoop(nodeId, target.checked);
+      return;
+    }
+    if (action === 'speed' && target instanceof HTMLInputElement) {
+      const speed = Number(target.value);
+      if (!this.setReferenceAnimationSpeed(nodeId, speed)) this.renderInspector();
+      return;
+    }
+    if (action === 'time') {
+      const animation = this.animationTarget(nodeId);
+      if (!animation) return;
+      const seconds = Number(target.value);
+      if (Number.isFinite(seconds)) {
+        animation.reference.seekAnimation(seconds);
+        this.updateInspectorAnimationReadout(animation.reference);
+      }
+    }
+  };
+
+  private onInspectorAnimationInput = (event: Event): void => {
+    const target = (event.target as HTMLElement | null)?.closest<
+      HTMLInputElement
+    >('[data-insp-animation]');
+    if (!target || target.dataset.inspAnimation !== 'time') return;
+    const nodeId = this.selectedNodeId ?? '';
+    const animation = this.animationTarget(nodeId);
+    if (!animation) return;
+    const seconds = Number(target.value);
+    if (!Number.isFinite(seconds)) return;
+    animation.reference.seekAnimation(seconds);
+    this.updateInspectorAnimationReadout(animation.reference);
+  };
+
+  /** Delete one or all ThreeScene reference nodes and release their resources. */
+  clearThreeReferenceScene(nodeId?: string): boolean {
+    const targets =
+      nodeId !== undefined
+        ? [nodeId]
+        : this.allScriptNodes()
+            .filter(
+              (node) =>
+                node.type === 'three-scene' ||
+                node.type === 'three-model' ||
+                node.type === 'vtk-model',
+            )
+            .map((node) => node.id);
+    const existing = targets.filter((id) => {
+      const type = this.tree.getScriptNode(id)?.type;
+      return type === 'three-scene' || type === 'three-model' || type === 'vtk-model';
+    });
+    if (existing.length === 0) return false;
+    this.deleteNodes(existing);
+    this.logPanel.info('mcp', 'Cleared ThreeScene reference node(s)');
+    return true;
+  }
+
   /**
    * Create a reference-model node from `load_ref_cad_file`. The server sends
    * the file content unchanged; this browser method decides whether it is raw
@@ -1599,8 +2838,11 @@ export class App {
   private async loadReferenceFileFromMcp(
     name: string,
     content: string,
+    options: McpNodeTargetOptions = {},
   ): Promise<McpNodeResult> {
     this.assertMcpCanMutate();
+    const target = this.resolveMcpNodeTarget(options.nodeId, 'reference');
+    const parentId = target ? target.parentId : this.resolveMcpParentId(options.parentId);
     let decoded: ReturnType<typeof decodeMcpCadFile>;
     try {
       decoded = decodeMcpCadFile(name, content);
@@ -1613,11 +2855,18 @@ export class App {
       );
     }
     const source = buildReferenceScript(decoded.fileName, decoded.format, decoded.bytes);
-    await this.commitScriptNode(null, 'reference', decoded.nodeName, source, null);
+    await this.commitScriptNode(
+      target,
+      'reference',
+      decoded.nodeName,
+      source,
+      parentId,
+    );
+    if (target) this.selectMcpTreeNode(target.id);
     const result = this.mcpSelectedNodeResult(decoded.nodeName, decoded.format);
     this.logPanel.info(
       'mcp',
-      `Created reference node "${decoded.nodeName}" (${result.bodyCount} bodies, ${decoded.format}) from load_ref_cad_file`,
+      `${target ? 'Updated' : 'Created'} reference node "${decoded.nodeName}" (${result.bodyCount} bodies, ${decoded.format}) from load_ref_cad_file`,
     );
     return result;
   }
@@ -1631,18 +2880,28 @@ export class App {
     tool: 'run_occt_script' | 'run_smlib_script',
     name: string,
     script: string,
+    options: McpNodeTargetOptions = {},
   ): Promise<McpNodeResult> {
     this.assertMcpCanMutate();
+    const target = this.resolveMcpNodeTarget(options.nodeId, 'geometry');
+    const parentId = target ? target.parentId : this.resolveMcpParentId(options.parentId);
     const nodeName = typeof name === 'string' ? name.trim() : '';
     if (!nodeName) throw new Error('The model name is empty.');
     if (typeof script !== 'string' || !script.trim()) {
       throw new Error('The script content is empty.');
     }
-    await this.commitScriptNode(null, 'geometry', nodeName, script, null);
+    await this.commitScriptNode(
+      target,
+      'geometry',
+      nodeName,
+      script,
+      parentId,
+    );
+    if (target) this.selectMcpTreeNode(target.id);
     const result = this.mcpSelectedNodeResult(nodeName);
     this.logPanel.info(
       'mcp',
-      `Created geometry node "${nodeName}" (${result.bodyCount} bodies) from ${tool}`,
+      `${target ? 'Updated' : 'Created'} geometry node "${nodeName}" (${result.bodyCount} bodies) from ${tool}`,
     );
     return result;
   }
@@ -1703,13 +2962,27 @@ export class App {
             // The bridge may already be gone with the disabled assistant.
           });
         }
+        const activePermission = this.assistantActivePermission;
+        this.assistantPermissionDialog.close();
+        this.assistantActivePermission = null;
+        if (activePermission) {
+          this.rememberAnsweredPermission(activePermission);
+          void cancelAssistantPermission(
+            readAssistantSettings(),
+            activePermission,
+          ).catch(() => {
+            // The bridge may already be gone with the disabled assistant.
+          });
+        }
       }
-      // A File Browser user change or a new assistant working directory moves
-      // DSH's cwd, so `.dsh/skills` must be populated there too.
+      // A File Browser user change, a new assistant working directory, or a
+      // backend switch moves the agent's skills target (`.dsh/skills` for DSH,
+      // `.claude/skills` for Claude Code), so redeploy into that directory.
       this.schedulePmSkillDeployment('workspace');
     });
     this.syncAssistantPanels();
     this.startAssistantQuestionPolling();
+    this.startAssistantPermissionPolling();
   }
 
   // ---------- assistant user questions ----------
@@ -1763,7 +3036,7 @@ export class App {
         }
         this.assistantActiveQuestion = null;
       }
-      if (!this.assistantQuestionDialog.isOpen) {
+      if (!this.assistantQuestionDialog.isOpen && !this.assistantPermissionDialog.isOpen) {
         const next = pending.find(
           (request) => !this.dismissedAssistantQuestions.has(request.requestId),
         );
@@ -1836,6 +3109,139 @@ export class App {
     }
   }
 
+  // ---------- Claude Code tool permissions ----------
+
+  private startAssistantPermissionPolling(): void {
+    if (this.assistantPermissionTimer !== null || this.assistantPermissionPolling) return;
+    this.scheduleAssistantPermissionPoll(900);
+  }
+
+  private scheduleAssistantPermissionPoll(delay: number): void {
+    if (!isAssistantFeatureAvailable()) return;
+    if (this.assistantPermissionTimer !== null) {
+      globalThis.clearTimeout(this.assistantPermissionTimer);
+    }
+    this.assistantPermissionTimer = globalThis.setTimeout(() => {
+      this.assistantPermissionTimer = null;
+      void this.pollAssistantPermissions();
+    }, Math.max(200, delay));
+  }
+
+  private async pollAssistantPermissions(): Promise<void> {
+    if (!isAssistantFeatureAvailable()) return;
+    const settings = readAssistantSettings();
+    if (!settings.enabled || !this.assistantMount) {
+      this.scheduleAssistantPermissionPoll(3000);
+      return;
+    }
+    if (this.assistantPermissionPolling) {
+      this.scheduleAssistantPermissionPoll(1200);
+      return;
+    }
+    this.assistantPermissionPolling = true;
+    let delay = 1200;
+    const controller = new AbortController();
+    const timeout = globalThis.setTimeout(() => controller.abort(), 5000);
+    try {
+      const pending = await fetchAssistantPermissions(settings, controller.signal);
+      const active = this.assistantActivePermission;
+      if (
+        active &&
+        !this.assistantPermissionDialog.isSubmitting &&
+        !pending.some((request) => request.requestId === active)
+      ) {
+        if (this.assistantPermissionDialog.closeIfRequest(active)) {
+          this.showToast(t('assistantPermission.expired'), 'error');
+        }
+        this.assistantActivePermission = null;
+      }
+      if (
+        !this.assistantPermissionDialog.isOpen &&
+        !this.assistantQuestionDialog.isOpen
+      ) {
+        const next = pending.find(
+          (request) => !this.dismissedAssistantPermissions.has(request.requestId),
+        );
+        if (next) {
+          this.openAssistantPermission(next);
+          delay = 2000;
+        }
+      } else if (this.assistantPermissionDialog.isOpen) {
+        delay = 2000;
+      }
+    } catch {
+      // The bridge may be offline or an older build without the endpoint.
+      delay = 5000;
+    } finally {
+      globalThis.clearTimeout(timeout);
+      this.assistantPermissionPolling = false;
+      this.scheduleAssistantPermissionPoll(delay);
+    }
+  }
+
+  private openAssistantPermission(request: AssistantPermissionRequest): void {
+    this.assistantActivePermission = request.requestId;
+    this.logPanel.info(
+      'assistant',
+      `Assistant requested permission for ${request.toolName} (${request.risk}); waiting for the user`,
+    );
+    this.assistantPermissionDialog.open(request, {
+      onDecision: async (decision: AssistantPermissionDecision) => {
+        await submitAssistantPermissionDecision(
+          readAssistantSettings(),
+          request.requestId,
+          decision,
+        );
+        this.rememberAnsweredPermission(request.requestId);
+        this.assistantActivePermission = null;
+        this.logPanel.info(
+          'assistant',
+          `Permission ${request.requestId} for ${request.toolName}: ${decision}`,
+        );
+        this.showToast(
+          t(
+            decision === 'allow'
+              ? 'assistantPermission.allowed'
+              : decision === 'allow_session'
+                ? 'assistantPermission.allowedSession'
+                : 'assistantPermission.denied',
+          ),
+        );
+      },
+      onCancel: async () => {
+        this.rememberAnsweredPermission(request.requestId);
+        this.assistantActivePermission = null;
+        try {
+          await cancelAssistantPermission(
+            readAssistantSettings(),
+            request.requestId,
+          );
+          this.logPanel.info(
+            'assistant',
+            `Cancelled permission request ${request.requestId} for ${request.toolName}`,
+          );
+          this.showToast(t('assistantPermission.cancelled'));
+        } catch (error) {
+          this.logPanel.warn(
+            'assistant',
+            `Could not cancel permission request ${request.requestId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      },
+    });
+  }
+
+  private rememberAnsweredPermission(requestId: string): void {
+    this.dismissedAssistantPermissions.add(requestId);
+    while (this.dismissedAssistantPermissions.size > 200) {
+      const oldest = this.dismissedAssistantPermissions.values().next().value;
+      if (oldest === undefined) break;
+      this.dismissedAssistantPermissions.delete(oldest);
+    }
+  }
+
   /**
  * Left-dock tab mirroring the bridge's working directory. It stays available
  * even when the chat switch is off: the workspace exists on the server side
@@ -1900,11 +3306,29 @@ private registerAssistantWorkspacePanel(): void {
         }
         return fetchFilebrowserFileBlob(path);
       },
-      uploadFile: async (file) => {
+      uploadFile: async (file, directory = 'uploads') => {
         if (!this.filebrowserSession?.authenticated) {
           throw new Error(t('filebrowser.notAuthenticated'));
         }
-        return uploadFilebrowserFile(file, 'uploads');
+        return uploadFilebrowserFile(file, directory);
+      },
+      deleteEntry: async (path) => {
+        if (!this.filebrowserSession?.authenticated) {
+          throw new Error(t('filebrowser.notAuthenticated'));
+        }
+        return deleteFilebrowserEntry(path);
+      },
+      mkdir: async (path) => {
+        if (!this.filebrowserSession?.authenticated) {
+          throw new Error(t('filebrowser.notAuthenticated'));
+        }
+        return createFilebrowserDirectory(path);
+      },
+      renameEntry: async (path, newName) => {
+        if (!this.filebrowserSession?.authenticated) {
+          throw new Error(t('filebrowser.notAuthenticated'));
+        }
+        return renameFilebrowserEntry(path, newName);
       },
     };
   }
@@ -2020,11 +3444,14 @@ private registerAssistantWorkspacePanel(): void {
 
   // ---------- PM service skills ----------
 
-  /** Identity of the target DSH workspace; changing it requires a redeploy. */
+  /**
+   * Identity of the target workspace + backend skills directory; changing the
+   * workspace or switching the assistant backend requires a redeploy.
+   */
   private pmSkillWorkspaceKey(): string {
     const settings = readAssistantSettings();
     const scope = this.filebrowserSession?.user?.scope ?? '';
-    return `${scope}\u0000${settings.serviceUrl}\u0000${settings.workspace}`;
+    return `${scope}\u0000${settings.serviceUrl}\u0000${settings.workspace}\u0000${settings.backend}`;
   }
 
   /**
@@ -2080,6 +3507,8 @@ private registerAssistantWorkspacePanel(): void {
       busy: true,
       reason,
       workspace: settings.workspace || '',
+      backend: settings.backend || null,
+      directory: null,
       services: services.length,
       skills: 0,
       counts: null,
@@ -2132,10 +3561,13 @@ private registerAssistantWorkspacePanel(): void {
       this.pmSkillDeployment.results = deployed.results;
       this.pmSkillDeployment.workspace =
         settings.workspace || deployed.workspace?.relativePath || '';
+      this.pmSkillDeployment.backend = deployed.backend || settings.backend || null;
+      this.pmSkillDeployment.directory = deployed.directory || null;
       const changed =
         deployed.counts.installed + deployed.counts.updated + deployed.counts.failed;
       const message =
-        `PM skills in ${deployed.directory}: ${deployed.counts.installed} installed, ` +
+        `PM skills (${deployed.backend || 'dsh'}) in ${deployed.directory}: ` +
+        `${deployed.counts.installed} installed, ` +
         `${deployed.counts.updated} updated, ${deployed.counts.unchanged} unchanged, ` +
         `${deployed.counts.failed} failed`;
       if (changed > 0) this.logPanel.info('skills', message);
@@ -2228,6 +3660,7 @@ private registerAssistantWorkspacePanel(): void {
               this.logPanel.info('assistant', 'Started a new assistant conversation');
             },
             selectModelReferences: () => this.selectModelReferences(),
+            selectWorkspaceReferences: () => this.selectWorkspaceReferences(),
           },
           () => this.openAssistantSettings(),
         );
@@ -2305,12 +3738,85 @@ private registerAssistantWorkspacePanel(): void {
     }
   }
 
+  /**
+   * Storage used by the assistant workspace file-reference chooser. In File
+   * Browser mode the chat runs inside the selected working directory, so the
+   * chooser lists that directory as its root and returns paths relative to it.
+   */
+  private workspaceReferenceStorage() {
+    const storage = this.workspaceStorage();
+    if (!isFilebrowserEnabled() || !this.filebrowserSession?.authenticated) {
+      return storage;
+    }
+    const base = readAssistantSettings().workspace.replace(/^\/+|\/+$/g, '');
+    if (!base) return storage;
+    return {
+      ...storage,
+      async list(path: string) {
+        const joined = [base, path.replace(/^\/+|\/+$/g, '')].filter(Boolean).join('/');
+        const listing = await storage.list(joined);
+        const strip = (value: string): string => {
+          const normalised = value.replace(/^\/+|\/+$/g, '');
+          if (normalised === base) return '';
+          if (normalised.startsWith(`${base}/`)) {
+            return normalised.slice(base.length + 1);
+          }
+          return normalised;
+        };
+        return {
+          ...listing,
+          path,
+          entries: listing.entries.map((entry) => ({
+            ...entry,
+            path: strip(entry.path),
+          })),
+        };
+      },
+    };
+  }
+
+  /** Existing workspace files chosen from the composer's workspace button. */
+  private async selectWorkspaceReferences(): Promise<WorkspaceReferenceSelection[]> {
+    try {
+      const entries = await this.workspaceReferenceDialog.open(
+        this.workspaceReferenceStorage(),
+      );
+      if (!entries || entries.length === 0) return [];
+      this.logPanel.info(
+        'assistant',
+        `Referenced ${entries.length} workspace file(s): ${entries
+          .map((entry) => entry.path)
+          .join(', ')}`,
+      );
+      return entries.map((entry) => ({
+        path: entry.path,
+        name: entry.name,
+        size: entry.size,
+        extension: entry.extension,
+        kind: entry.kind,
+      }));
+    } catch (error) {
+      this.logPanel.fail('assistant', error, 'Workspace file reference failed');
+      this.showToast(
+        t('assistant.workspaceReferenceFailed', {
+          message: this.client.describeError(error),
+        }),
+        'error',
+      );
+      return [];
+    }
+  }
+
   private async buildModelReferenceFiles(
     nodes: readonly ScriptNode[],
     choice: ModelReferenceChoice,
   ): Promise<File[]> {
     if (choice.mode === 'image') {
       return this.buildModelReferenceImages(nodes, choice);
+    }
+    if (choice.mode === 'drawing') {
+      if (!choice.drawing) throw new Error('Engineering-drawing settings are missing.');
+      return this.buildModelReferenceDrawing(nodes, choice.drawing);
     }
     const files: File[] = [];
     const used = new Set<string>();
@@ -2339,7 +3845,48 @@ private registerAssistantWorkspacePanel(): void {
             );
           }
         }
-        const extension = node.type === 'geometry' ? 'js' : 'json';
+        if (node.type === 'three-model') {
+          try {
+            const document = parseThreeModelScript(node.script);
+            const bytes = decodeThreeModelData(document);
+            const extension = document.format;
+            const stem =
+              document.fileName.replace(/\.[^.]+$/, '').trim() || base;
+            files.push(
+              new File([bytes.slice().buffer as BlobPart], uniqueFileName(stem, extension, used), {
+                type: 'application/octet-stream',
+              }),
+            );
+            continue;
+          } catch (error) {
+            this.logPanel.warn(
+              'assistant',
+              `Reference model "${node.name}" could not be decoded; using its JSON script (${this.client.describeError(error)})`,
+            );
+          }
+        }
+        if (node.type === 'vtk-model') {
+          try {
+            const document = parseVtkModelScript(node.script);
+            const bytes = decodeVtkModelData(document);
+            const extension = document.format;
+            const stem =
+              document.fileName.replace(/\.[^.]+$/, '').trim() || base;
+            files.push(
+              new File([bytes.slice().buffer as BlobPart], uniqueFileName(stem, extension, used), {
+                type: 'application/xml',
+              }),
+            );
+            continue;
+          } catch (error) {
+            this.logPanel.warn(
+              'assistant',
+              `Reference model "${node.name}" could not be decoded; using its JSON script (${this.client.describeError(error)})`,
+            );
+          }
+        }
+        const extension =
+          node.type === 'geometry' || node.type === 'three-scene' ? 'js' : 'json';
         files.push(
           new File([node.script], uniqueFileName(base, extension, used), {
             type: extension === 'js' ? 'text/javascript' : 'application/json',
@@ -2377,16 +3924,28 @@ private registerAssistantWorkspacePanel(): void {
     choice: ModelReferenceChoice,
   ): Promise<File[]> {
     const bodyIds = new Set<string>();
+    const referenceSceneIds = new Set<string>();
     for (const node of nodes) {
       for (const bodyId of node.bodyIds) bodyIds.add(bodyId);
+      if (
+        (node.type === 'three-scene' ||
+          node.type === 'three-model' ||
+          node.type === 'vtk-model') &&
+        this.viewer.getReferenceScene(node.id)
+      ) {
+        referenceSceneIds.add(node.id);
+      }
     }
-    if (bodyIds.size === 0) throw new Error(t('modelRef.nothing'));
+    if (bodyIds.size === 0 && referenceSceneIds.size === 0) {
+      throw new Error(t('modelRef.nothing'));
+    }
     const views = modelReferenceViewList(choice.views.map((view) => view.key)).map(
       (entry) => ({ view: entry.view, label: modelReferenceViewLabel(entry.key) }),
     );
     const colors = this.snapshotColors();
     const captures = this.viewer.captureModelViews({
       bodyIds: [...bodyIds],
+      referenceSceneIds: [...referenceSceneIds],
       views,
       size: 896,
       background: colors.background,
@@ -2409,6 +3968,67 @@ private registerAssistantWorkspacePanel(): void {
       );
     }
     return files;
+  }
+
+  /**
+   * Generate one engineering drawing for all selected nodes as a PNG, DXF or
+   * SVG reference file. The projection uses the same worker and settings as
+   * the toolbar drawing workflow; PNG is rasterized from the SVG output.
+   */
+  private async buildModelReferenceDrawing(
+    nodes: readonly ScriptNode[],
+    settings: ModelReferenceDrawingSettings,
+  ): Promise<File[]> {
+    const bodyIds: string[] = [];
+    for (const node of nodes) {
+      for (const bodyId of node.bodyIds) {
+        const body = this.bodies.get(bodyId);
+        if (body && body.info.faceCount > 0) bodyIds.push(bodyId);
+      }
+    }
+    if (bodyIds.length === 0) throw new Error(t('drawing.noBodies'));
+    const format = settings.format;
+    const rendered = await this.renderDrawingInWorker(
+      bodyIds,
+      {
+        views: settings.views,
+        projection: settings.projection,
+        hidden: settings.hidden,
+        tangentEdges: settings.tangentEdges,
+        gap: settings.gap,
+      },
+      format === 'dxf' ? ['dxf'] : ['svg'],
+      format === 'png' || format === 'svg',
+    );
+    const base =
+      nodes.length === 1 ? safeFileName(nodes[0].name) : 'assembly';
+    const used = new Set<string>();
+    if (format === 'dxf') {
+      if (!rendered.dxf) {
+        throw new Error('The drawing worker returned no DXF data.');
+      }
+      return [
+        new File([rendered.dxf], uniqueFileName(`${base}-drawing`, 'dxf', used), {
+          type: 'application/dxf',
+        }),
+      ];
+    }
+    if (!rendered.svg) {
+      throw new Error('The drawing worker returned no SVG data.');
+    }
+    if (format === 'svg') {
+      return [
+        new File([rendered.svg], uniqueFileName(`${base}-drawing`, 'svg', used), {
+          type: 'image/svg+xml',
+        }),
+      ];
+    }
+    const png = await svgToPngBlob(rendered.svg);
+    return [
+      new File([png], uniqueFileName(`${base}-drawing`, 'png', used), {
+        type: 'image/png',
+      }),
+    ];
   }
 
   private onAssistantEvent(event: AssistantUiEvent): void {
@@ -2448,9 +4068,19 @@ private registerAssistantWorkspacePanel(): void {
     return this.assistantQuestionDialog;
   }
 
+  /** Modal panel used to approve/deny Claude Code tool permission requests. */
+  getAssistantPermissionDialog(): AssistantPermissionDialog {
+    return this.assistantPermissionDialog;
+  }
+
   /** Format/view chooser behind the assistant's model-reference button. */
   getModelReferenceDialog(): ModelReferenceDialog {
     return this.modelReferenceDialog;
+  }
+
+  /** Workspace file chooser behind the composer's workspace-reference button. */
+  getWorkspaceReferenceDialog(): WorkspaceReferenceDialog {
+    return this.workspaceReferenceDialog;
   }
 
   /** Engineering-drawing node/settings dialog. */
@@ -2645,6 +4275,11 @@ private registerAssistantWorkspacePanel(): void {
   /** Reusable floating JSON editor used for list/dictionary values. */
   getJsonValueDialog(): JsonValueDialog {
     return this.jsonValueDialog;
+  }
+
+  /** Right-dock VTK visualization panel (test / runtime access). */
+  getVtkVisualizationPanel(): VtkVisualizationPanel {
+    return this.vtkVisualizationPanel;
   }
 
   /** Interactive sketch editor (also used by the smoke tests). */
@@ -3374,6 +5009,11 @@ private registerAssistantWorkspacePanel(): void {
     return this.resultViewers;
   }
 
+  /** PM result extraction registry keyed by `(domain_id, domain_type)`. */
+  getResultExtractorRegistry(): ResultExtractorRegistry {
+    return this.resultExtractors;
+  }
+
   /** Global VTK result viewer (one instance, datasets accumulate). */
   getVtkViewer(): VtkViewer {
     return this.vtkViewer;
@@ -3419,6 +5059,11 @@ private registerAssistantWorkspacePanel(): void {
 
   getPickedObjects(): PickResult[] {
     return this.picks.map((entry) => entry.pick);
+  }
+
+  /** Selected display-only reference node ids (viewport/tree selection). */
+  getReferenceSelection(): string[] {
+    return this.viewer.getReferenceSelection();
   }
 
   getSelectedNode(): TreeNode | null {
@@ -3521,6 +5166,30 @@ private registerAssistantWorkspacePanel(): void {
       action: () => this.pickReferenceFile(),
     });
     this.menubar.addItem('file', {
+      id: 'upload-three-model',
+      labelKey: 'menu.uploadThreeModel',
+      icon: 'cubeOpen',
+      badge: 'glTF / OBJ / FBX / USD',
+      disabled: true,
+      action: () => this.pickThreeModelFile(),
+    });
+    this.menubar.addItem('file', {
+      id: 'upload-vtk-model',
+      labelKey: 'menu.uploadVtkModel',
+      icon: 'cubeOpen',
+      badge: 'VTP / VTU / VTS / VTI / VTR / VTM',
+      disabled: true,
+      action: () => this.pickVtkModelFile(),
+    });
+    this.menubar.addItem('file', {
+      id: 'upload-three-scene',
+      labelKey: 'menu.uploadThreeScene',
+      icon: 'layers',
+      badge: 'JS',
+      disabled: true,
+      action: () => this.pickThreeSceneFile(),
+    });
+    this.menubar.addItem('file', {
       id: 'download-source',
       labelKey: 'menu.downloadSource',
       icon: 'download',
@@ -3539,6 +5208,24 @@ private registerAssistantWorkspacePanel(): void {
         action: () => this.exportSelectedNode(format),
       });
     }
+    this.menubar.addSeparator('file');
+    this.menubar.addSection('file', 'menu.sceneSection');
+    this.menubar.addItem('file', {
+      id: 'export-scene',
+      labelKey: 'menu.exportScene',
+      icon: 'download',
+      badge: 'ZIP',
+      disabled: true,
+      action: () => this.exportSceneArchive(),
+    });
+    this.menubar.addItem('file', {
+      id: 'import-scene',
+      labelKey: 'menu.importScene',
+      icon: 'upload',
+      badge: 'ZIP',
+      disabled: true,
+      action: () => this.pickSceneFile(),
+    });
     this.menubar.addSeparator('file');
     this.menubar.addSection('file', 'menu.pmTreeSection');
     this.menubar.addItem('file', {
@@ -3583,18 +5270,40 @@ private registerAssistantWorkspacePanel(): void {
       'upload-reference',
       exportable && !this.pmEvaluation && !this.pmTreeImportBusy,
     );
+    this.menubar.setItemEnabled(
+      'upload-three-model',
+      exportable && !this.pmEvaluation && !this.pmTreeImportBusy,
+    );
+    this.menubar.setItemEnabled(
+      'upload-vtk-model',
+      exportable && !this.pmEvaluation && !this.pmTreeImportBusy,
+    );
+    this.menubar.setItemEnabled(
+      'upload-three-scene',
+      exportable && !this.pmEvaluation && !this.pmTreeImportBusy,
+    );
     this.menubar.setItemEnabled('download-source', Boolean(node));
     const reference = node?.type === 'reference'
       ? tryParseReferenceScript(node.script)
       : null;
+    const threeModel = node?.type === 'three-model'
+      ? tryParseThreeModelScript(node.script)
+      : null;
+    const vtkModel = node?.type === 'vtk-model'
+      ? tryParseVtkModelScript(node.script)
+      : null;
     this.menubar.setItemBadge(
       'download-source',
       node
-        ? node.type === 'geometry'
+        ? node.type === 'geometry' || node.type === 'three-scene'
           ? 'JS'
           : node.type === 'reference'
             ? (reference?.format.toUpperCase() ?? 'CAD')
-            : 'JSON'
+            : node.type === 'three-model'
+              ? (threeModel ? threeModelFormatLabel(threeModel.format) : '3D')
+              : node.type === 'vtk-model'
+                ? (vtkModel ? vtkModelFormatLabel(vtkModel.format) : 'VTK')
+                : 'JSON'
         : 'JS / JSON',
     );
     for (const format of EXPORT_FORMATS) {
@@ -3619,6 +5328,24 @@ private registerAssistantWorkspacePanel(): void {
     this.menubar.setItemEnabled(
       'export-pm-all',
       this.ready && !this.pmTreeImportBusy,
+    );
+    this.menubar.setItemEnabled(
+      'export-scene',
+      this.ready &&
+        !this.busy &&
+        !this.pmEvaluation &&
+        !this.pmTreeImportBusy &&
+        !this.sceneImportBusy,
+    );
+    this.menubar.setItemEnabled(
+      'import-scene',
+      this.ready &&
+        !this.pmEvaluation &&
+        !this.pmTreeImportBusy &&
+        !this.sceneImportBusy &&
+        !this.loaderImportBusy &&
+        !this.isMutationBlocked() &&
+        !this.editor.isOpen,
     );
   }
 
@@ -3736,6 +5463,485 @@ private registerAssistantWorkspacePanel(): void {
       this.logPanel.fail('reference', error, `Reference upload of "${file.name}" failed`);
       if (reportError) this.showToast(t('toast.uploadFailed', { message }), 'error');
       return false;
+    }
+  }
+
+  // ---------- ThreeScene reference node upload ----------
+
+  /** Open the hidden picker used by "Upload ThreeScene reference node…". */
+  private pickThreeSceneFile(): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    this.uploadThreeSceneInput.value = '';
+    this.uploadThreeSceneInput.click();
+  }
+
+  private onThreeSceneFileChange = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const files = input.files ? Array.from(input.files) : [];
+    input.value = '';
+    if (files.length === 0) return;
+    this.archiveFilebrowserUploads(files);
+    void this.uploadThreeSceneFiles(files);
+  };
+
+  private async uploadThreeSceneFiles(files: File[]): Promise<void> {
+    if (files.length <= 1) {
+      const file = files[0];
+      if (file) await this.uploadThreeSceneFile(file);
+      return;
+    }
+    let success = 0;
+    let failed = 0;
+    for (const file of files) {
+      if (await this.uploadThreeSceneFile(file, false)) success += 1;
+      else failed += 1;
+    }
+    this.logPanel.info(
+      'import',
+      `ThreeScene batch import finished: ${success} succeeded, ${failed} failed`,
+    );
+    this.showToast(
+      t('toast.uploadBatch', { success, failed }),
+      failed > 0 ? 'error' : 'info',
+    );
+  }
+
+  /**
+   * Upload a JavaScript file containing `createScene()` as a new ThreeScene
+   * reference node. The script is stored verbatim and rendered by a migrated
+   * THREE.Group; validation and history use the normal node commit path.
+   */
+  private async uploadThreeSceneFile(
+    file: File,
+    reportError = true,
+  ): Promise<boolean> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return false;
+    const extension = file.name.toLowerCase().match(/\.([^.]+)$/)?.[1] ?? '';
+    if (extension !== 'js') {
+      this.logPanel.warn(
+        'import',
+        `ThreeScene upload of "${file.name}" skipped: only .js files are supported`,
+      );
+      if (reportError) this.showToast(t('toast.threeSceneUnsupported'), 'error');
+      return false;
+    }
+    const name =
+      file.name.replace(/\.[^.]+$/, '').trim() || t('tree.threeScene');
+    try {
+      const source = await file.text();
+      await this.commitScriptNode(
+        null,
+        'three-scene',
+        name,
+        source,
+        this.tree.creationParent(this.selectedNodeId),
+        undefined,
+        { threeScale: 1, threeUpAxis: 'y' },
+      );
+      return true;
+    } catch (error) {
+      this.logPanel.fail(
+        'import',
+        error,
+        `ThreeScene upload of "${file.name}" failed`,
+      );
+      if (reportError) {
+        this.showToast(
+          t('toast.uploadFailed', { message: this.client.describeError(error) }),
+          'error',
+        );
+      }
+      return false;
+    }
+  }
+
+  // ---------- Three.js reference model file upload ----------
+
+  /**
+   * Open the hidden picker used by "Upload reference file…". With an existing
+   * node the selected model replaces that node in place.
+   */
+  private pickThreeModelFile(replaceNode: ThreeModelNode | null = null): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    this.pendingThreeModelNodeId = replaceNode?.id ?? null;
+    this.uploadThreeModelInput.multiple = replaceNode === null;
+    this.uploadThreeModelInput.accept = THREE_MODEL_FILE_ACCEPT;
+    this.uploadThreeModelInput.value = '';
+    this.uploadThreeModelInput.click();
+  }
+
+  private onThreeModelFileChange = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const files = input.files ? Array.from(input.files) : [];
+    const replaceId = this.pendingThreeModelNodeId;
+    this.pendingThreeModelNodeId = null;
+    input.value = '';
+    if (files.length === 0) return;
+    this.archiveFilebrowserUploads(files);
+    if (replaceId) {
+      const node = this.tree.getScriptNode(replaceId);
+      if (node?.type === 'three-model') {
+        void this.replaceThreeModelNode(node, files[0]);
+      }
+      return;
+    }
+    void this.uploadThreeModelFiles(files);
+  };
+
+  private async uploadThreeModelFiles(files: File[]): Promise<void> {
+    if (files.length <= 1) {
+      const file = files[0];
+      if (file) await this.uploadThreeModelFile(file);
+      return;
+    }
+    let success = 0;
+    let failed = 0;
+    for (const file of files) {
+      if (await this.uploadThreeModelFile(file, false)) success += 1;
+      else failed += 1;
+    }
+    this.logPanel.info(
+      'import',
+      `Reference file batch import finished: ${success} succeeded, ${failed} failed`,
+    );
+    this.showToast(
+      t('toast.uploadBatch', { success, failed }),
+      failed > 0 ? 'error' : 'info',
+    );
+  }
+
+  /**
+   * Import a model file through the three.js loader ecosystem as a new
+   * `three-model` reference node. The file stays in the browser as base64 in
+   * the node script and is rendered by a display-only THREE.Group.
+   */
+  private async uploadThreeModelFile(
+    file: File,
+    reportError = true,
+  ): Promise<boolean> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return false;
+    const format = threeModelFormatForFile(file.name);
+    if (!format) {
+      this.logPanel.warn(
+        'import',
+        `Reference file upload of "${file.name}" skipped: unsupported model type`,
+      );
+      if (reportError) this.showToast(t('toast.threeModelUnsupported'), 'error');
+      return false;
+    }
+    const name =
+      file.name.replace(/\.[^.]+$/, '').trim() || t('tree.threeModel');
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const source = buildThreeModelScript(file.name, format, bytes);
+      await this.commitScriptNode(
+        null,
+        'three-model',
+        name,
+        source,
+        this.tree.creationParent(this.selectedNodeId),
+      );
+      return true;
+    } catch (error) {
+      this.logPanel.fail(
+        'import',
+        error,
+        `Reference file upload of "${file.name}" failed`,
+      );
+      if (reportError) {
+        this.showToast(
+          t('toast.uploadFailed', { message: this.client.describeError(error) }),
+          'error',
+        );
+      }
+      return false;
+    }
+  }
+
+  /** Replace an existing three-model node's file while keeping its position. */
+  private async replaceThreeModelNode(
+    node: ThreeModelNode,
+    file: File,
+  ): Promise<void> {
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    const format = threeModelFormatForFile(file.name);
+    if (!format) {
+      this.showToast(t('toast.threeModelUnsupported'), 'error');
+      return;
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const source = buildThreeModelScript(file.name, format, bytes);
+      const name = file.name.replace(/\.[^.]+$/, '').trim() || node.name;
+      await this.commitScriptNode(node, 'three-model', name, source, node.parentId);
+    } catch (error) {
+      this.logPanel.fail(
+        'import',
+        error,
+        `Replacing the file of reference model node "${node.name}" failed`,
+      );
+      this.showToast(
+        t('toast.uploadFailed', { message: this.client.describeError(error) }),
+        'error',
+      );
+    }
+  }
+
+  // ---------- VTK reference model file upload ----------
+
+  private pickVtkModelFile(replaceNode: VtkModelNode | null = null): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    this.pendingVtkModelNodeId = replaceNode?.id ?? null;
+    this.uploadVtkModelInput.multiple = replaceNode === null;
+    this.uploadVtkModelInput.accept = VTK_MODEL_FILE_ACCEPT;
+    this.uploadVtkModelInput.value = '';
+    this.uploadVtkModelInput.click();
+  }
+
+  private onVtkModelFileChange = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const files = input.files ? Array.from(input.files) : [];
+    const replaceId = this.pendingVtkModelNodeId;
+    this.pendingVtkModelNodeId = null;
+    input.value = '';
+    if (files.length === 0) return;
+    this.archiveFilebrowserUploads(files);
+    if (replaceId) {
+      const node = this.tree.getScriptNode(replaceId);
+      if (node?.type === 'vtk-model') {
+        void this.replaceVtkModelNode(node, files[0]);
+      }
+      return;
+    }
+    void this.uploadVtkModelFiles(files);
+  };
+
+  /** Find external dataset references in a VTM multiblock XML document. */
+  private vtmFileReferences(text: string): string[] {
+    try {
+      const document = new DOMParser().parseFromString(text, 'application/xml');
+      if (document.querySelector('parsererror')) return [];
+      const references: string[] = [];
+      for (const element of Array.from(document.querySelectorAll('DataSet'))) {
+        const value = (
+          element.getAttribute('file') ||
+          element.getAttribute('File') ||
+          ''
+        ).trim();
+        if (value) references.push(value);
+      }
+      return references;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Import one or more VTK files. A `.vtm` multiblock node bundles any
+   * companion datasets selected in the same picker (matched by referenced file
+   * name, recursively) as base64 resources inside its script.
+   */
+  private async uploadVtkModelFiles(files: File[]): Promise<void> {
+    const entries = await Promise.all(
+      files.map(async (file) => {
+        const format = vtkModelFormatForFile(file.name);
+        let bytes = new Uint8Array();
+        if (format) {
+          try {
+            bytes = new Uint8Array(await file.arrayBuffer());
+          } catch {
+            bytes = new Uint8Array();
+          }
+        }
+        return { file, format, bytes, used: false };
+      }),
+    );
+    const decoder = new TextDecoder('utf-8');
+    const findCompanion = (reference: string) => {
+      const normalized = reference
+        .replace(/\\/g, '/')
+        .replace(/^\.\//, '')
+        .toLowerCase();
+      const base = normalized.split('/').pop() ?? normalized;
+      return entries.find(
+        (entry) =>
+          !entry.used &&
+          (entry.file.name.toLowerCase() === base ||
+            entry.file.name.toLowerCase() === normalized),
+      );
+    };
+    const jobs: Array<{
+      file: File;
+      format: VtkModelFormat | null;
+      bytes: Uint8Array;
+      resources?: Array<{
+        path: string;
+        format: VtkModelFormat;
+        bytes: Uint8Array;
+      }>;
+    }> = [];
+    // Claim VTM companion datasets before standalone files are uploaded, so
+    // selection order in the file picker does not matter.
+    for (const entry of entries) {
+      if (entry.format !== 'vtm' || entry.used) continue;
+      entry.used = true;
+      const resources: Array<{
+        path: string;
+        format: VtkModelFormat;
+        bytes: Uint8Array;
+      }> = [];
+      const queue: string[] = [decoder.decode(entry.bytes)];
+      const seenReferences = new Set<string>();
+      while (queue.length > 0) {
+        const text = queue.shift() ?? '';
+        for (const reference of this.vtmFileReferences(text)) {
+          const key = reference.toLowerCase();
+          if (seenReferences.has(key)) continue;
+          seenReferences.add(key);
+          const companion = findCompanion(reference);
+          if (!companion?.format) continue;
+          companion.used = true;
+          resources.push({
+            path: companion.file.name,
+            format: companion.format,
+            bytes: companion.bytes,
+          });
+          if (companion.format === 'vtm') {
+            queue.push(decoder.decode(companion.bytes));
+          }
+        }
+      }
+      jobs.push({
+        file: entry.file,
+        format: entry.format,
+        bytes: entry.bytes,
+        resources,
+      });
+    }
+    for (const entry of entries) {
+      if (entry.used) continue;
+      entry.used = true;
+      jobs.push({
+        file: entry.file,
+        format: entry.format,
+        bytes: entry.bytes,
+      });
+    }
+    let success = 0;
+    let failed = 0;
+    for (const job of jobs) {
+      const ok = job.format
+        ? await this.uploadVtkModelFile(job.file, files.length === 1, {
+            bytes: job.bytes,
+            format: job.format,
+            resources: job.resources,
+          })
+        : await this.uploadVtkModelFile(job.file, files.length === 1);
+      if (ok) success += 1;
+      else failed += 1;
+    }
+    if (files.length > 1) {
+      this.logPanel.info(
+        'import',
+        `VTK reference model batch finished: ${success} succeeded, ${failed} failed`,
+      );
+      this.showToast(
+        t('toast.uploadBatch', { success, failed }),
+        failed > 0 ? 'error' : 'info',
+      );
+    }
+  }
+
+  private async uploadVtkModelFile(
+    file: File,
+    reportError = true,
+    preloaded?: {
+      bytes: Uint8Array;
+      format: VtkModelFormat;
+      resources?: ReadonlyArray<{
+        path: string;
+        format: VtkModelFormat;
+        bytes: Uint8Array;
+      }>;
+    },
+  ): Promise<boolean> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) return false;
+    const format = preloaded?.format ?? vtkModelFormatForFile(file.name);
+    if (!format) {
+      this.logPanel.warn(
+        'import',
+        `VTK reference upload of "${file.name}" skipped: unsupported VTK type`,
+      );
+      if (reportError) this.showToast(t('toast.vtkModelUnsupported'), 'error');
+      return false;
+    }
+    const name = file.name.replace(/\.[^.]+$/, '').trim() || t('tree.vtkModel');
+    try {
+      const bytes = preloaded?.bytes ?? new Uint8Array(await file.arrayBuffer());
+      const source = buildVtkModelScript(file.name, format, bytes, {
+        resources: preloaded?.resources,
+      });
+      await this.commitScriptNode(
+        null,
+        'vtk-model',
+        name,
+        source,
+        this.tree.creationParent(this.selectedNodeId),
+      );
+      return true;
+    } catch (error) {
+      this.logPanel.fail(
+        'import',
+        error,
+        `VTK reference upload of "${file.name}" failed`,
+      );
+      if (reportError) {
+        this.showToast(
+          t('toast.uploadFailed', { message: this.client.describeError(error) }),
+          'error',
+        );
+      }
+      return false;
+    }
+  }
+
+  private async replaceVtkModelNode(
+    node: VtkModelNode,
+    file: File,
+  ): Promise<void> {
+    if (this.isMutationBlocked() || this.editor.isOpen) return;
+    const format = vtkModelFormatForFile(file.name);
+    if (!format) {
+      this.showToast(t('toast.vtkModelUnsupported'), 'error');
+      return;
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const source = buildVtkModelScript(file.name, format, bytes);
+      const name = file.name.replace(/\.[^.]+$/, '').trim() || node.name;
+      await this.commitScriptNode(node, 'vtk-model', name, source, node.parentId);
+    } catch (error) {
+      this.logPanel.fail(
+        'import',
+        error,
+        `Replacing the file of VTK reference model node "${node.name}" failed`,
+      );
+      this.showToast(
+        t('toast.uploadFailed', { message: this.client.describeError(error) }),
+        'error',
+      );
     }
   }
 
@@ -3953,6 +6159,220 @@ private registerAssistantWorkspacePanel(): void {
       const message = this.client.describeError(error);
       this.logPanel.fail('export', error, `PM tree export of "${root.name}" failed`);
       this.showToast(t('toast.pmTreeExportFailed', { message }), 'error');
+    }
+  }
+
+  // ---------- scene archive export / import ----------
+
+  /** Export the complete geometry-tree structure as a downloadable ZIP. */
+  private exportSceneArchive(): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (
+      this.busy ||
+      this.pmEvaluation ||
+      this.pmTreeImportBusy ||
+      this.sceneImportBusy
+    ) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    try {
+      const result = encodeScenePackage(this.tree.snapshot(), {
+        folderCounter: this.folderCounter,
+        selectedNodeIds: [...this.selectedNodeIds],
+      });
+      this.downloadBlob(result.archive, result.fileName, 'application/zip');
+      this.logPanel.info(
+        'export',
+        `Exported scene as ${result.fileName} (${result.counts.totalNodes} node(s), ` +
+          `${result.counts.folderCount} folder(s), ${result.archive.length} bytes)`,
+      );
+      this.showToast(
+        t('toast.sceneExported', {
+          file: result.fileName,
+          nodes: result.counts.totalNodes,
+        }),
+      );
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail('export', error, 'Scene export failed');
+      this.showToast(t('toast.sceneExportFailed', { message }), 'error');
+    }
+  }
+
+  private pickSceneFile(): void {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (
+      this.sceneImportBusy ||
+      this.isMutationBlocked() ||
+      this.editor.isOpen ||
+      this.confirmDialog.isOpen
+    ) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    this.uploadSceneInput.value = '';
+    this.uploadSceneInput.click();
+  }
+
+  private onSceneFileChange = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0] ?? null;
+    input.value = '';
+    if (file) void this.importSceneArchive(file);
+  };
+
+  /**
+   * Replace the current geometry tree with a scene ZIP. The archive is fully
+   * parsed/validated before touching the live tree; geometry/reference/sketch
+   * bodies are rebuilt synchronously, ThreeScene/model references are rebuilt
+   * by syncScene(), and PM nodes rebuild in the background. The whole load is
+   * one undoable history entry.
+   */
+  private async importSceneArchive(file: File): Promise<void> {
+    if (!this.ready) {
+      this.showToast(t('toast.notReady'));
+      return;
+    }
+    if (
+      this.sceneImportBusy ||
+      this.isMutationBlocked() ||
+      this.editor.isOpen ||
+      this.confirmDialog.isOpen
+    ) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    this.sceneImportBusy = true;
+    this.updateFileMenu();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const decoded = decodeScenePackage(bytes, file.name);
+      if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) {
+        throw new Error(t('toast.quickAddBusy'));
+      }
+      this.busy = true;
+      this.updateHistoryUI();
+      this.flushAppearanceSession();
+      const before = this.captureSnapshot();
+      const previousBodyIds = [...this.bodies.keys()];
+      if (previousBodyIds.length > 0) {
+        this.viewer.setBodyClipping(previousBodyIds, null);
+      }
+      for (const id of [...this.viewer.getReferenceScenes().keys()]) {
+        this.viewer.setReferenceSceneClipping(id, null);
+      }
+      this.nodeClipPlanes.clear();
+      this.pendingThreeModelLoads.clear();
+      this.pmRawResults.clear();
+      this.pmResultItems = [];
+      this.selectedPmResultIds = [];
+      this.pmResultAnchorId = null;
+      this.picks = [];
+      this.selectedPickId = null;
+      this.selectedPickIds = [];
+      this.selectedPickCategory = null;
+      this.selectedPrimitiveId = null;
+      this.selectedPrimitiveIds = [];
+      this.hover = null;
+      this.restorePmNodeIds = [];
+      this.viewer.clearSelection();
+      this.viewer.clearHoverVisual();
+
+      this.tree.restore(storedTreeToSnapshot(decoded.state));
+      this.folderCounter = decoded.state.folderCounter;
+      this.client.restoreBodies({ bodies: new Map() });
+
+      const pmIds: string[] = [];
+      let scriptNodeCount = 0;
+      let rebuiltBodies = 0;
+      let failed = 0;
+      const visit = async (nodes: TreeNode[]): Promise<void> => {
+        for (const node of nodes) {
+          if (node.type === 'folder') {
+            await visit(this.tree.children(node.id));
+            continue;
+          }
+          scriptNodeCount += 1;
+          if (node.type === 'pm') {
+            pmIds.push(node.id);
+            continue;
+          }
+          if (
+            node.type === 'three-scene' ||
+            node.type === 'three-model' ||
+            node.type === 'vtk-model'
+          ) {
+            // syncScene() builds/loads reference groups from the restored tree.
+            continue;
+          }
+          try {
+            const evaluated = await this.evaluateNodeScript(
+              node.type,
+              node.script,
+              undefined,
+              undefined,
+              node.name,
+              null,
+            );
+            const bodyIds = await this.registerEvaluatedBodies(node.type, evaluated);
+            node.bodyIds = bodyIds;
+            node.primitiveVisible = Object.fromEntries(
+              bodyIds.map((bodyId) => [bodyId, true]),
+            );
+            rebuiltBodies += bodyIds.length;
+          } catch (error) {
+            failed += 1;
+            const detail = this.client.describeError(error);
+            this.logPanel.warn(
+              'import',
+              `Scene node "${node.name}" (${node.type}) could not rebuild its bodies: ${detail}`,
+            );
+          }
+        }
+      };
+      await visit(this.tree.roots());
+
+      const restoredSelection = decoded.state.selectedNodeIds.filter((id) =>
+        Boolean(this.tree.get(id)),
+      );
+      this.applyNodeSelection(restoredSelection);
+      this.clearSubSelections();
+      this.syncScene(false);
+      this.renderPanels();
+      this.updateEmptyState();
+      this.commitHistory(before);
+      this.updateFileMenu();
+      this.logPanel.info(
+        'import',
+        `Loaded scene "${file.name}": ${decoded.counts.folderCount} folder(s), ` +
+          `${scriptNodeCount} script/reference node(s), ${rebuiltBodies} body/ies rebuilt` +
+          `${pmIds.length ? `, ${pmIds.length} PM node(s) queued` : ''}` +
+          `${failed ? `, ${failed} node(s) kept without bodies` : ''}`,
+      );
+      this.showToast(
+        t('toast.sceneLoaded', {
+          file: file.name,
+          nodes: decoded.counts.totalNodes,
+        }),
+      );
+      if (pmIds.length > 0) void this.rebuildPmBodies(pmIds, 'import');
+      requestAnimationFrame(() => this.viewer.fit(true));
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail('import', error, `Scene archive load of "${file.name}" failed`);
+      this.showToast(t('toast.sceneImportFailed', { message }), 'error');
+    } finally {
+      this.sceneImportBusy = false;
+      this.busy = false;
+      this.updateHistoryUI();
+      this.updateFileMenu();
     }
   }
 
@@ -4203,7 +6623,16 @@ private registerAssistantWorkspacePanel(): void {
       this.downloadReferenceModel(node);
       return;
     }
-    const extension = node.type === 'geometry' ? 'js' : 'json';
+    if (node.type === 'three-model') {
+      this.downloadThreeModel(node);
+      return;
+    }
+    if (node.type === 'vtk-model') {
+      this.downloadVtkModel(node);
+      return;
+    }
+    const extension =
+      node.type === 'geometry' || node.type === 'three-scene' ? 'js' : 'json';
     const file = `${safeFileName(node.name)}.${extension}`;
     this.downloadBlob(
       node.script,
@@ -4234,6 +6663,56 @@ private registerAssistantWorkspacePanel(): void {
         'export',
         error,
         `Reference model download of "${node.name}" failed`,
+      );
+      this.showToast(t('toast.exportFailed', { message }), 'error');
+    }
+  }
+
+  /** Download a Three.js reference model node's original uploaded file. */
+  private downloadThreeModel(node: ThreeModelNode): void {
+    try {
+      const document = parseThreeModelScript(node.script);
+      const bytes = decodeThreeModelData(document);
+      const file =
+        document.fileName.trim() ||
+        `${safeFileName(node.name)}.${document.format}`;
+      this.downloadBlob(bytes, file, 'application/octet-stream');
+      this.logPanel.info(
+        'export',
+        `Downloaded reference model "${node.name}" as ${file} (${bytes.length} bytes)`,
+      );
+      this.showToast(t('toast.sourceDownloaded', { file }));
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail(
+        'export',
+        error,
+        `Reference model download of "${node.name}" failed`,
+      );
+      this.showToast(t('toast.exportFailed', { message }), 'error');
+    }
+  }
+
+  /** Download a VTK reference model node's original uploaded file. */
+  private downloadVtkModel(node: VtkModelNode): void {
+    try {
+      const document = parseVtkModelScript(node.script);
+      const bytes = decodeVtkModelData(document);
+      const file =
+        document.fileName.trim() ||
+        `${safeFileName(node.name)}.${document.format}`;
+      this.downloadBlob(bytes, file, 'application/xml');
+      this.logPanel.info(
+        'export',
+        `Downloaded VTK reference model "${node.name}" as ${file} (${bytes.length} bytes)`,
+      );
+      this.showToast(t('toast.sourceDownloaded', { file }));
+    } catch (error) {
+      const message = this.client.describeError(error);
+      this.logPanel.fail(
+        'export',
+        error,
+        `VTK reference model download of "${node.name}" failed`,
       );
       this.showToast(t('toast.exportFailed', { message }), 'error');
     }
@@ -4312,6 +6791,56 @@ private registerAssistantWorkspacePanel(): void {
     return [...ids];
   }
 
+  /** ThreeScene reference nodes owned by the selected tree nodes. */
+  private selectionSnapshotReferenceIds(): string[] {
+    const ids = new Set<string>();
+    for (const id of this.topLevelNodeIds(this.selectedNodeIds)) {
+      const node = this.tree.get(id);
+      if (!node) continue;
+      for (const scriptNode of this.tree.scriptNodes(node)) {
+        if (
+          (scriptNode.type === 'three-scene' ||
+            scriptNode.type === 'three-model' ||
+            scriptNode.type === 'vtk-model') &&
+          this.viewer.getReferenceScene(scriptNode.id)
+        ) {
+          ids.add(scriptNode.id);
+        }
+      }
+    }
+    return [...ids];
+  }
+
+  /** Every currently visible OCCT body and ThreeScene reference node. */
+  private visibleSceneSnapshotTargets(): {
+    bodyIds: string[];
+    referenceSceneIds: string[];
+  } {
+    const bodyIds: string[] = [];
+    const referenceSceneIds: string[] = [];
+    for (const node of this.allScriptNodes()) {
+      if (
+        node.type === 'three-scene' ||
+        node.type === 'three-model' ||
+        node.type === 'vtk-model'
+      ) {
+        if (
+          this.tree.effectivelyVisible(node) &&
+          this.viewer.getReferenceScene(node.id)
+        ) {
+          referenceSceneIds.push(node.id);
+        }
+        continue;
+      }
+      for (const bodyId of node.bodyIds) {
+        if (this.tree.visiblePrimitive(node, bodyId) && this.bodies.has(bodyId)) {
+          bodyIds.push(bodyId);
+        }
+      }
+    }
+    return { bodyIds, referenceSceneIds };
+  }
+
   private updateSnapshotUI(): void {
     this.snapshotScreenButton.disabled = this.snapshotBusy;
     this.snapshotModelButton.disabled = this.snapshotBusy;
@@ -4373,7 +6902,8 @@ private registerAssistantWorkspacePanel(): void {
   private async captureModelSnapshot(): Promise<void> {
     if (this.snapshotBusy) return;
     const bodyIds = this.selectionSnapshotBodyIds();
-    if (bodyIds.length === 0) {
+    const referenceSceneIds = this.selectionSnapshotReferenceIds();
+    if (bodyIds.length === 0 && referenceSceneIds.length === 0) {
       this.showToast(t('toast.snapshotNoModel'), 'error');
       return;
     }
@@ -4382,20 +6912,21 @@ private registerAssistantWorkspacePanel(): void {
     try {
       const colors = this.snapshotColors();
       const tile = 1024;
-      const views: Array<{ view: ViewName; label: string }> = [
-        { view: 'front', label: t('modelRef.view.front') },
-        { view: 'left', label: t('modelRef.view.left') },
-        { view: 'top', label: t('modelRef.view.top') },
-        { view: 'iso', label: t('modelRef.view.iso') },
-      ];
+      // Keep the four tiles pure model renders; the fixed row-major order is
+        // front (top-left) / left (top-right) / top (bottom-left) / iso (bottom-right).
+        const views: Array<{ view: ViewName; label: string }> =
+          QUAD_VIEW_ORDER.map((view) => ({
+            view,
+            label: t(VIEW_META[view].labelKey),
+          }));
       const images = this.viewer.captureModelViews({
         bodyIds,
+        referenceSceneIds,
         views,
         size: tile,
         background: colors.background,
         labelColor: colors.label,
-        // Keep the four tiles pure model renders; the fixed order is
-        // front / left / top / isometric.
+        // Keep the four tiles pure model renders.
         showLabels: false,
       });
       if (!images || images.length === 0) {
@@ -4438,7 +6969,11 @@ private registerAssistantWorkspacePanel(): void {
         if (node.type === 'folder') {
           result.push({ kind: 'folder', id: node.id, name: node.name, depth });
           visit(this.tree.children(node.id), depth + 1);
-        } else {
+        } else if (
+          node.type !== 'three-scene' &&
+          node.type !== 'three-model' &&
+          node.type !== 'vtk-model'
+        ) {
           result.push({
             kind: 'node',
             id: node.id,
@@ -5109,7 +7644,7 @@ private registerAssistantWorkspacePanel(): void {
         this.setupAssistant();
         this.prefetchPmDefinitions();
       }
-      // Populate the assistant workspace's `.dsh/skills` on every page start;
+      // Populate the selected backend's skills directory on every page start;
       // this is background work and never blocks the CAD kernel.
       this.schedulePmSkillDeployment('startup');
       this.loadingStatus.textContent = t('loading.kernel');
@@ -5174,6 +7709,14 @@ private registerAssistantWorkspacePanel(): void {
             this.restorePmNodeIds.push(node.id);
             continue;
           }
+          if (
+            node.type === 'three-scene' ||
+            node.type === 'three-model' ||
+            node.type === 'vtk-model'
+          ) {
+            // syncScene() builds/loads reference groups from the restored tree.
+            continue;
+          }
           try {
             const evaluated = await this.evaluateNodeScript(
               node.type,
@@ -5181,6 +7724,7 @@ private registerAssistantWorkspacePanel(): void {
               undefined,
               undefined,
               node.name,
+              null,
             );
             const bodyIds = await this.registerEvaluatedBodies(node.type, evaluated);
             node.bodyIds = bodyIds;
@@ -5536,6 +8080,7 @@ private registerAssistantWorkspacePanel(): void {
       void this.submitFilebrowserLogin();
     });
     this.pmTreeInput.addEventListener('change', this.onPmTreeImportChange);
+    this.uploadSceneInput.addEventListener('change', this.onSceneFileChange);
     this.pmProgressCancel.addEventListener('click', () => this.cancelPmEvaluation());
     this.undoButton.addEventListener('click', () => this.undo());
     this.redoButton.addEventListener('click', () => this.redo());
@@ -5551,6 +8096,9 @@ private registerAssistantWorkspacePanel(): void {
     this.primitiveHost.addEventListener('contextmenu', this.onPrimitiveContextMenu);
     this.primitiveHost.addEventListener('input', this.onPrimitiveColorInput);
     this.primitiveHost.addEventListener('change', this.onPrimitiveColorCommit);
+    this.inspector.addEventListener('click', this.onInspectorAnimationClick);
+    this.inspector.addEventListener('change', this.onInspectorAnimationChange);
+    this.inspector.addEventListener('input', this.onInspectorAnimationInput);
     this.pickTreeHost.addEventListener('click', this.onPickTreeClick);
     this.pickTreeHost.addEventListener('contextmenu', this.onPickTreeContextMenu);
     this.pmResultHost.addEventListener('click', this.onPmResultClick);
@@ -5621,6 +8169,18 @@ private registerAssistantWorkspacePanel(): void {
     this.uploadReferenceInput.addEventListener(
       'change',
       this.onReferenceFileChange,
+    );
+    this.uploadThreeSceneInput.addEventListener(
+      'change',
+      this.onThreeSceneFileChange,
+    );
+    this.uploadThreeModelInput.addEventListener(
+      'change',
+      this.onThreeModelFileChange,
+    );
+    this.uploadVtkModelInput.addEventListener(
+      'change',
+      this.onVtkModelFileChange,
     );
 
     this.openPmServicesButton.addEventListener('click', () => {
@@ -5737,6 +8297,7 @@ private registerAssistantWorkspacePanel(): void {
     this.viewer.setSelections(
       snapshot.viewerSelections.filter((pick) => bodyIds.has(pick.bodyId)),
     );
+    this.syncReferenceSelection();
     this.updateInspectorStatus();
     this.updateHistoryUI();
   }
@@ -5823,6 +8384,14 @@ private registerAssistantWorkspacePanel(): void {
     if (this.editor.isOpen || this.isMutationBlocked()) return;
     if (node.type === 'reference') {
       this.pickReferenceFile(node);
+      return;
+    }
+    if (node.type === 'three-model') {
+      this.pickThreeModelFile(node);
+      return;
+    }
+    if (node.type === 'vtk-model') {
+      this.pickVtkModelFile(node);
       return;
     }
     const json =
@@ -5995,7 +8564,15 @@ private registerAssistantWorkspacePanel(): void {
     const existing = this.nodeClipPlanes.get(node.id);
     if (existing) {
       this.nodeClipPlanes.delete(node.id);
-      this.viewer.setBodyClipping(node.bodyIds, null);
+      if (
+        node.type === 'three-scene' ||
+        node.type === 'three-model' ||
+        node.type === 'vtk-model'
+      ) {
+        this.viewer.setReferenceSceneClipping(node.id, null);
+      } else {
+        this.viewer.setBodyClipping(node.bodyIds, null);
+      }
       this.logPanel.info('viewer', `Section disabled for node "${node.name}"`);
       this.showToast(t('toast.clipNodeDisabled', { name: node.name }));
       return;
@@ -6010,7 +8587,15 @@ private registerAssistantWorkspacePanel(): void {
         this.nodeClipPlanes.delete(nodeId);
         continue;
       }
-      this.viewer.setBodyClipping(node.bodyIds, planes);
+      if (
+        node.type === 'three-scene' ||
+        node.type === 'three-model' ||
+        node.type === 'vtk-model'
+      ) {
+        this.viewer.setReferenceSceneClipping(node.id, planes);
+      } else {
+        this.viewer.setBodyClipping(node.bodyIds, planes);
+      }
     }
   }
 
@@ -6468,6 +9053,174 @@ private registerAssistantWorkspacePanel(): void {
     }
   }
 
+  /** Cache key that lets `syncScene` keep an already-built ThreeScene group. */
+  private threeSceneCacheKey(
+    scale: number,
+    upAxis: 'y' | 'z',
+    script: string,
+  ): string {
+    return `${scale}\u0000${upAxis}\u0000${script}`;
+  }
+
+  /**
+   * Keep the Viewer's ThreeScene and ThreeModel reference groups in sync with
+   * the geometry tree. ThreeScene nodes build synchronously; model files load
+   * asynchronously through the three.js loader ecosystem. Removed nodes detach
+   * and dispose their groups (geometries, materials, textures and mixers).
+   */
+  private reconcileReferenceScenes(): void {
+    const active = new Set<string>();
+    for (const node of this.allScriptNodes()) {
+      if (node.type === 'three-scene') {
+        active.add(node.id);
+        const key = this.threeSceneCacheKey(
+          node.threeScale,
+          node.threeUpAxis,
+          node.script,
+        );
+        let existing = this.viewer.getReferenceScene(node.id);
+        const matches =
+          existing &&
+          existing.group.userData.mclSceneKind === 'three-scene' &&
+          existing.group.userData.mclSceneKey === key;
+        if (existing && !matches) {
+          this.viewer.detachReferenceScene(node.id);
+          existing.dispose();
+          existing = null;
+        }
+        if (!matches) {
+          try {
+            const reference = createThreeReferenceScene(node.script, {
+              scale: node.threeScale,
+              upAxis: node.threeUpAxis,
+            });
+            reference.group.userData.mclSceneKind = 'three-scene';
+            reference.group.userData.mclSceneKey = key;
+            const previous = this.viewer.attachReferenceScene(node.id, reference);
+            if (previous && previous !== reference) previous.dispose();
+          } catch (error) {
+            this.logPanel.warn(
+              'three',
+              `ThreeScene node "${node.name}" could not be rendered: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
+      } else if (node.type === 'three-model') {
+        active.add(node.id);
+        let existing = this.viewer.getReferenceScene(node.id);
+        const matches =
+          existing &&
+          existing.group.userData.mclSceneKind === 'three-model' &&
+          existing.group.userData.mclModelSource === node.script;
+        if (existing && !matches) {
+          this.viewer.detachReferenceScene(node.id);
+          existing.dispose();
+          existing = null;
+        }
+        if (!matches) {
+          const pending = this.pendingThreeModelLoads.get(node.id);
+          if (!pending || pending.source !== node.script) {
+            this.startThreeModelLoad(node);
+          }
+        }
+      } else if (node.type === 'vtk-model') {
+        active.add(node.id);
+        let existing = this.viewer.getReferenceScene(node.id);
+        const matches =
+          existing &&
+          existing.group.userData.mclSceneKind === 'vtk-model' &&
+          existing.group.userData.mclModelSource === node.script;
+        if (existing && !matches) {
+          this.viewer.detachReferenceScene(node.id);
+          existing.dispose();
+          existing = null;
+        }
+        if (!matches) {
+          try {
+            const reference = loadVtkModelReference(node.script);
+            reference.group.userData.mclSceneKind = 'vtk-model';
+            reference.group.userData.mclModelSource = node.script;
+            const previous = this.viewer.attachReferenceScene(node.id, reference);
+            if (previous && previous !== reference) previous.dispose();
+            for (const warning of reference.stats.warnings) {
+              this.logPanel.warn('three', warning);
+            }
+          } catch (error) {
+            this.logPanel.warn(
+              'three',
+              `VTK reference model node "${node.name}" could not be rendered: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
+      }
+    }
+    for (const [id] of [...this.pendingThreeModelLoads]) {
+      if (!active.has(id)) this.pendingThreeModelLoads.delete(id);
+    }
+    for (const [id, reference] of this.viewer.getReferenceScenes()) {
+      if (active.has(id)) continue;
+      this.viewer.detachReferenceScene(id);
+      reference.dispose();
+    }
+  }
+
+  /** Start one asynchronous model-file load and attach it when it resolves. */
+  private startThreeModelLoad(node: ThreeModelNode): void {
+    const token = ++this.threeModelLoadSequence;
+    const source = node.script;
+    const nodeId = node.id;
+    this.pendingThreeModelLoads.set(nodeId, { token, source });
+    void loadThreeModelReference(source)
+      .then((reference) => {
+        const pending = this.pendingThreeModelLoads.get(nodeId);
+        const current = this.tree.getScriptNode(nodeId);
+        if (
+          !pending ||
+          pending.token !== token ||
+          !current ||
+          current.type !== 'three-model' ||
+          current.script !== source
+        ) {
+          reference.dispose();
+          return;
+        }
+        this.pendingThreeModelLoads.delete(nodeId);
+        reference.group.userData.mclSceneKind = 'three-model';
+        reference.group.userData.mclModelSource = source;
+        const previous = this.viewer.attachReferenceScene(nodeId, reference);
+        if (previous && previous !== reference) previous.dispose();
+        for (const warning of reference.stats.warnings) {
+          this.logPanel.warn('three', warning);
+        }
+        this.logPanel.info(
+          'three',
+          `Loaded reference model "${current.name}" (${reference.stats.meshCount} mesh(es))`,
+        );
+        this.refreshBodyAppearance();
+        this.renderPanels();
+        this.updateEmptyState();
+        if (this.selectedNodeId === nodeId) this.viewer.fit(true);
+      })
+      .catch((error: unknown) => {
+        const pending = this.pendingThreeModelLoads.get(nodeId);
+        if (!pending || pending.token !== token) return;
+        this.pendingThreeModelLoads.delete(nodeId);
+        const current = this.tree.getScriptNode(nodeId);
+        if (!current || current.type !== 'three-model') return;
+        this.logPanel.warn(
+          'three',
+          `Reference model "${current.name}" could not be loaded: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        this.renderPanels();
+      });
+  }
+
   /**
    * Create or update a script node. JS scripts execute synchronously; PM
    * scripts call the remote service and then decode every BREP document
@@ -6482,7 +9235,12 @@ private registerAssistantWorkspacePanel(): void {
     source: string,
     parentId: string | null,
     prepared?: EvaluatedNodeScript,
-    options: { pmServiceUrl?: string | null } = {},
+    options: {
+      pmServiceUrl?: string | null;
+      threeScale?: number;
+      threeUpAxis?: 'y' | 'z';
+      forceEvaluate?: boolean;
+    } = {},
   ): Promise<EvaluatedNodeScript | null> {
     if (this.isMutationBlocked()) {
       throw new Error(t(this.pmEvaluation ? 'toast.pmBusy' : 'toast.notReady'));
@@ -6496,6 +9254,14 @@ private registerAssistantWorkspacePanel(): void {
               (node?.type === 'pm' ? node.serviceUrl : null),
           )
         : null;
+    const threeScale =
+      options.threeScale ??
+      (node?.type === 'three-scene' ? node.threeScale : undefined) ??
+      1;
+    const threeUpAxis: 'y' | 'z' =
+      options.threeUpAxis ??
+      (node?.type === 'three-scene' ? node.threeUpAxis : undefined) ??
+      'y';
     const kind =
       type === 'pm'
         ? 'pm'
@@ -6503,7 +9269,9 @@ private registerAssistantWorkspacePanel(): void {
           ? 'sketch'
           : type === 'reference'
             ? 'reference'
-            : 'script';
+            : type === 'three-scene' || type === 'three-model' || type === 'vtk-model'
+              ? 'three'
+              : 'script';
     this.logPanel.debug(
       kind,
       `${node ? 'Updating' : 'Creating'} ${type} node "${name}"`,
@@ -6511,7 +9279,7 @@ private registerAssistantWorkspacePanel(): void {
 
     // With auto-execute off, editing an existing PM node only writes the new
     // script. Bodies are replaced later from the PM node's context menu.
-    if (type === 'pm' && node?.type === 'pm' && !getPmAutoExecute()) {
+    if (type === 'pm' && node?.type === 'pm' && !getPmAutoExecute() && !options.forceEvaluate) {
       this.flushAppearanceSession();
       const before = this.captureSnapshot();
       node.name = name;
@@ -6531,6 +9299,7 @@ private registerAssistantWorkspacePanel(): void {
       this.busy = true;
       this.updateHistoryUI();
     }
+    let pendingReference: ThreeReferenceScene | null = null;
     try {
       const onProgress = (progress: PmEvaluationProgress): void =>
         this.updatePmEvaluationProgress(progress);
@@ -6543,7 +9312,10 @@ private registerAssistantWorkspacePanel(): void {
           onProgress,
           name,
           pmService?.url ?? null,
+          { threeScale, threeUpAxis },
         ));
+      pendingReference = evaluated.threeScene ?? null;
+      const sceneStats = pendingReference?.stats ?? null;
       task?.throwIfCancelled();
       this.flushAppearanceSession();
       const before = this.captureSnapshot();
@@ -6563,6 +9335,46 @@ private registerAssistantWorkspacePanel(): void {
         if (node.type === 'pm') {
           node.serviceUrl = pmService?.url ?? node.serviceUrl ?? null;
           node.pmPrimitiveColors = this.pmPrimitiveColorMap(evaluated);
+        }
+        if (node.type === 'three-scene') {
+          node.threeScale = threeScale;
+          node.threeUpAxis = threeUpAxis;
+          if (pendingReference) {
+            pendingReference.group.userData.mclSceneKind = 'three-scene';
+            pendingReference.group.userData.mclSceneKey = this.threeSceneCacheKey(
+              threeScale,
+              threeUpAxis,
+              source,
+            );
+            const previousScene = this.viewer.attachReferenceScene(
+              node.id,
+              pendingReference,
+            );
+            if (previousScene && previousScene !== pendingReference) {
+              previousScene.dispose();
+            }
+            evaluated.threeScene = undefined;
+            pendingReference = null;
+          }
+        } else if (node.type === 'three-model' || node.type === 'vtk-model') {
+          if (pendingReference) {
+            pendingReference.group.userData.mclSceneKind = node.type;
+            pendingReference.group.userData.mclModelSource = source;
+            // The freshly loaded reference replaces any in-flight background
+            // load for the previous script so reconcile does not reload it.
+            if (node.type === 'three-model') {
+              this.pendingThreeModelLoads.delete(node.id);
+            }
+            const previousScene = this.viewer.attachReferenceScene(
+              node.id,
+              pendingReference,
+            );
+            if (previousScene && previousScene !== pendingReference) {
+              previousScene.dispose();
+            }
+            evaluated.threeScene = undefined;
+            pendingReference = null;
+          }
         }
         for (const bodyId of previous) this.client.remove(bodyId);
         if (type === 'pm') {
@@ -6586,7 +9398,13 @@ private registerAssistantWorkspacePanel(): void {
                 ? t('toast.sketchUpdated', { name })
                 : type === 'reference'
                   ? t('toast.referenceUpdated', { name })
-                  : t('toast.nodeUpdated'),
+                  : type === 'three-scene'
+                    ? t('toast.threeSceneUpdated', { name })
+                    : type === 'three-model'
+                      ? t('toast.threeModelUpdated', { name })
+                      : type === 'vtk-model'
+                        ? t('toast.vtkModelUpdated', { name })
+                        : t('toast.nodeUpdated'),
         );
       } else {
         const createdNode =
@@ -6605,10 +9423,46 @@ private registerAssistantWorkspacePanel(): void {
                 ? this.tree.createSketch(name, parentId, source, created)
                 : type === 'reference'
                   ? this.tree.createReference(name, parentId, source, created)
-                  : this.tree.createGeometry(name, parentId, source, created);
+                  : type === 'three-scene'
+                    ? this.tree.createThreeScene(
+                        name,
+                        parentId,
+                        source,
+                        undefined,
+                        threeScale,
+                        threeUpAxis,
+                      )
+                    : type === 'three-model'
+                      ? this.tree.createThreeModel(name, parentId, source)
+                      : type === 'vtk-model'
+                        ? this.tree.createVtkModel(name, parentId, source)
+                        : this.tree.createGeometry(name, parentId, source, created);
         if (createdNode.type === 'pm') {
           createdNode.pmPrimitiveColors = this.pmPrimitiveColorMap(evaluated);
           this.rememberPmResults(createdNode.id, evaluated.rawPmPrimitives);
+        }
+        if (createdNode.type === 'three-scene' && pendingReference) {
+          pendingReference.group.userData.mclSceneKind = 'three-scene';
+          pendingReference.group.userData.mclSceneKey = this.threeSceneCacheKey(
+            threeScale,
+            threeUpAxis,
+            source,
+          );
+          this.viewer.attachReferenceScene(createdNode.id, pendingReference);
+          evaluated.threeScene = undefined;
+          pendingReference = null;
+        } else if (
+          (createdNode.type === 'three-model' || createdNode.type === 'vtk-model') &&
+          pendingReference
+        ) {
+          pendingReference.group.userData.mclSceneKind = createdNode.type;
+          pendingReference.group.userData.mclModelSource = source;
+          if (createdNode.type === 'three-model') {
+            this.pendingThreeModelLoads.delete(createdNode.id);
+          }
+          this.viewer.attachReferenceScene(createdNode.id, pendingReference);
+          evaluated.threeScene = undefined;
+          pendingReference = null;
         }
         this.tree.expandAncestors(createdNode.id);
         this.applyNodeSelection([createdNode.id]);
@@ -6624,16 +9478,30 @@ private registerAssistantWorkspacePanel(): void {
                 ? t('toast.sketchCreated', { name })
                 : type === 'reference'
                   ? t('toast.referenceCreated', { name })
-                  : t('toast.nodeCreated'),
+                  : type === 'three-scene'
+                    ? t('toast.threeSceneCreated', { name })
+                    : type === 'three-model'
+                      ? t('toast.threeModelCreated', { name })
+                      : type === 'vtk-model'
+                        ? t('toast.vtkModelCreated', { name })
+                        : t('toast.nodeCreated'),
         );
       }
       this.commitHistory(before);
       this.logPanel.info(
         kind,
-        `${node ? 'Updated' : 'Created'} ${type} node "${name}" (${created.length} bodies)`,
+        `${node ? 'Updated' : 'Created'} ${type} node "${name}" (${
+          type === 'three-scene' || type === 'three-model' || type === 'vtk-model'
+            ? `${sceneStats?.meshCount ?? 0} mesh(es)`
+            : `${created.length} bodies`
+        })`,
       );
       return evaluated;
     } catch (error) {
+      if (pendingReference) {
+        pendingReference.dispose();
+        pendingReference = null;
+      }
       if (isPmCancelledError(error)) {
         this.logPanel.info(
           kind,
@@ -6662,7 +9530,41 @@ private registerAssistantWorkspacePanel(): void {
     onProgress?: (progress: PmEvaluationProgress) => void,
     name = 'Sketch',
     pmServiceUrl?: string | null,
+    threeOptions: { threeScale?: number; threeUpAxis?: 'y' | 'z' } = {},
   ): Promise<EvaluatedNodeScript> {
+    if (type === 'three-scene') {
+      const reference = createThreeReferenceScene(source, {
+        scale: threeOptions.threeScale ?? 1,
+        upAxis: threeOptions.threeUpAxis ?? 'y',
+      });
+      return {
+        primitives: [],
+        pmPrimitives: [],
+        rawPmPrimitives: [],
+        pmResult: null,
+        threeScene: reference,
+      };
+    }
+    if (type === 'three-model') {
+      const reference = await loadThreeModelReference(source);
+      return {
+        primitives: [],
+        pmPrimitives: [],
+        rawPmPrimitives: [],
+        pmResult: null,
+        threeScene: reference,
+      };
+    }
+    if (type === 'vtk-model') {
+      const reference = loadVtkModelReference(source);
+      return {
+        primitives: [],
+        pmPrimitives: [],
+        rawPmPrimitives: [],
+        pmResult: null,
+        threeScene: reference,
+      };
+    }
     if (type === 'geometry') {
       return {
         primitives: await runModelingScriptAsync(source, this.client.occ, {
@@ -6770,6 +9672,7 @@ private registerAssistantWorkspacePanel(): void {
     task?: CooperativeTask,
     onProgress?: (progress: PmEvaluationProgress) => void,
   ): Promise<string[]> {
+    if (type === 'three-scene' || type === 'three-model' || type === 'vtk-model') return [];
     if (
       type === 'geometry' ||
       type === 'reference' ||
@@ -8303,6 +11206,9 @@ private registerAssistantWorkspacePanel(): void {
           ? [...(this.pmRawResults.get(node.id) ?? [])]
           : undefined,
       serviceUrl: node.type === 'pm' ? node.serviceUrl : undefined,
+      ...(node.type === 'three-scene'
+        ? { threeScale: node.threeScale, threeUpAxis: node.threeUpAxis }
+        : {}),
       children,
     };
   }
@@ -8407,13 +11313,37 @@ private registerAssistantWorkspacePanel(): void {
                 bodyIds,
                 item.color,
               )
-            : this.tree.createGeometry(
+            : item.kind === 'three-scene'
+              ? this.tree.createThreeScene(
+                  item.name,
+                  parentId,
+                  item.script,
+                  item.color,
+                  item.threeScale ?? 1,
+                  item.threeUpAxis ?? 'y',
+                )
+              : item.kind === 'three-model'
+                ? this.tree.createThreeModel(
+                    item.name,
+                    parentId,
+                    item.script,
+                    item.color,
+                  )
+                : item.kind === 'vtk-model'
+                  ? this.tree.createVtkModel(
+                      item.name,
+                      parentId,
+                      item.script,
+                      item.color,
+                    )
+                  : this.tree.createGeometry(
                 item.name,
                 parentId,
                 item.script,
                 bodyIds,
                 item.color,
               );
+    // syncScene() after paste builds the pasted ThreeScene reference group.
     node.visible = item.visible;
     node.opacity = item.opacity;
     node.primitiveVisible = Object.fromEntries(bodyIds.map((id) => [id, true]));
@@ -8455,7 +11385,46 @@ private registerAssistantWorkspacePanel(): void {
     this.selectedNodeIds = unique;
     this.selectedNodeId = unique[0] ?? null;
     this.selectionAnchorId = unique[0] ?? null;
+    this.syncReferenceSelection();
   }
+
+  /**
+   * Mirror the selected ThreeScene / ThreeModel reference nodes into the
+   * Viewer highlight. Selecting a reference node also clears any CAD pick
+   * overlay, because the reference selection replaces it as the active object.
+   */
+  private syncReferenceSelection(): void {
+    const referenceIds = this.selectedNodeIds.filter((id) => {
+      const node = this.tree.getScriptNode(id);
+      return (
+        node?.type === 'three-scene' ||
+        node?.type === 'three-model' ||
+        node?.type === 'vtk-model'
+      );
+    });
+    if (referenceIds.length > 0 && this.viewer.getSelections().length > 0) {
+      this.viewer.setSelections([]);
+      this.viewer.clearHoverVisual();
+    }
+    this.viewer.setReferenceSelection(referenceIds);
+  }
+
+  /** Viewport click/box selection of reference scenes → geometry-tree nodes. */
+  private onReferenceSelect = (nodeIds: string[], origin: SelectionOrigin): void => {
+    if (origin !== 'user') return;
+    const ids = nodeIds.filter((id) => {
+      const node = this.tree.getScriptNode(id);
+      return (
+        node?.type === 'three-scene' ||
+        node?.type === 'three-model' ||
+        node?.type === 'vtk-model'
+      );
+    });
+    this.applyNodeSelection(ids);
+    this.clearSubSelections();
+    for (const id of ids) this.tree.expandAncestors(id);
+    this.renderPanels();
+  };
 
   /** Flatten the visible tree in display order (for Shift range selection). */
   private visibleNodeIds(): string[] {
@@ -8561,6 +11530,22 @@ private registerAssistantWorkspacePanel(): void {
   private refreshBodyAppearance(): void {
     const colorMode = getPmColorMode();
     for (const scriptNode of this.allScriptNodes()) {
+      if (
+        scriptNode.type === 'three-scene' ||
+        scriptNode.type === 'three-model' ||
+        scriptNode.type === 'vtk-model'
+      ) {
+        this.viewer.setReferenceSceneVisible(
+          scriptNode.id,
+          this.tree.effectivelyVisible(scriptNode),
+        );
+        this.viewer.setReferenceSceneOpacity(scriptNode.id, scriptNode.opacity);
+        if (scriptNode.type === 'vtk-model') {
+          const reference = this.viewer.getReferenceScene(scriptNode.id);
+          if (reference) applyVtkModelColor(reference, scriptNode.color);
+        }
+        continue;
+      }
       scriptNode.bodyIds.forEach((bodyId, index) => {
         if (!this.bodies.has(bodyId)) return;
         this.viewer.setBodyColor(
@@ -8656,10 +11641,19 @@ private registerAssistantWorkspacePanel(): void {
       !event.shiftKey &&
       (node?.type === 'pm' ||
         node?.type === 'sketch' ||
-        node?.type === 'jsketch')
+        node?.type === 'jsketch' ||
+        node?.type === 'three-scene' ||
+        node?.type === 'three-model' ||
+        node?.type === 'vtk-model')
     ) {
       if (node.type === 'pm') this.openPmNodeDetails(id);
-      else if (node.type === 'jsketch') this.openJsketcherNodeById(id);
+      else if (
+        node.type === 'three-scene' ||
+        node.type === 'three-model' ||
+        node.type === 'vtk-model'
+      ) {
+        this.openEditEditor(node);
+      } else if (node.type === 'jsketch') this.openJsketcherNodeById(id);
       else this.openSketchNodeById(id);
       return;
     }
@@ -8710,13 +11704,22 @@ private registerAssistantWorkspacePanel(): void {
       !node ||
       (node.type !== 'pm' &&
         node.type !== 'sketch' &&
-        node.type !== 'jsketch')
+        node.type !== 'jsketch' &&
+        node.type !== 'three-scene' &&
+        node.type !== 'three-model' &&
+        node.type !== 'vtk-model')
     ) {
       return;
     }
     event.preventDefault();
     if (node.type === 'pm') this.openPmNodeDetails(id);
-    else if (node.type === 'jsketch') this.openJsketcherNodeById(id);
+    else if (
+      node.type === 'three-scene' ||
+      node.type === 'three-model' ||
+      node.type === 'vtk-model'
+    ) {
+      this.openEditEditor(node);
+    } else if (node.type === 'jsketch') this.openJsketcherNodeById(id);
     else this.openSketchNodeById(id);
   };
 
@@ -9056,6 +12059,47 @@ private registerAssistantWorkspacePanel(): void {
       pmIds.push(node.id);
       return node.id;
     }
+    if (document.kind === 'three-scene') {
+      const node = this.tree.createThreeScene(
+        document.name,
+        parentId,
+        document.script,
+        document.color,
+        document.threeScale ?? 1,
+        document.threeUpAxis ?? 'y',
+      );
+      node.opacity = document.opacity;
+      node.visible = document.visible;
+      node.primitiveColors = { ...(document.primitiveColors ?? {}) };
+      // syncScene() builds the reference group from the imported script.
+      return node.id;
+    }
+    if (document.kind === 'three-model') {
+      const node = this.tree.createThreeModel(
+        document.name,
+        parentId,
+        document.script,
+        document.color,
+      );
+      node.opacity = document.opacity;
+      node.visible = document.visible;
+      node.primitiveColors = { ...(document.primitiveColors ?? {}) };
+      // syncScene() starts the asynchronous model-file load.
+      return node.id;
+    }
+    if (document.kind === 'vtk-model') {
+      const node = this.tree.createVtkModel(
+        document.name,
+        parentId,
+        document.script,
+        document.color,
+      );
+      node.opacity = document.opacity;
+      node.visible = document.visible;
+      node.primitiveColors = { ...(document.primitiveColors ?? {}) };
+      // syncScene() builds the VTK reference group from the script.
+      return node.id;
+    }
     let bodyIds: string[] = [];
     try {
       const evaluated = await this.evaluateNodeScript(
@@ -9195,6 +12239,30 @@ private registerAssistantWorkspacePanel(): void {
         badge: 'CAD',
         disabled: this.isMutationBlocked() || !this.ready,
         action: () => this.pickReferenceFile(referenceNode),
+      });
+    }
+
+    if (primary?.type === 'three-model') {
+      const modelNode = primary;
+      items.push({
+        id: 'replace-three-model',
+        label: t('tree.threeModelReplace'),
+        icon: 'upload',
+        badge: '3D',
+        disabled: this.isMutationBlocked() || !this.ready,
+        action: () => this.pickThreeModelFile(modelNode),
+      });
+    }
+
+    if (primary?.type === 'vtk-model') {
+      const modelNode = primary;
+      items.push({
+        id: 'replace-vtk-model',
+        label: t('tree.vtkModelReplace'),
+        icon: 'upload',
+        badge: 'VTK',
+        disabled: this.isMutationBlocked() || !this.ready,
+        action: () => this.pickVtkModelFile(modelNode),
       });
     }
 
@@ -9904,6 +12972,7 @@ private registerAssistantWorkspacePanel(): void {
     this.pmSettingsDialog.refreshLanguage();
     this.jsonValueDialog.refreshLanguage();
     this.pmQuickEdit.refreshLanguage();
+    this.vtkVisualizationPanel.refreshLanguage();
     this.fillPmQuickPanels();
     this.vtkViewer.refreshLanguage();
     this.sketchEditor.refreshLanguage();
@@ -9912,6 +12981,7 @@ private registerAssistantWorkspacePanel(): void {
     this.clipPlaneDialog.refreshLanguage();
     this.elementAppearanceDialog.refreshLanguage();
     this.modelReferenceDialog.refreshLanguage();
+    this.workspaceReferenceDialog.refreshLanguage();
     this.drawingDialog.refreshLanguage();
     this.exportFormatDialog.refreshLanguage();
     this.workspaceDialog.refreshLanguage();
@@ -9927,6 +12997,7 @@ private registerAssistantWorkspacePanel(): void {
     this.bodies.clear();
     for (const body of scene) this.bodies.set(body.info.id, body);
     this.viewer.syncBodies(scene);
+    this.reconcileReferenceScenes();
     this.refreshBodyAppearance();
     // Body ids may have changed (PM re-evaluation, undo, paste); reattach
     // node-level section planes to the current primitives.
@@ -9964,6 +13035,7 @@ private registerAssistantWorkspacePanel(): void {
     this.renderPmResults();
     this.renderInspector();
     this.pmQuickEdit.setTarget(this.quickEditTarget());
+    this.vtkVisualizationPanel.setTarget(this.vtkVisualizationTarget());
     this.updateInspectorStatus();
     this.updateFileMenu();
     this.updateClipUI();
@@ -9976,6 +13048,121 @@ private registerAssistantWorkspacePanel(): void {
     const node = this.tree.getScriptNode(this.selectedNodeIds[0]);
     if (!node || node.type !== 'pm') return null;
     return { id: node.id, name: node.name, script: node.script };
+  }
+
+  /** The visualization panel follows exactly one selected VTK reference model. */
+  private vtkVisualizationTarget(): VtkVisualizationTarget | null {
+    if (this.selectedNodeIds.length !== 1) return null;
+    const node = this.tree.getScriptNode(this.selectedNodeIds[0]);
+    if (!node || node.type !== 'vtk-model') return null;
+    const reference = this.viewer.getReferenceScene(node.id);
+    const info = reference ? getVtkModelInfo(reference) : null;
+    if (!info) return null;
+    let config: VtkVisualizationConfig | null = null;
+    let meshMode: VtkMeshMode = 'surface';
+    try {
+      const document = parseVtkModelScript(node.script);
+      config = document.visualization;
+      meshMode = document.meshMode;
+    } catch {
+      config = null;
+    }
+    return { nodeId: node.id, nodeName: node.name, info, config, meshMode };
+  }
+
+  /**
+   * Switch a VTK reference model between surface-only display (the default,
+   * applying the ExtractSurface-style boundary filter while parsing) and the
+   * full volume mesh. The choice is stored in the node script and the model
+   * is re-parsed so the live scene and metadata reflect the selected scope.
+   */
+  private applyVtkModelMeshMode(
+    nodeId: string,
+    meshMode: VtkMeshMode,
+  ): void {
+    if (!this.ready) return;
+    if (this.isMutationBlocked() || this.editor.isOpen) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    const node = this.tree.getScriptNode(nodeId);
+    if (!node || node.type !== 'vtk-model') return;
+    const source = withVtkModelMeshMode(node.script, meshMode);
+    if (source === node.script) return;
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    node.script = source;
+    this.syncScene(false);
+    this.commitHistory(before);
+    this.scheduleTreePersist();
+    this.logPanel.info(
+      'vtk',
+      meshMode === 'volume'
+        ? `Switched VTK model "${node.name}" to full volume mesh display`
+        : `Switched VTK model "${node.name}" to surface-only display`,
+    );
+  }
+
+  /**
+   * Apply a visualization-panel colour configuration to the selected VTK
+   * model. The config is stored in the node script (so undo/redo, reload,
+   * workspace and scene archives preserve it) while the live Three.js scene
+   * is recoloured without reparsing the file.
+   */
+  private async applyVtkVisualizationConfig(
+    nodeId: string,
+    config: VtkVisualizationConfig | null,
+  ): Promise<void> {
+    if (!this.ready) return;
+    if (this.isMutationBlocked() || this.editor.isOpen) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    const node = this.tree.getScriptNode(nodeId);
+    if (!node || node.type !== 'vtk-model') return;
+    const reference = this.viewer.getReferenceScene(nodeId);
+    if (!reference) {
+      this.showToast(t('vtkVis.noScene'), 'error');
+      return;
+    }
+    const info = getVtkModelInfo(reference);
+    if (!info) {
+      this.showToast(t('vtkVis.noScene'), 'error');
+      return;
+    }
+    let normalized: VtkVisualizationConfig | null = null;
+    if (config) {
+      try {
+        normalized = normalizeVtkVisualizationConfig(info, config);
+      } catch (error) {
+        this.showToast(
+          t('vtkVis.configInvalid', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+          'error',
+        );
+        return;
+      }
+    }
+    this.flushAppearanceSession();
+    const before = this.captureSnapshot();
+    const source = withVtkModelVisualization(node.script, normalized);
+    if (source === node.script) {
+      applyVtkVisualization(reference, normalized);
+      return;
+    }
+    node.script = source;
+    // Keep the existing parsed scene; only the stored visualisation changed.
+    reference.group.userData.mclModelSource = source;
+    applyVtkVisualization(reference, normalized);
+    this.commitHistory(before);
+    this.scheduleTreePersist();
+    this.logPanel.info(
+      'viewer',
+      normalized
+        ? `Applied VTK colouring to "${node.name}" (${normalized.association} ${normalized.array})`
+        : `Cleared VTK colouring on "${node.name}"`,
+    );
   }
 
   /**
@@ -10036,15 +13223,30 @@ private registerAssistantWorkspacePanel(): void {
     const effectiveHidden = this.tree.effectivelyVisible(node) ? '' : ' is-effectively-hidden';
     const count = isFolder
       ? this.tree.scriptNodes(node).length
-      : node.bodyIds.length;
+      : node.type === 'three-scene' ||
+          node.type === 'three-model' ||
+          node.type === 'vtk-model'
+        ? (this.viewer.getReferenceScene(node.id)?.stats.objectCount ?? 0)
+        : node.bodyIds.length;
     const toggle = isFolder
       ? `<button class="tree-toggle${node.expanded ? ' is-open' : ''}" type="button" data-action="toggle" aria-label="${node.expanded ? t('tree.collapse') : t('tree.expand')}"><span class="icon">${icon('chevron')}</span></button>`
       : '<span class="tree-toggle tree-toggle-empty"></span>';
-    const color = isFolder
-      ? ''
-      : `<input class="tree-color" type="color" data-action="color" value="${node.color}" aria-label="${t('tree.color')}" title="${t('tree.color')}" />`;
+    const color =
+      isFolder ||
+      node.type === 'three-scene' ||
+      node.type === 'three-model'
+        ? ''
+        : `<input class="tree-color" type="color" data-action="color" value="${node.color}" aria-label="${t('tree.color')}" title="${t('tree.color')}" />`;
     const editTitle =
-      node.type === 'reference' ? t('tree.referenceReplace') : t('tree.edit');
+      node.type === 'reference'
+        ? t('tree.referenceReplace')
+        : node.type === 'three-scene'
+          ? t('tree.threeSceneEdit')
+          : node.type === 'three-model'
+            ? t('tree.threeModelReplace')
+            : node.type === 'vtk-model'
+              ? t('tree.vtkModelReplace')
+              : t('tree.edit');
     const edit = isFolder
       ? ''
       : `<button class="row-icon" type="button" data-action="edit" title="${editTitle}" aria-label="${editTitle}"><span class="icon">${icon('edit')}</span></button>`;
@@ -10065,11 +13267,15 @@ private registerAssistantWorkspacePanel(): void {
                 )
               : node.type === 'reference'
                 ? icon('file')
-                : icon(
-                    node.type === 'sketch' || node.type === 'jsketch'
-                      ? 'sketch'
-                      : 'script',
-                  )
+                : node.type === 'three-scene'
+                  ? icon('layers')
+                  : node.type === 'three-model' || node.type === 'vtk-model'
+                    ? icon('cubeOpen')
+                    : icon(
+                        node.type === 'sketch' || node.type === 'jsketch'
+                          ? 'sketch'
+                          : 'script',
+                      )
         }</span>
         <span class="tree-name">${escapeHtml(node.name)}</span>
         <span class="tree-badge">${count}</span>
@@ -10286,6 +13492,11 @@ private registerAssistantWorkspacePanel(): void {
     this.renderPmResults();
 
     const count = this.selectedPmResultIds.length;
+    const selectedItems = this.selectedPmResults().map((entry) =>
+      this.extractableResult(entry),
+    );
+    const extractable = this.resultExtractors.extractable(selectedItems);
+    const blocked = !this.ready || this.isMutationBlocked() || this.editor.isOpen;
     this.featureMenu.close();
     this.pmNodeMenu.close();
     this.pmResultMenu.open(
@@ -10299,21 +13510,119 @@ private registerAssistantWorkspacePanel(): void {
           badge: count > 1 ? String(count) : undefined,
           action: () => this.viewPmResult(item),
         },
+        {
+          id: 'extract-pm-result-model',
+          label: t('pmResult.extractModel'),
+          icon: 'cubeOpen',
+          badge: extractable.length > 1 ? String(extractable.length) : undefined,
+          disabled: blocked || extractable.length === 0,
+          action: () => void this.extractPmResults(item),
+        },
       ],
       { anchor: row },
     );
   };
 
+  private selectedPmResults(): PmResultItem[] {
+    return this.selectedPmResultIds
+      .map((id) => this.pmResultItems.find((candidate) => candidate.id === id))
+      .filter((entry): entry is PmResultItem => Boolean(entry));
+  }
+
+  private extractableResult(item: PmResultItem): {
+    id: string;
+    name: string;
+    nodeName: string;
+    value: Record<string, unknown>;
+    domainId: string;
+    domainType: string;
+  } {
+    const index = this.pmResultItems.indexOf(item);
+    return {
+      id: item.id,
+      name: this.pmResultDisplayName(item, index < 0 ? 0 : index),
+      nodeName: item.nodeName,
+      value: item.value,
+      domainId:
+        typeof item.value.domain_id === 'string' ? item.value.domain_id.trim() : '',
+      domainType:
+        typeof item.value.domain_type === 'string'
+          ? item.value.domain_type.trim()
+          : '',
+    };
+  }
+
+  /**
+   * Extract the selected execution results through their bound converters
+   * (currently VTK results become new `vtk-model` tree nodes).
+   */
+  private async extractPmResults(fallback: PmResultItem): Promise<void> {
+    if (!this.ready || this.isMutationBlocked() || this.editor.isOpen) {
+      this.showToast(t('toast.quickAddBusy'), 'error');
+      return;
+    }
+    const selected = this.selectedPmResults();
+    const items = selected.length > 0 ? selected : [fallback];
+    this.pmResultMenu.close();
+    const parentId = this.tree.creationParent(this.selectedNodeId);
+    let success = 0;
+    let lastError: string | null = null;
+    for (const item of items) {
+      const extractable = this.extractableResult(item);
+      const extractor = this.resultExtractors.resolve(
+        extractable.domainId,
+        extractable.domainType,
+      );
+      if (!extractor) continue;
+      try {
+        const extracted = await extractor.extract(extractable);
+        const nodes = Array.isArray(extracted) ? extracted : [extracted];
+        for (const node of nodes) {
+          if (node.type !== 'vtk-model') {
+            throw new Error(`Unsupported extracted node type "${node.type}".`);
+          }
+          await this.commitScriptNode(
+            null,
+            'vtk-model',
+            node.name,
+            node.script,
+            parentId,
+          );
+          success += 1;
+          this.logPanel.info(
+            'pm',
+            `Extracted ${extractable.domainType} result "${extractable.name}" as VTK reference model "${node.name}"`,
+          );
+        }
+      } catch (error) {
+        lastError = this.client.describeError(error);
+        this.logPanel.fail(
+          'pm',
+          error,
+          `Extracting result "${extractable.name}" as a reference model failed`,
+        );
+      }
+    }
+    if (success > 0) {
+      this.showToast(t('toast.pmResultExtracted', { count: success }));
+    } else {
+      this.showToast(
+        t('toast.pmResultExtractFailed', {
+          message: lastError ?? t('toast.pmResultNoExtractor'),
+        }),
+        'error',
+      );
+    }
+  }
+
   /** Bind or unbind the VTK viewer according to the local settings switch. */
   private syncVtkViewerBinding(): void {
     if (getVtkViewerEnabled()) {
-      this.resultViewers.register(this.vtkViewer, 'vtk_viewer_data', [
-        'Rectilinear_Grid',
-        'Image_Data',
-        'Poly_Data',
-        'Unstructured_Grid',
-        'Structured_Grid',
-      ]);
+      this.resultViewers.register(
+        this.vtkViewer,
+        VTK_VIEWER_DOMAIN_ID,
+        VTK_RESULT_DOMAIN_TYPES,
+      );
       return;
     }
     this.resultViewers.unregister(this.vtkViewer.viewerId);
@@ -10601,6 +13910,7 @@ private registerAssistantWorkspacePanel(): void {
       occ: this.getOccHandle(pick),
       node: pick ? null : this.nodeState(),
     });
+    this.ensureAnimationInspectorTimer();
   }
 
   private nodeState(): InspectorNodeState | null {
@@ -10612,6 +13922,10 @@ private registerAssistantWorkspacePanel(): void {
             .map((bodyId) => this.bodies.get(bodyId)?.info)
             .filter((info): info is NonNullable<typeof info> => Boolean(info))
         : [];
+    const modelDocument =
+      node.type === 'three-model' ? tryParseThreeModelScript(node.script) : null;
+    const vtkDocument =
+      node.type === 'vtk-model' ? tryParseVtkModelScript(node.script) : null;
     return {
       node,
       visible: this.tree.effectivelyVisible(node),
@@ -10623,6 +13937,44 @@ private registerAssistantWorkspacePanel(): void {
           ? this.selectedPrimitiveId
           : null,
       childCount: node.type === 'folder' ? this.tree.children(node.id).length : 0,
+      threeScene:
+        node.type === 'three-scene'
+          ? {
+              scale: node.threeScale,
+              upAxis: node.threeUpAxis,
+              stats: this.viewer.getReferenceScene(node.id)?.stats ?? null,
+            }
+          : node.type === 'three-model'
+            ? {
+                scale: modelDocument?.scale ?? 1,
+                upAxis: modelDocument?.upAxis ?? 'y',
+                stats: this.viewer.getReferenceScene(node.id)?.stats ?? null,
+              }
+            : node.type === 'vtk-model'
+              ? {
+                  scale: vtkDocument?.scale ?? 1,
+                  upAxis: vtkDocument?.upAxis ?? 'z',
+                  stats: this.viewer.getReferenceScene(node.id)?.stats ?? null,
+                }
+              : null,
+      threeModel:
+        node.type === 'three-model' && modelDocument
+          ? {
+              format: modelDocument.format,
+              fileName: modelDocument.fileName,
+              size: modelDocument.size,
+            }
+          : node.type === 'vtk-model' && vtkDocument
+            ? {
+                format: vtkDocument.format,
+                fileName: vtkDocument.fileName,
+                size: vtkDocument.size,
+              }
+            : null,
+      animation:
+        node.type === 'three-model'
+          ? (this.viewer.getReferenceScene(node.id)?.getAnimationState() ?? null)
+          : null,
     };
   }
 
@@ -10673,7 +14025,15 @@ private registerAssistantWorkspacePanel(): void {
   }
 
   private updateEmptyState(): void {
-    this.emptyState.classList.toggle('is-hidden', this.bodies.size > 0);
+    const hasVisibleScene = this.allScriptNodes().some(
+      (node) =>
+        (node.type === 'three-scene' ||
+          node.type === 'three-model' ||
+          node.type === 'vtk-model') &&
+        this.tree.effectivelyVisible(node) &&
+        Boolean(this.viewer.getReferenceScene(node.id)),
+    );
+    this.emptyState.classList.toggle('is-hidden', this.bodies.size > 0 || hasVisibleScene);
   }
 
   // ---------- toolbar state ----------
@@ -10742,9 +14102,11 @@ private registerAssistantWorkspacePanel(): void {
     // The confirm dialog owns Escape/Enter while it is open and must not let
     // a stray Escape clear the geometry-tree selection behind it.
     if (this.confirmDialog.isOpen) return;
-    // The assistant question panel owns its keys (Escape cancels the question).
+    // The assistant question/permission panels own their keys (Escape cancels).
     if (this.assistantQuestionDialog.isOpen) return;
+    if (this.assistantPermissionDialog.isOpen) return;
     if (this.modelReferenceDialog.isOpen) return;
+    if (this.workspaceReferenceDialog.isOpen) return;
     if (this.drawingDialog.isOpen || this.drawingPreviewDialog.isOpen) return;
     if (this.clipPlaneDialog.isOpen || this.elementAppearanceDialog.isOpen) return;
     // The result viewers are non-modal tool windows: the editor behind them
@@ -11316,6 +14678,9 @@ private registerAssistantWorkspacePanel(): void {
 
   private hideLoading(): void {
     if (!this.loading.isConnected || this.loading.classList.contains('is-ready')) return;
+    // The boot CSS keeps the raw application hidden until this point so the
+    // first paint only shows the styled loading card.
+    document.documentElement.dataset.appReady = '1';
     // The engine animation hands over to the MCL wordmark before the overlay
     // fades out, so startup ends with the system logo rather than a spinner.
     this.loading.classList.add('is-ready');

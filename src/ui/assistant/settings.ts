@@ -17,6 +17,7 @@ const KEYS = {
   model: 'mcl_web_assistant_model',
   defaultProvider: 'mcl_web_assistant_default_provider',
   defaultModel: 'mcl_web_assistant_default_model',
+  backend: 'mcl_web_assistant_backend',
   scanEnabled: 'mcl_web_assistant_scan_enabled',
   scanDirectory: 'mcl_web_assistant_scan_directory',
   scanInterval: 'mcl_web_assistant_scan_interval',
@@ -70,6 +71,11 @@ export interface AssistantSettings {
   /** Preferred route used by a new conversation; empty means catalog default. */
   defaultProvider: string;
   defaultModel: string;
+  /**
+   * Backend id (e.g. "dsh" or "claude"). Empty means "use the bridge's
+   * configured default backend"; the bridge selects the backend per request.
+   */
+  backend: string;
   /** Periodic scan of one directory inside the workspace. */
   scanEnabled: boolean;
   scanDirectory: string;
@@ -319,6 +325,7 @@ export function getAssistantSettings(): AssistantSettings {
     model: sanitizeRoutePart(readRaw(KEYS.model)),
     defaultProvider: sanitizeRoutePart(readRaw(KEYS.defaultProvider)),
     defaultModel: sanitizeRoutePart(readRaw(KEYS.defaultModel)),
+    backend: sanitizeRoutePart(readRaw(KEYS.backend)),
     scanEnabled: readBoolean(KEYS.scanEnabled, false),
     scanDirectory: readScanDirectory(),
     scanIntervalSeconds: readScanIntervalSeconds(),
@@ -415,6 +422,16 @@ export function setAssistantDefaultModel(provider: string, model: string): void 
 }
 
 /**
+ * Pick the assistant backend (for example "dsh" or "claude"). An empty value
+ * means "follow the bridge's configured default backend".
+ */
+export function setAssistantBackend(backend: string): void {
+  const next = sanitizeRoutePart(backend);
+  writeRaw(KEYS.backend, next || null);
+  notifyAssistantSettings();
+}
+
+/**
  * Rotate the chat session and forget the previous conversation. The current
  * model selection is cleared, so the new conversation starts on the default
  * route (the one chosen in AI settings, or the bridge's catalog default).
@@ -438,12 +455,29 @@ export function assistantBaseUrl(settings = getAssistantSettings()): string {
   return settings.serviceUrl;
 }
 
+function assistantBackendQuery(settings: AssistantSettings): string {
+  return settings.backend
+    ? `backend=${encodeURIComponent(settings.backend)}`
+    : '';
+}
+
+function appendQuery(base: string, params: string[]): string {
+  const query = params.filter(Boolean).join('&');
+  return query ? `${base}?${query}` : base;
+}
+
 export function assistantHealthUrl(settings = getAssistantSettings()): string {
-  return `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/health`;
+  return appendQuery(
+    `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/health`,
+    [assistantBackendQuery(settings)],
+  );
 }
 
 export function assistantConfigUrl(settings = getAssistantSettings()): string {
-  return `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/config`;
+  return appendQuery(
+    `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/config`,
+    [assistantBackendQuery(settings)],
+  );
 }
 
 export function assistantChatUrl(settings = getAssistantSettings()): string {
@@ -466,12 +500,38 @@ export function assistantQuestionAnswerUrl(
   return `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/questions/answer`;
 }
 
+/** Pending Claude Code tool permission requests for the selected workspace. */
+export function assistantPermissionsUrl(
+  settings = getAssistantSettings(),
+): string {
+  const base = `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/permissions`;
+  const query = workspaceQuery(settings);
+  return query ? `${base}?${query}` : base;
+}
+
+/** Answer one pending Claude Code permission request. */
+export function assistantPermissionAnswerUrl(
+  settings = getAssistantSettings(),
+): string {
+  return `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/permissions/answer`;
+}
+
+/** Cancel/deny one pending Claude Code permission request. */
+export function assistantPermissionCancelUrl(
+  settings = getAssistantSettings(),
+): string {
+  return `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/permissions/cancel`;
+}
+
 export function assistantModelsUrl(
   settings = getAssistantSettings(),
   refresh = false,
 ): string {
   const base = `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/models`;
-  return refresh ? `${base}?refresh=1` : base;
+  return appendQuery(base, [
+    refresh ? 'refresh=1' : '',
+    assistantBackendQuery(settings),
+  ]);
 }
 
 /** Maximum attachment size the bridge accepts (32 MB). */
@@ -531,12 +591,30 @@ export function assistantWorkspaceMkdirUrl(
   return `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/workspace/mkdir?${params}`;
 }
 
-/** Deploy PM service skills into `<workspace>/.dsh/skills`. */
+/** Deploy PM service skills into the selected backend's skills directory. */
+export function assistantWorkspaceDeleteUrl(
+  settings = getAssistantSettings(),
+): string {
+  const base = `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/workspace/delete`;
+  const query = workspaceQuery(settings);
+  return query ? `${base}?${query}` : base;
+}
+
+export function assistantWorkspaceRenameUrl(
+  settings = getAssistantSettings(),
+): string {
+  const base = `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/workspace/rename`;
+  const query = workspaceQuery(settings);
+  return query ? `${base}?${query}` : base;
+}
+
 export function assistantSkillsDeployUrl(
   settings = getAssistantSettings(),
 ): string {
   const base = `${settings.serviceUrl.replace(/\/+$/, '')}/api/assistant/skills/deploy`;
-  const query = workspaceQuery(settings);
+  const query = [workspaceQuery(settings), assistantBackendQuery(settings)]
+    .filter(Boolean)
+    .join('&');
   return query ? `${base}?${query}` : base;
 }
 

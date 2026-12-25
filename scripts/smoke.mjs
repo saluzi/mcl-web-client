@@ -449,7 +449,7 @@ await step('merged top toolbar and modeling panels', async () => {
   if (state.uploadInput !== 1) throw new Error('hidden source upload input is missing');
   if (
     state.menuItems.join() !==
-    'upload-source,upload-reference,download-source,export-step,export-brep,export-iges,export-stl,import-pm-tree,export-pm-folder,export-pm-all'
+    'upload-source,upload-reference,upload-three-model,upload-vtk-model,upload-three-scene,download-source,export-step,export-brep,export-iges,export-stl,export-scene,import-scene,import-pm-tree,export-pm-folder,export-pm-all'
   ) {
     throw new Error(`unexpected File menu items: ${state.menuItems.join()}`);
   }
@@ -465,7 +465,7 @@ await step('merged top toolbar and modeling panels', async () => {
   if (state.leftTabs.join() !== 'geometry,primitives,pm-services,workspace,settings,assistant-settings') {
     throw new Error(`unexpected left dock tabs: ${state.leftTabs.join()}`);
   }
-  if (state.rightTabs.join() !== 'inspector,pm-quick-edit,features,assistant') {
+  if (state.rightTabs.join() !== 'inspector,pm-quick-edit,features,vtk-visualization,assistant') {
     throw new Error(`unexpected right dock tabs: ${state.rightTabs.join()}`);
   }
   if (state.activeLeft !== 'geometry') throw new Error('left dock should start on the tree tab');

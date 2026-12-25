@@ -10,6 +10,14 @@
  * - `pm` sends a JSON script to the remote PM service and receives BREP.
  * - `sketch` stores a PlaneGCS sketch document.
  * - `jsketch` stores a native JSketcher SketchFormat_V3 document.
+ * - `three-scene` stores a Three.js `createScene()` script rendered as a
+ *   display-only THREE.Group; it never enters the OCCT body table.
+ * - `three-model` stores a model file (glTF/GLB, OBJ, PLY, 3MF, FBX, 3DM,
+ *   USD/USDZ or Collada DAE) loaded through three.js loaders into a
+ *   display-only THREE.Group, outside the OCCT body table.
+ * - `vtk-model` stores a VTK XML dataset/multiblock file (VTP/VTU/VTS/VTI/VTM)
+ *   parsed with the VTK XML parser and rendered by three.js in a display-only
+ *   reference group, outside the OCCT body table.
  */
 
 export interface FolderNode {
@@ -79,12 +87,40 @@ export interface JsketcherNode extends ScriptNodeBase {
   type: 'jsketch';
 }
 
+/**
+ * A ThreeScene reference node stores a JavaScript `createScene()` function
+ * whose `THREE.Scene` is migrated into a display-only `THREE.Group`.
+ */
+export interface ThreeSceneNode extends ScriptNodeBase {
+  type: 'three-scene';
+  /** Uniform scale applied to the reference group (1 = millimetres). */
+  threeScale: number;
+  /** Source up axis: 'y' rotates Y-up scenes to CAD Z-up; 'z' keeps Z-up. */
+  threeUpAxis: 'y' | 'z';
+}
+
+/**
+ * A reference model file loaded through the three.js loader ecosystem and
+ * rendered as a display-only THREE.Group.
+ */
+export interface ThreeModelNode extends ScriptNodeBase {
+  type: 'three-model';
+}
+
+/** A VTK reference model parsed from VTP/VTU/VTS/VTI/VTM and rendered by three.js. */
+export interface VtkModelNode extends ScriptNodeBase {
+  type: 'vtk-model';
+}
+
 export type ScriptNode =
   | GeometryNode
   | ReferenceNode
   | PmNode
   | SketchNode
-  | JsketcherNode;
+  | JsketcherNode
+  | ThreeSceneNode
+  | ThreeModelNode
+  | VtkModelNode;
 
 export type TreeNode = FolderNode | ScriptNode;
 
@@ -178,6 +214,31 @@ export class TreeModel {
     return this.createScriptNode('reference', name, parentId, script, bodyIds, color);
   }
 
+  createThreeModel(
+    name: string,
+    parentId: string | null,
+    script: string,
+    color?: string,
+  ): ThreeModelNode {
+    return this.createScriptNode(
+      'three-model',
+      name,
+      parentId,
+      script,
+      [],
+      color,
+    );
+  }
+
+  createVtkModel(
+    name: string,
+    parentId: string | null,
+    script: string,
+    color?: string,
+  ): VtkModelNode {
+    return this.createScriptNode('vtk-model', name, parentId, script, [], color);
+  }
+
   createPm(
     name: string,
     parentId: string | null,
@@ -209,6 +270,27 @@ export class TreeModel {
     color?: string,
   ): JsketcherNode {
     return this.createScriptNode('jsketch', name, parentId, script, bodyIds, color);
+  }
+
+  createThreeScene(
+    name: string,
+    parentId: string | null,
+    script: string,
+    color?: string,
+    scale = 1,
+    upAxis: 'y' | 'z' = 'y',
+  ): ThreeSceneNode {
+    const node = this.createScriptNode(
+      'three-scene',
+      name,
+      parentId,
+      script,
+      [],
+      color,
+    );
+    node.threeScale = scale;
+    node.threeUpAxis = upAxis;
+    return node;
   }
 
   private createScriptNode<T extends ScriptNode['type']>(
@@ -251,6 +333,26 @@ export class TreeModel {
     };
     visit(node);
     return removed;
+  }
+
+  /**
+   * Reparent a node under a folder (or `null` for the tree root). Rejects
+   * missing/non-folder parents, cycles and no-op moves (returns false).
+   */
+  move(id: string, parentId: string | null): boolean {
+    const node = this.get(id);
+    if (!node || parentId === node.parentId) return false;
+    if (parentId) {
+      const parent = this.get(parentId);
+      if (!parent || parent.type !== 'folder') return false;
+      let cursor: TreeNode | null = parent;
+      while (cursor) {
+        if (cursor.id === id) return false;
+        cursor = cursor.parentId ? this.get(cursor.parentId) : null;
+      }
+    }
+    node.parentId = parentId;
+    return true;
   }
 
   /** Deep, detached copy for the undo/redo history. */

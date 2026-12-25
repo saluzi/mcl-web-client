@@ -27,10 +27,12 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import YAML from 'yaml';
 import {
+  deleteWorkspaceEntry,
   describeWorkspace,
   ensureWorkspaceDirectory,
   listWorkspace,
   MAX_UPLOAD_BYTES,
+  renameWorkspaceFile,
   resolveWorkspaceFile,
   resolveWorkspacePath,
   saveWorkspaceUpload,
@@ -45,13 +47,38 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_SKILLS_BODY_BYTES = 64 * 1024 * 1024;
 const MAX_TOOL_TEXT = 200_000;
 
+const BACKEND_IDS = ['dsh', 'claude'];
+const CLAUDE_PROVIDER = 'anthropic';
+// `default` means "do not pass --model": Claude Code uses its own configured
+// default model, which also works with custom Anthropic-compatible gateways.
+const CLAUDE_DEFAULT_MODEL = 'default';
+const CLAUDE_MODELS = [
+  { id: 'default', label: 'Claude Code default' },
+  { id: 'claude-opus-5-6', label: 'Claude Opus 5.6' },
+  { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
+  { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' },
+];
+const CLAUDE_PERMISSION_MODES = new Set([
+  'default',
+  'acceptEdits',
+  'auto',
+  'bypassPermissions',
+  'manual',
+  'dontAsk',
+  'plan',
+]);
+
 // ---------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------
 
 const HELP = `mcl-web assistant bridge ${VERSION}
 
-Bridges the browser assistant-ui chat panel to a DeepSeek Harness SDK runtime.
+Bridges the browser assistant-ui chat panel to a selectable coding-agent backend:
+DeepSeek Harness (dsh) or Claude Code (claude CLI). The backend can be chosen
+per request (chat body backend / models?backend= / config?backend=) so the web
+settings can switch between installed backends without restarting the bridge.
 
 Usage:
   node server/assistant_bridge.mjs [options]
@@ -59,16 +86,39 @@ Usage:
 Options:
   --host <address>          Bind address (default 127.0.0.1)
   --port <number>           HTTP port (default 8030)
-  --mock                    Serve a deterministic mock agent (no DSH, no model)
+  --backend <id>            Default backend: dsh or claude (default: dsh)
+  --mock                    Serve a deterministic mock agent (no backend/model)
   --provider <name>         Default DSH provider route (default: DSH's own config)
-  --model <name>            Default DSH model (default: DSH's own config)
-  --max-tokens <number>     Optional output token cap
-  --workspace <name>        Workspace below ./workspaces used as DSH's working
-                            directory (default: default; nested names allowed)
+  --model <name>            Default model (dsh: DSH config; claude: Claude model id)
+  --max-tokens <number>     Optional output token cap (DSH)
+  --workspace <name>        Workspace below ./workspaces used as the agent's
+                            working directory (default: default; nested allowed)
   --cwd <dir>               Legacy alias for an absolute workspace directory
                             (must also stay inside ./workspaces)
   --dsh-command <command>   DSH executable (default: local @deepseek-ai/dsh)
   --dsh-args <json>         Extra JSON array of arguments appended to the DSH command
+  --claude-command <cmd>    Claude Code executable path (default: bundled Claude
+                            Agent SDK executable)
+  --claude-args <json>      Extra JSON array of CLI arguments (permission flags
+                            such as --allowedTools/--permission-mode are folded
+                            into the SDK options; others pass through)
+  --claude-permission-mode <mode>
+                            Claude permission mode (default: bypassPermissions;
+                            choices: default, acceptEdits, auto,
+                            bypassPermissions, manual/dontAsk, plan)
+  --claude-allowed-tools <list>
+                            Comma-separated or JSON list of pre-authorized tools
+                            (e.g. "Read,Write,Edit,Glob,Grep")
+  --claude-disallowed-tools <list>
+                            Comma-separated or JSON list of denied tools
+  --claude-permission-prompts <host|none>
+                            Interactive permission prompts: host (default,
+                            Web UI approval via canUseTool for non-bypass
+                            modes) or none (auto-deny); bypassPermissions
+                            never prompts
+  --permission-timeout-ms <ms>
+                            Deny an unanswered Web permission request after this
+                            long (default 300000)
   --filebrowser-root <dir>  File Browser data root; enables per-user scopes
   --internal-token <token>  Shared secret required when File Browser mode is on
   --token <token>           Require "Authorization: Bearer <token>" on /api routes
@@ -79,23 +129,34 @@ Options:
 
 Environment:
   MCL_ASSISTANT_HOST, MCL_ASSISTANT_PORT, MCL_ASSISTANT_MOCK,
-  MCL_ASSISTANT_PROVIDER, MCL_ASSISTANT_MODEL, MCL_ASSISTANT_MAX_TOKENS,
-  MCL_ASSISTANT_WORKSPACE, MCL_ASSISTANT_CWD, MCL_ASSISTANT_TOKEN,
-  MCL_ASSISTANT_FILEBROWSER_ROOT, MCL_ASSISTANT_INTERNAL_TOKEN,
-  MCL_ASSISTANT_ALLOW_ORIGINS, MCL_ASSISTANT_TURN_TIMEOUT_MS, DSH_COMMAND,
-  DSH_ARGS
+  MCL_ASSISTANT_BACKEND, MCL_ASSISTANT_PROVIDER, MCL_ASSISTANT_MODEL,
+  MCL_ASSISTANT_MAX_TOKENS, MCL_ASSISTANT_WORKSPACE, MCL_ASSISTANT_CWD,
+  MCL_ASSISTANT_TOKEN, MCL_ASSISTANT_FILEBROWSER_ROOT,
+  MCL_ASSISTANT_INTERNAL_TOKEN, MCL_ASSISTANT_ALLOW_ORIGINS,
+  MCL_ASSISTANT_TURN_TIMEOUT_MS, MCL_ASSISTANT_PERMISSION_TIMEOUT_MS,
+  DSH_COMMAND, DSH_ARGS, CLAUDE_COMMAND, CLAUDE_ARGS,
+  MCL_ASSISTANT_CLAUDE_COMMAND, MCL_ASSISTANT_CLAUDE_ARGS,
+  MCL_ASSISTANT_CLAUDE_PERMISSION_MODE,
+  MCL_ASSISTANT_CLAUDE_ALLOWED_TOOLS, MCL_ASSISTANT_CLAUDE_DISALLOWED_TOOLS,
+  MCL_ASSISTANT_CLAUDE_PERMISSION_PROMPTS
 
 Endpoints:
-  GET  /health                     unauthenticated liveness + harness state
+  GET  /health                     unauthenticated liveness + harness state (?backend=)
   GET  /api/assistant/health       same as /health (same-origin proxy friendly)
-  GET  /api/assistant/config       effective bridge configuration
+  GET  /api/assistant/config       effective bridge configuration (?backend=)
+  GET  /api/assistant/models       backend model catalog (?backend=&refresh=1)
   GET  /api/assistant/workspace    list one workspace directory (?path=)
   GET  /api/assistant/workspace/file  read one workspace file (?path=)
   POST /api/assistant/workspace/write write one workspace file (?path=&unique=1)
   POST /api/assistant/workspace/mkdir create one workspace directory (?path=)
-  POST /api/assistant/skills/deploy   deploy PM skill archives into .dsh/skills
+  POST /api/assistant/workspace/delete delete one workspace file or folder
+  POST /api/assistant/workspace/rename rename one workspace file (?path=, ?name=)
+  POST /api/assistant/skills/deploy   deploy PM skill archives (?backend=dsh|claude or ?directory=.dsh/skills|.claude/skills; dsh -> .dsh/skills, claude -> .claude/skills)
   POST /api/assistant/uploads      store an uploaded chat attachment
-  POST /api/assistant/chat         SSE data-stream chat (assistant-ui)
+  GET  /api/assistant/permissions  list pending Claude tool permission requests
+  POST /api/assistant/permissions/answer  allow/allow_session/deny a request
+  POST /api/assistant/permissions/cancel  deny/cancel a pending permission request
+  POST /api/assistant/chat         SSE data-stream chat (assistant-ui; body backend)
 `;
 
 function parseArguments(argv) {
@@ -177,11 +238,42 @@ function readConfiguration(argv) {
   const maxTokensRaw =
     args.value('max-tokens') ?? env.MCL_ASSISTANT_MAX_TOKENS ?? '';
   const maxTokens = maxTokensRaw === '' ? undefined : Number(maxTokensRaw);
+  const backendRaw = String(
+    args.value('backend') ?? env.MCL_ASSISTANT_BACKEND ?? '',
+  ).trim();
+  const backendId = normaliseBackendId(backendRaw);
+  if (backendRaw && !backendId) {
+    throw new Error(
+      `Unknown assistant backend "${backendRaw}". Supported backends: ${BACKEND_IDS.join(', ')}.`,
+    );
+  }
+  const claudePermissionMode = String(
+    args.value('claude-permission-mode') ??
+      env.MCL_ASSISTANT_CLAUDE_PERMISSION_MODE ??
+      'bypassPermissions',
+  ).trim() || 'bypassPermissions';
+  if (!CLAUDE_PERMISSION_MODES.has(claudePermissionMode)) {
+    throw new Error(
+      `Unknown Claude permission mode "${claudePermissionMode}". Supported modes: ${[...CLAUDE_PERMISSION_MODES].join(', ')}.`,
+    );
+  }
+  const claudePermissionPrompts = String(
+    args.value('claude-permission-prompts') ??
+      env.MCL_ASSISTANT_CLAUDE_PERMISSION_PROMPTS ??
+      'host',
+  ).trim() || 'host';
+  if (!['host', 'none'].includes(claudePermissionPrompts)) {
+    throw new Error(
+      `Unknown Claude permission prompt target "${claudePermissionPrompts}". Use "host" or "none".`,
+    );
+  }
+  const mock = args.flag('mock') || parseBoolean(env.MCL_ASSISTANT_MOCK, false);
 
   return {
     host: args.value('host') ?? env.MCL_ASSISTANT_HOST ?? '127.0.0.1',
     port: Number.isFinite(port) ? port : 8030,
-    mock: args.flag('mock') || parseBoolean(env.MCL_ASSISTANT_MOCK, false),
+    mock: mock || backendId === 'mock',
+    backend: backendId === 'mock' || mock ? 'mock' : backendId || 'dsh',
     // Empty means "use the route configured in DSH's own profile"; the
     // catalog service fills it in from `dsh-agent-default-model` (or the first
     // configured provider when that entry is absent).
@@ -197,7 +289,39 @@ function readConfiguration(argv) {
     filebrowserMode: Boolean(filebrowserRoot),
     internalToken,
     dshCommand: args.value('dsh-command') ?? env.DSH_COMMAND ?? '',
-    dshArgs: parseDshArgs(args.value('dsh-args') ?? env.DSH_ARGS ?? ''),
+    dshArgs: parseArgsList(args.value('dsh-args') ?? env.DSH_ARGS ?? ''),
+    claudeCommand: String(
+      args.value('claude-command') ??
+        env.MCL_ASSISTANT_CLAUDE_COMMAND ??
+        env.CLAUDE_COMMAND ??
+        '',
+    ).trim(),
+    claudeArgs: parseArgsList(
+      args.value('claude-args') ??
+        env.MCL_ASSISTANT_CLAUDE_ARGS ??
+        env.CLAUDE_ARGS ??
+        '',
+    ),
+    claudePermissionMode,
+    claudePermissionPrompts,
+    claudeAllowedTools: parseToolList(
+      args.value('claude-allowed-tools') ??
+        env.MCL_ASSISTANT_CLAUDE_ALLOWED_TOOLS ??
+        '',
+    ),
+    claudeDisallowedTools: parseToolList(
+      args.value('claude-disallowed-tools') ??
+        env.MCL_ASSISTANT_CLAUDE_DISALLOWED_TOOLS ??
+        '',
+    ),
+    permissionTimeoutMs: Math.max(
+      5000,
+      parseNumber(
+        args.value('permission-timeout-ms') ??
+          env.MCL_ASSISTANT_PERMISSION_TIMEOUT_MS,
+        300_000,
+      ),
+    ),
     token: args.value('token') ?? env.MCL_ASSISTANT_TOKEN ?? '',
     allowOrigins: String(
       args.value('allow-origin') ??
@@ -215,7 +339,20 @@ function readConfiguration(argv) {
   };
 }
 
-function parseDshArgs(value) {
+function normaliseBackendId(value) {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!raw) return '';
+  if (['dsh', 'deepseek', 'deepseek-harness', 'deepseek_harness'].includes(raw)) {
+    return 'dsh';
+  }
+  if (['claude', 'claude-code', 'claude_code', 'anthropic'].includes(raw)) {
+    return 'claude';
+  }
+  if (raw === 'mock') return 'mock';
+  return '';
+}
+
+function parseArgsList(value) {
   if (!value) return [];
   try {
     const parsed = JSON.parse(value);
@@ -226,6 +363,28 @@ function parseDshArgs(value) {
     // Fall through to the shell-like split below.
   }
   return String(value).match(/(?:[^\s"]+|"[^"]*")+/g)?.map((part) => part.replace(/^"|"$/g, '')) ?? [];
+}
+
+function parseToolList(value) {
+  if (value === undefined || value === null) return [];
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item).trim()).filter(Boolean);
+  }
+  const text = String(value).trim();
+  if (!text) return [];
+  try {
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) {
+      return parsed.map((item) => String(item).trim()).filter(Boolean);
+    }
+    if (typeof parsed === 'string' && parsed.trim()) return [parsed.trim()];
+  } catch {
+    // Comma/space separated list below.
+  }
+  return text
+    .split(/[,\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 // ---------------------------------------------------------------------------
@@ -250,11 +409,11 @@ function setCorsHeaders(config, req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-MCL-Assistant-Session, X-MCL-File-Name, X-MCL-File-Type',
+    'Content-Type, Authorization, X-MCL-Assistant-Session, X-MCL-Assistant-Backend, X-MCL-File-Name, X-MCL-File-Type',
   );
   res.setHeader(
     'Access-Control-Expose-Headers',
-    'X-MCL-Assistant-Session, X-Vercel-AI-Data-Stream',
+    'X-MCL-Assistant-Session, X-MCL-Assistant-Backend, X-Vercel-AI-Data-Stream',
   );
 }
 
@@ -1564,6 +1723,88 @@ function mockCatalog(config) {
   };
 }
 
+function claudeDefaultModel(config) {
+  // `--model` is backend-specific: only use it as a Claude model when the
+  // bridge was started with the Claude backend, so a DSH model id never leaks
+  // into the Claude catalog.
+  return config.backend === 'claude' && config.model
+    ? config.model
+    : CLAUDE_DEFAULT_MODEL;
+}
+
+function claudeCatalog(config) {
+  const defaultModel = claudeDefaultModel(config);
+  const extras = CLAUDE_MODELS.some((model) => model.id === defaultModel)
+    ? CLAUDE_MODELS
+    : [{ id: defaultModel, label: defaultModel }, ...CLAUDE_MODELS];
+  return {
+    providers: [
+      {
+        id: CLAUDE_PROVIDER,
+        label: 'Claude Code',
+        models: dedupeModels(extras),
+      },
+    ],
+    default: { provider: CLAUDE_PROVIDER, model: defaultModel },
+    source: 'claude',
+    error: null,
+  };
+}
+
+function assistantBackendList(config) {
+  if (config.mock) {
+    return [
+      {
+        id: 'mock',
+        label: 'Mock agent',
+        description: 'Deterministic local mock assistant',
+      },
+    ];
+  }
+  return [
+    {
+      id: 'dsh',
+      label: 'DeepSeek Harness',
+      description: 'DeepSeek Harness (dsh --profile sdk)',
+    },
+    {
+      id: 'claude',
+      label: 'Claude Code',
+      description: 'Claude Code CLI (claude -p --output-format stream-json)',
+    },
+  ];
+}
+
+/** Resolve an optional requested backend id (query/body) against the config. */
+function resolveBackendId(config, raw) {
+  if (config.mock) return 'mock';
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!value) {
+    return BACKEND_IDS.includes(config.backend) ? config.backend : 'dsh';
+  }
+  const id = normaliseBackendId(value);
+  if (!id || id === 'mock') {
+    const error = new Error(
+      `Unknown assistant backend "${value}". Available backends: ${BACKEND_IDS.join(', ')}.`,
+    );
+    error.statusCode = 400;
+    error.code = 'unknown-backend';
+    throw error;
+  }
+  return id;
+}
+
+function createStaticCatalogService(catalog) {
+  return {
+    async get() {
+      return catalog;
+    },
+    peek() {
+      return catalog;
+    },
+  };
+}
+
 /** Run the stock CLI's documented `--dump-config` and parse the profile tree. */
 function discoverCatalog(config) {
   if (config.mock) return Promise.resolve(mockCatalog(config));
@@ -1911,6 +2152,289 @@ class QuestionHub {
 }
 
 // ---------------------------------------------------------------------------
+// Claude Code tool permissions (canUseTool -> browser approval panel)
+// ---------------------------------------------------------------------------
+
+function permissionPathInside(candidate, workspaceRoot) {
+  if (typeof candidate !== 'string' || !candidate.trim()) return true;
+  const value = candidate.trim();
+  if (value.startsWith('~')) return false;
+  const resolved = path.isAbsolute(value)
+    ? path.resolve(value)
+    : path.resolve(workspaceRoot, value);
+  const relative = path.relative(workspaceRoot, resolved);
+  return (
+    relative === '' ||
+    (!relative.startsWith('..') && !path.isAbsolute(relative))
+  );
+}
+
+function permissionInputPaths(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return [];
+  const paths = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (typeof value !== 'string' || !value.trim()) continue;
+    if (!/path|file|directory|dir$/i.test(key)) continue;
+    if (key === 'command' || key === 'content' || key === 'prompt') continue;
+    paths.push(value);
+  }
+  return paths;
+}
+
+export function classifyClaudePermission(toolName, input, cwd, blockedPath) {
+  const name = String(toolName ?? '');
+  const lower = name.toLowerCase();
+  const root = path.resolve(cwd || process.cwd());
+  if (/^(bash|powershell|terminal|shell)$/.test(lower)) {
+    return { risk: 'high', riskReason: 'command' };
+  }
+  if (blockedPath && !permissionPathInside(blockedPath, root)) {
+    return { risk: 'high', riskReason: 'outside-workspace' };
+  }
+  const writes =
+    /(write|edit|multiedit|notebookedit|delete|remove|move|rename|patch|apply|create|mkdir|rmdir)/i.test(
+      name,
+    );
+  const paths = permissionInputPaths(input);
+  if (writes && paths.some((candidate) => !permissionPathInside(candidate, root))) {
+    return { risk: 'high', riskReason: 'outside-workspace-write' };
+  }
+  if (writes) return { risk: 'medium', riskReason: 'workspace-write' };
+  if (/^(webfetch|websearch)$/i.test(lower)) {
+    return { risk: 'medium', riskReason: 'network' };
+  }
+  if (/^(read|glob|grep|ls|list|find|search|task|todowrite|todoread)$/i.test(lower)) {
+    return { risk: 'low', riskReason: 'read' };
+  }
+  if (lower.startsWith('mcp__')) {
+    return { risk: 'medium', riskReason: 'mcp' };
+  }
+  return { risk: 'medium', riskReason: 'tool' };
+}
+
+/**
+ * Pending Claude Code tool permission requests. `canUseTool` blocks inside
+ * `ask()` while the browser shows the approval panel; timeout, turn abort,
+ * owner shutdown and client disconnect all resolve the request as a denial so
+ * the Claude turn can never hang forever.
+ */
+export class PermissionHub {
+  constructor(log, timeoutMs = 300_000) {
+    this.log = log;
+    this.timeoutMs =
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 300_000;
+    this.pending = new Map();
+    this.serial = 0;
+  }
+
+  ask({
+    owner,
+    workspaceRoot,
+    sessionId = '',
+    requestId = '',
+    toolName,
+    input = {},
+    cwd = '',
+    toolUseID = '',
+    agentID = '',
+    title = '',
+    displayName = '',
+    description = '',
+    decisionReason = '',
+    blockedPath = '',
+    risk = 'medium',
+    riskReason = 'tool',
+    allowSessionAllowed = true,
+    defaultToNo = false,
+    signal,
+  }) {
+    if (typeof toolName !== 'string' || !toolName.trim()) {
+      return Promise.reject(new Error('The assistant sent an invalid permission request'));
+    }
+    const id =
+      typeof requestId === 'string' && requestId.trim()
+        ? requestId.trim()
+        : `permission-${++this.serial}`;
+    if (this.pending.has(id)) {
+      return Promise.reject(new Error(`Duplicate permission request ${id}`));
+    }
+    const root = path.resolve(workspaceRoot || process.cwd());
+    const entry = {
+      requestId: id,
+      sessionId: typeof sessionId === 'string' ? sessionId : '',
+      workspaceRoot: root,
+      toolName: toolName.trim(),
+      toolUseID: typeof toolUseID === 'string' ? toolUseID : '',
+      agentID: typeof agentID === 'string' ? agentID : '',
+      input:
+        input && typeof input === 'object' && !Array.isArray(input)
+          ? input
+          : {},
+      cwd: typeof cwd === 'string' && cwd.trim() ? cwd : root,
+      title: typeof title === 'string' ? title.slice(0, 2000) : '',
+      displayName: typeof displayName === 'string' ? displayName.slice(0, 500) : '',
+      description: typeof description === 'string' ? description.slice(0, 4000) : '',
+      decisionReason:
+        typeof decisionReason === 'string' ? decisionReason.slice(0, 2000) : '',
+      blockedPath: typeof blockedPath === 'string' ? blockedPath : '',
+      risk: ['low', 'medium', 'high'].includes(risk) ? risk : 'medium',
+      riskReason: typeof riskReason === 'string' ? riskReason : 'tool',
+      allowSessionAllowed: allowSessionAllowed === true,
+      defaultToNo: defaultToNo === true,
+      createdAt: Date.now(),
+      owner,
+      settle: null,
+    };
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const onAbort = () => {
+        this.cancelRequest(id, null, 'The assistant turn was cancelled.');
+      };
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+      const settle = (result) => {
+        if (settled) return;
+        settled = true;
+        this.pending.delete(id);
+        cleanup();
+        resolve(result);
+      };
+      entry.settle = settle;
+      this.pending.set(id, entry);
+      timer = setTimeout(() => {
+        this.log.warn(
+          `assistant permission ${id} (${entry.toolName}) timed out waiting for the user; denying`,
+        );
+        settle({
+          decision: 'deny',
+          message: 'Timed out waiting for user permission approval.',
+        });
+      }, this.timeoutMs);
+      timer.unref?.();
+      if (signal) {
+        if (signal.aborted) {
+          settle({
+            decision: 'deny',
+            message: 'The assistant turn was cancelled.',
+          });
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      this.log.info(
+        `assistant permission ${id} for ${entry.toolName} (${entry.risk}) is waiting for the user`,
+      );
+    });
+  }
+
+  list(workspaceRoot) {
+    const root = workspaceRoot ? path.resolve(workspaceRoot) : null;
+    return [...this.pending.values()]
+      .filter((entry) => !root || entry.workspaceRoot === root)
+      .sort((left, right) => left.createdAt - right.createdAt)
+      .map((entry) => ({
+        requestId: entry.requestId,
+        sessionId: entry.sessionId,
+        toolName: entry.toolName,
+        toolUseID: entry.toolUseID,
+        agentID: entry.agentID,
+        input: entry.input,
+        cwd: entry.cwd,
+        title: entry.title,
+        displayName: entry.displayName,
+        description: entry.description,
+        decisionReason: entry.decisionReason,
+        blockedPath: entry.blockedPath,
+        risk: entry.risk,
+        riskReason: entry.riskReason,
+        allowSessionAllowed: entry.allowSessionAllowed,
+        defaultToNo: entry.defaultToNo,
+        createdAt: entry.createdAt,
+      }));
+  }
+
+  answer(requestId, payload, workspaceRoot) {
+    const entry = this.pending.get(requestId);
+    if (!entry) return { status: 404, error: 'The permission request is no longer pending' };
+    if (
+      workspaceRoot &&
+      path.resolve(workspaceRoot) !== entry.workspaceRoot
+    ) {
+      return { status: 404, error: 'The permission request is no longer pending' };
+    }
+    const decision =
+      typeof payload?.decision === 'string' ? payload.decision.trim() : '';
+    if (!['allow', 'deny', 'allow_session'].includes(decision)) {
+      return {
+        status: 400,
+        error: 'decision must be "allow", "allow_session" or "deny"',
+      };
+    }
+    if (decision === 'allow_session' && !entry.allowSessionAllowed) {
+      return {
+        status: 400,
+        error: 'This high-risk permission request must be approved individually',
+      };
+    }
+    if (payload?.message !== undefined && typeof payload.message !== 'string') {
+      return { status: 400, error: 'message must be a string when provided' };
+    }
+    const message =
+      typeof payload?.message === 'string'
+        ? payload.message.slice(0, 2000)
+        : '';
+    entry.settle({
+      decision,
+      ...(decision === 'deny'
+        ? { message: message.trim() || 'The user denied this tool call.' }
+        : message.trim()
+          ? { message: message.trim() }
+          : {}),
+    });
+    this.log.info(
+      `assistant permission ${requestId} for ${entry.toolName} answered: ${decision}`,
+    );
+    return { status: 200 };
+  }
+
+  cancelRequest(requestId, workspaceRoot, message = '') {
+    const entry = this.pending.get(requestId);
+    if (!entry) return false;
+    if (
+      workspaceRoot &&
+      path.resolve(workspaceRoot) !== entry.workspaceRoot
+    ) {
+      return false;
+    }
+    entry.settle({
+      decision: 'deny',
+      message:
+        typeof message === 'string' && message.trim()
+          ? message.slice(0, 2000)
+          : 'The user cancelled the permission request.',
+    });
+    this.log.info(
+      `assistant permission ${requestId} for ${entry.toolName} was cancelled`,
+    );
+    return true;
+  }
+
+  cancelOwner(owner, message = 'The assistant turn ended before permission was granted.') {
+    for (const entry of [...this.pending.values()]) {
+      if (entry.owner === owner) {
+        this.cancelRequest(entry.requestId, null, message);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // DSH runtime wrapper
 // ---------------------------------------------------------------------------
 
@@ -2136,6 +2660,652 @@ class DshRuntime {
 }
 
 // ---------------------------------------------------------------------------
+// Claude Code runtime wrapper (Claude Agent SDK + Web permission approval)
+// ---------------------------------------------------------------------------
+
+function toolResultContent(value) {
+  if (typeof value === 'string') return [{ type: 'text', text: value }];
+  if (Array.isArray(value)) {
+    return value
+      .filter((block) => block && typeof block === 'object')
+      .map((block) => {
+        if (block.type === 'text' && typeof block.text === 'string') {
+          return { type: 'text', text: block.text };
+        }
+        if (block.type === 'image') return { type: 'image' };
+        return { type: 'text', text: typeof block.text === 'string' ? block.text : '' };
+      })
+      .filter((block) => block.type !== 'text' || block.text);
+  }
+  if (value === undefined || value === null) return [];
+  return [{ type: 'text', text: String(value) }];
+}
+
+function claudeArgsToExtraArgs(args) {
+  const extra = {};
+  const list = Array.isArray(args) ? args : [];
+  for (let index = 0; index < list.length; index += 1) {
+    const token = String(list[index] ?? '').trim();
+    if (!token.startsWith('--')) continue;
+    const body = token.slice(2);
+    const equals = body.indexOf('=');
+    if (equals > 0) {
+      extra[body.slice(0, equals)] = body.slice(equals + 1);
+      continue;
+    }
+    const next = list[index + 1];
+    if (next !== undefined && !String(next).startsWith('--')) {
+      extra[body] = String(next);
+      index += 1;
+    } else {
+      extra[body] = null;
+    }
+  }
+  return extra;
+}
+
+function dedupeStrings(values) {
+  const seen = new Set();
+  const result = [];
+  for (const value of values) {
+    const text = String(value ?? '').trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    result.push(text);
+  }
+  return result;
+}
+
+export function claudeSdkLaunchOptions(config) {
+  const extraArgs = claudeArgsToExtraArgs(config.claudeArgs);
+  let permissionMode = String(config.claudePermissionMode || 'bypassPermissions').trim() || 'bypassPermissions';
+  if (typeof extraArgs['permission-mode'] === 'string' && extraArgs['permission-mode'].trim()) {
+    permissionMode = extraArgs['permission-mode'].trim();
+  }
+  delete extraArgs['permission-mode'];
+  if (permissionMode === 'manual') permissionMode = 'default';
+  const validModes = new Set([
+    'default',
+    'acceptEdits',
+    'auto',
+    'bypassPermissions',
+    'plan',
+    'dontAsk',
+  ]);
+  if (!validModes.has(permissionMode)) {
+    throw new Error(
+      `Unsupported Claude permission mode "${permissionMode}". Supported modes: default, acceptEdits, auto, bypassPermissions, dontAsk, plan.`,
+    );
+  }
+
+  let permissionPrompts = String(config.claudePermissionPrompts || 'host').trim() || 'host';
+  if (
+    typeof extraArgs['permission-prompts'] === 'string' &&
+    extraArgs['permission-prompts'].trim()
+  ) {
+    permissionPrompts = extraArgs['permission-prompts'].trim();
+  }
+  delete extraArgs['permission-prompts'];
+  if (!['host', 'none'].includes(permissionPrompts)) {
+    throw new Error(`Unsupported Claude permission prompts target "${permissionPrompts}".`);
+  }
+
+  let allowedTools = Array.isArray(config.claudeAllowedTools)
+    ? [...config.claudeAllowedTools]
+    : [];
+  for (const key of ['allowedTools', 'allowed-tools']) {
+    if (extraArgs[key] === undefined) continue;
+    const value = extraArgs[key];
+    delete extraArgs[key];
+    if (typeof value === 'string') allowedTools.push(...parseToolList(value));
+  }
+  allowedTools = dedupeStrings(allowedTools);
+
+  let disallowedTools = Array.isArray(config.claudeDisallowedTools)
+    ? [...config.claudeDisallowedTools]
+    : [];
+  for (const key of ['disallowedTools', 'disallowed-tools']) {
+    if (extraArgs[key] === undefined) continue;
+    const value = extraArgs[key];
+    delete extraArgs[key];
+    if (typeof value === 'string') disallowedTools.push(...parseToolList(value));
+  }
+  disallowedTools = dedupeStrings(disallowedTools);
+
+  let allowDangerouslySkipPermissions = permissionMode === 'bypassPermissions';
+  if (extraArgs['dangerously-skip-permissions'] !== undefined) {
+    delete extraArgs['dangerously-skip-permissions'];
+    permissionMode = 'bypassPermissions';
+    allowDangerouslySkipPermissions = true;
+  }
+  if (extraArgs['allow-dangerously-skip-permissions'] !== undefined) {
+    delete extraArgs['allow-dangerously-skip-permissions'];
+    allowDangerouslySkipPermissions = true;
+  }
+
+  return {
+    permissionMode,
+    permissionPrompts,
+    allowedTools,
+    disallowedTools,
+    extraArgs,
+    allowDangerouslySkipPermissions,
+  };
+}
+
+/**
+ * Runs one Claude Code turn through the official Claude Agent SDK `query()`.
+ * `canUseTool` forwards each tool permission check to the Web UI through
+ * PermissionHub and blocks the turn until the user allows once, allows for the
+ * session (when safe) or denies; session ids are mapped so later turns resume
+ * the same Claude Code conversation.
+ */
+class ClaudeRuntime {
+  constructor(config, log, questionHub, permissionHub) {
+    this.config = config;
+    this.log = log;
+    this.questionHub = questionHub;
+    this.permissionHub = permissionHub;
+    this.lastError = null;
+    this.route = null;
+    this.cwd = config.cwd;
+    this.generation = 0;
+    this.readyInfo = null;
+    this.sessions = new Map();
+    this.sessionGrants = new Map();
+    this.activeTurns = new Set();
+    this.activeControllers = new Set();
+  }
+
+  hasSessionPermission(sessionId, toolName) {
+    const grants = this.sessionGrants.get(sessionId);
+    return Boolean(grants && grants.has(toolName));
+  }
+
+  grantSessionPermission(sessionId, toolName) {
+    if (!sessionId || !toolName) return;
+    let grants = this.sessionGrants.get(sessionId);
+    if (!grants) {
+      grants = new Set();
+      this.sessionGrants.set(sessionId, grants);
+    }
+    grants.add(toolName);
+    if (grants.size > 100) {
+      const oldest = grants.values().next().value;
+      if (oldest !== undefined) grants.delete(oldest);
+    }
+    if (this.sessionGrants.size > 500) {
+      const oldest = this.sessionGrants.keys().next().value;
+      if (oldest !== undefined) this.sessionGrants.delete(oldest);
+    }
+  }
+
+  async ensure(route, cwd = this.config.cwd) {
+    const target = {
+      provider: (route?.provider || CLAUDE_PROVIDER).trim(),
+      model: (route?.model || claudeDefaultModel(this.config)).trim(),
+    };
+    this.route = target;
+    this.cwd = cwd;
+    this.lastError = null;
+    this.readyInfo = { name: 'Claude Code', version: '' };
+    this.generation += 1;
+    return this;
+  }
+
+  rememberSession(sessionId, claudeSessionId) {
+    if (!sessionId || !claudeSessionId) return;
+    this.sessions.delete(sessionId);
+    this.sessions.set(sessionId, claudeSessionId);
+    if (this.sessions.size > 500) {
+      const oldest = this.sessions.keys().next().value;
+      if (oldest !== undefined) this.sessions.delete(oldest);
+    }
+  }
+
+  async runTurn({
+    turn,
+    sessionId,
+    prompt,
+    route,
+    workspaceRoot,
+    abortController,
+  }) {
+    if (turn.finished) return;
+    const target = route?.model
+      ? route
+      : this.route ?? {
+          provider: CLAUDE_PROVIDER,
+          model: claudeDefaultModel(this.config),
+        };
+    const model = (target.model || claudeDefaultModel(this.config)).trim();
+    let launch;
+    try {
+      launch = claudeSdkLaunchOptions(this.config);
+    } catch (error) {
+      turn.abort(failureMessage(error));
+      return;
+    }
+    const knownSession = this.sessions.get(sessionId) || '';
+    const claudeSessionId = knownSession || randomUUID();
+    const controller =
+      abortController instanceof AbortController
+        ? abortController
+        : new AbortController();
+    const turnOwner = { sessionId, createdAt: Date.now() };
+    this.activeTurns.add(turnOwner);
+    this.activeControllers.add(controller);
+
+    let settled = false;
+    let stepStarted = false;
+    let streamedText = false;
+    let streamedThinking = false;
+    let sawResult = false;
+    let sawInit = false;
+    let resultFailure = null;
+    let toolCounter = 0;
+    let sdkQuery = null;
+
+    const previousOnFinished = turn.onFinished;
+    const complete = () => {
+      if (settled) return;
+      settled = true;
+      this.activeTurns.delete(turnOwner);
+      this.activeControllers.delete(controller);
+      this.permissionHub?.cancelOwner(
+        turnOwner,
+        'The assistant turn ended before permission was granted.',
+      );
+      if (!controller.signal.aborted) {
+        try {
+          controller.abort();
+        } catch {
+          // Already aborted.
+        }
+      }
+      try {
+        previousOnFinished?.();
+      } catch {
+        // Cleanup errors must not hide the turn result.
+      }
+    };
+    turn.onFinished = complete;
+
+    const recordSession = (value) => {
+      if (typeof value === 'string' && value.trim()) {
+        this.rememberSession(sessionId, value.trim());
+      }
+    };
+
+    const finishOnce = (failure = null) => {
+      if (turn.finished) {
+        complete();
+        return;
+      }
+      if (failure) {
+        turn.failure = failure;
+        turn.finishReason = 'error';
+        this.lastError = failure;
+        if (knownSession) this.sessions.delete(sessionId);
+      }
+      if (stepStarted) {
+        stepStarted = false;
+        turn.endStep();
+      }
+      turn.finish();
+      complete();
+    };
+
+    const handleEvent = (event) => {
+      if (!event || typeof event !== 'object' || turn.finished) return;
+      switch (event.type) {
+        case 'system': {
+          if (event.subtype === 'init') {
+            sawInit = true;
+            recordSession(event.session_id);
+            this.log.info(
+              `Claude Code ready (${event.model ?? model}${
+                event.session_id ? `, session ${event.session_id}` : ''
+              }, permission mode ${event.permissionMode ?? launch.permissionMode})`,
+            );
+          }
+          break;
+        }
+        case 'stream_event': {
+          const inner = event.event;
+          if (!inner || typeof inner !== 'object') break;
+          if (inner.type === 'message_start') {
+            streamedText = false;
+            streamedThinking = false;
+          } else if (inner.type === 'content_block_delta') {
+            const delta = inner.delta;
+            if (
+              delta?.type === 'text_delta' &&
+              typeof delta.text === 'string' &&
+              delta.text
+            ) {
+              streamedText = true;
+              turn.write('0', delta.text);
+            } else if (
+              delta?.type === 'thinking_delta' &&
+              typeof delta.thinking === 'string' &&
+              delta.thinking
+            ) {
+              streamedThinking = true;
+              turn.write('g', delta.thinking);
+            }
+          } else if (inner.type === 'error') {
+            resultFailure =
+              inner.error?.message ||
+              inner.message ||
+              'Claude Code stream error';
+          }
+          break;
+        }
+        case 'assistant': {
+          recordSession(event.session_id);
+          const content = Array.isArray(event.message?.content)
+            ? event.message.content
+            : [];
+          for (const block of content) {
+            if (!block || typeof block !== 'object') continue;
+            if (block.type === 'tool_use') {
+              toolCounter += 1;
+              turn.handleToolCall(sessionId, {
+                callId:
+                  typeof block.id === 'string' && block.id
+                    ? block.id
+                    : `claude-tool-${toolCounter}`,
+                name:
+                  typeof block.name === 'string' && block.name
+                    ? block.name
+                    : 'tool',
+                arguments: JSON.stringify(block.input ?? {}),
+              });
+            } else if (block.type === 'text') {
+              if (!streamedText && typeof block.text === 'string' && block.text) {
+                turn.write('0', block.text);
+              }
+            } else if (block.type === 'thinking') {
+              if (
+                !streamedThinking &&
+                typeof block.thinking === 'string' &&
+                block.thinking
+              ) {
+                turn.write('g', block.thinking);
+              }
+            }
+          }
+          // Each assistant event closes one streamed model message.
+          streamedText = false;
+          streamedThinking = false;
+          break;
+        }
+        case 'user': {
+          const content = Array.isArray(event.message?.content)
+            ? event.message.content
+            : [];
+          for (const block of content) {
+            if (!block || block.type !== 'tool_result') continue;
+            const callId =
+              typeof block.tool_use_id === 'string' ? block.tool_use_id : '';
+            if (!callId) continue;
+            turn.handleToolResult(sessionId, {
+              message: {
+                content: [
+                  {
+                    toolCallId: callId,
+                    content: toolResultContent(block.content),
+                    isError: block.is_error === true,
+                  },
+                ],
+                source: { callId },
+              },
+            });
+          }
+          break;
+        }
+        case 'result': {
+          sawResult = true;
+          recordSession(event.session_id);
+          const usage = event.usage;
+          if (usage && typeof usage === 'object') {
+            turn.addUsage({
+              inputTokens: Number(usage.input_tokens) || 0,
+              outputTokens: Number(usage.output_tokens) || 0,
+            });
+          }
+          if (
+            event.is_error === true ||
+            (typeof event.subtype === 'string' &&
+              event.subtype.startsWith('error'))
+          ) {
+            const detail =
+              typeof event.result === 'string' && event.result.trim()
+                ? event.result.trim()
+                : Array.isArray(event.errors) && event.errors.length
+                  ? event.errors
+                      .map((entry) =>
+                        typeof entry === 'string'
+                          ? entry
+                          : entry?.message || JSON.stringify(entry),
+                      )
+                      .join('; ')
+                  : event.subtype || 'Claude Code reported an error';
+            resultFailure = detail;
+          }
+          break;
+        }
+        case 'error': {
+          resultFailure =
+            event.error?.message ||
+            event.message ||
+            'Claude Code reported an error';
+          break;
+        }
+        default:
+          break;
+      }
+    };
+
+    try {
+      const { query } = await import('@anthropic-ai/claude-agent-sdk');
+      const childEnv = { ...process.env };
+      // Allow launching from inside a Claude Code session without making the
+      // child CLI refuse to start as nested.
+      delete childEnv.CLAUDECODE;
+      delete childEnv.CLAUDE_CODE_ENTRYPOINT;
+      // bypassPermissions explicitly skips every approval; do not install the
+      // host approval callback in that mode so the default experience never
+      // blocks on a Web permission prompt.
+      const canUseTool =
+        launch.permissionPrompts === 'host' &&
+        launch.permissionMode !== 'bypassPermissions'
+          ? async (toolName, input, options = {}) => {
+              const classified = classifyClaudePermission(
+                toolName,
+                input,
+                workspaceRoot,
+                options?.blockedPath,
+              );
+              const allowSessionAllowed =
+                options?.suppressAlwaysAllowRule !== true &&
+                options?.defaultToNo !== true &&
+                classified.risk !== 'high';
+              // Claude Code runs one CLI process per query, so a session grant
+              // is also remembered bridge-side: the same tool is auto-allowed
+              // for the rest of this bridge session while the call stays
+              // non-high-risk (outside-workspace writes and shell commands
+              // still ask every time).
+              if (
+                allowSessionAllowed &&
+                this.hasSessionPermission(sessionId, toolName)
+              ) {
+                return {
+                  behavior: 'allow',
+                  decisionClassification: 'user_permanent',
+                };
+              }
+              const requestId =
+                typeof options?.requestId === 'string' && options.requestId
+                  ? options.requestId
+                  : `permission-${randomUUID()}`;
+              const decision = await this.permissionHub.ask({
+                owner: turnOwner,
+                workspaceRoot,
+                sessionId,
+                requestId,
+                toolName,
+                input,
+                cwd: workspaceRoot,
+                toolUseID: options?.toolUseID || '',
+                agentID: options?.agentID || '',
+                title: options?.title || '',
+                displayName: options?.displayName || '',
+                description: options?.description || '',
+                decisionReason: options?.decisionReason || '',
+                blockedPath: options?.blockedPath || '',
+                risk: classified.risk,
+                riskReason: classified.riskReason,
+                allowSessionAllowed,
+                defaultToNo: options?.defaultToNo === true,
+                signal: options?.signal,
+              });
+              if (decision.decision === 'allow') {
+                return {
+                  behavior: 'allow',
+                  decisionClassification: 'user_temporary',
+                };
+              }
+              if (decision.decision === 'allow_session') {
+                this.grantSessionPermission(sessionId, toolName);
+                const suggestions = Array.isArray(options?.suggestions)
+                  ? options.suggestions
+                  : [];
+                const updatedPermissions = suggestions.length
+                  ? suggestions
+                  : [
+                      {
+                        type: 'addRules',
+                        rules: [{ toolName }],
+                        behavior: 'allow',
+                        destination: 'session',
+                      },
+                    ];
+                return {
+                  behavior: 'allow',
+                  updatedPermissions,
+                  decisionClassification: 'user_permanent',
+                };
+              }
+              return {
+                behavior: 'deny',
+                message:
+                  decision.message || 'The user denied this tool call.',
+                decisionClassification: 'user_reject',
+              };
+            }
+          : undefined;
+      const options = {
+        cwd: workspaceRoot || this.cwd || this.config.cwd,
+        env: childEnv,
+        includePartialMessages: true,
+        permissionMode: launch.permissionMode,
+        permissionPrompts: launch.permissionPrompts,
+        ...(launch.allowedTools.length
+          ? { allowedTools: launch.allowedTools }
+          : {}),
+        ...(launch.disallowedTools.length
+          ? { disallowedTools: launch.disallowedTools }
+          : {}),
+        ...(Object.keys(launch.extraArgs).length
+          ? { extraArgs: launch.extraArgs }
+          : {}),
+        ...(model && model !== CLAUDE_DEFAULT_MODEL ? { model } : {}),
+        ...(knownSession
+          ? { resume: knownSession }
+          : { sessionId: claudeSessionId }),
+        abortController: controller,
+        ...(this.config.claudeCommand
+          ? { pathToClaudeCodeExecutable: this.config.claudeCommand }
+          : {}),
+        ...(launch.allowDangerouslySkipPermissions
+          ? { allowDangerouslySkipPermissions: true }
+          : {}),
+        ...(canUseTool ? { canUseTool } : {}),
+      };
+      this.log.info(
+        `starting Claude Code via Agent SDK (model ${model}, ${
+          knownSession ? `resuming session ${knownSession}` : 'new session'
+        }, permissionMode ${launch.permissionMode}, permissionPrompts ${launch.permissionPrompts})`,
+      );
+      stepStarted = true;
+      turn.startStep();
+      sdkQuery = query({ prompt, options });
+      for await (const message of sdkQuery) {
+        if (turn.finished) break;
+        handleEvent(message);
+      }
+      if (!turn.finished) {
+        let failure = resultFailure;
+        if (!failure && !sawResult) {
+          failure = sawInit
+            ? 'Claude Code ended without returning a result.'
+            : 'Claude Code failed to start.';
+        }
+        finishOnce(failure);
+      }
+    } catch (error) {
+      if (!turn.finished) finishOnce(failureMessage(error));
+      else complete();
+    } finally {
+      this.permissionHub?.cancelOwner(
+        turnOwner,
+        'The assistant turn ended before permission was granted.',
+      );
+      this.activeTurns.delete(turnOwner);
+      this.activeControllers.delete(controller);
+      if (!settled) complete();
+      try {
+        sdkQuery?.close?.();
+      } catch {
+        // Best effort.
+      }
+    }
+  }
+
+  state() {
+    return {
+      started: Boolean(this.route),
+      ready: Boolean(this.route && this.readyInfo),
+      serverInfo: this.readyInfo,
+      lastError: this.lastError,
+      provider: this.route?.provider ?? null,
+      model: this.route?.model ?? null,
+      cwd: this.cwd,
+      generation: this.generation,
+      backend: 'claude',
+    };
+  }
+
+  async close() {
+    for (const controller of [...this.activeControllers]) {
+      try {
+        controller.abort();
+      } catch {
+        // Best effort.
+      }
+    }
+    for (const owner of [...this.activeTurns]) {
+      this.permissionHub?.cancelOwner(owner, 'The assistant runtime is shutting down.');
+    }
+    this.activeControllers.clear();
+    this.activeTurns.clear();
+    this.sessionGrants.clear();
+    this.route = null;
+    this.readyInfo = null;
+  }
+}// ---------------------------------------------------------------------------
 // Server
 // ---------------------------------------------------------------------------
 
@@ -2157,9 +3327,51 @@ function createLogger(config) {
 export function startAssistantBridge(config) {
   const log = createLogger(config);
   const questionHub = new QuestionHub(log);
-  const runtime = new DshRuntime(config, log, questionHub);
-  const catalogService = createCatalogService(config);
-  const activeTurns = new Set();
+  const permissionHub = new PermissionHub(log, config.permissionTimeoutMs ?? 300_000);
+  const dshRuntime = new DshRuntime(config, log, questionHub);
+  const claudeRuntime = new ClaudeRuntime(config, log, questionHub, permissionHub);
+  const dshCatalogService = createCatalogService({
+    ...config,
+    mock: false,
+    backend: 'dsh',
+    provider: config.backend === 'dsh' ? config.provider : '',
+    model: config.backend === 'dsh' ? config.model : '',
+  });
+  const catalogServices = {
+    dsh: dshCatalogService,
+    claude: createStaticCatalogService(claudeCatalog(config)),
+    mock: createStaticCatalogService(mockCatalog(config)),
+  };
+  const catalogServiceFor = (backendId) =>
+    catalogServices[backendId] ?? dshCatalogService;
+  const runtimeFor = (backendId) =>
+    backendId === 'claude' ? claudeRuntime : dshRuntime;
+  // sessionId -> backendId; a session id cannot run two turns at once.
+  const activeTurns = new Map();
+  const activeTurnsFor = (backendId) => {
+    let count = 0;
+    for (const value of activeTurns.values()) {
+      if (value === backendId) count += 1;
+    }
+    return count;
+  };
+  const defaultProviderFor = (backendId, catalog) => {
+    if (catalog?.default?.provider) return catalog.default.provider;
+    if (backendId === 'claude') return CLAUDE_PROVIDER;
+    if (backendId === 'mock') return 'mock';
+    return config.provider;
+  };
+  const defaultModelFor = (backendId, catalog) => {
+    if (catalog?.default?.model) return catalog.default.model;
+    if (backendId === 'claude') return claudeDefaultModel(config);
+    if (backendId === 'mock') return config.model || MOCK_MODELS[0];
+    return config.model;
+  };
+  const harnessStateFor = (backendId) => {
+    if (config.mock) return { started: false, ready: true, mock: true };
+    if (backendId === 'claude') return claudeRuntime.state();
+    return dshRuntime.state();
+  };
   const startedAt = Date.now();
 
   const server = createServer(async (req, res) => {
@@ -2180,18 +3392,31 @@ export function startAssistantBridge(config) {
     }
 
     if (url.pathname === '/health' || url.pathname === '/api/assistant/health') {
-      const catalog = catalogService.peek();
+      let backendId = config.backend;
+      try {
+        backendId = resolveBackendId(config, url.searchParams.get('backend'));
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          code: error.code ?? 'unknown-backend',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const catalog = catalogServiceFor(backendId).peek();
       sendJson(res, 200, {
         ok: true,
         service: 'mcl-assistant-bridge',
         version: VERSION,
         mock: config.mock,
+        backend: backendId,
+        backends: assistantBackendList(config),
         uptimeMs: Date.now() - startedAt,
-        provider: catalog?.default.provider ?? config.provider,
-        model: catalog?.default.model ?? config.model,
+        provider: defaultProviderFor(backendId, catalog),
+        model: defaultModelFor(backendId, catalog),
         workspace: describeWorkspace(config.workspace),
         filebrowser: config.filebrowserMode,
-        harness: config.mock ? { started: false, ready: true, mock: true } : runtime.state(),
+        harness: harnessStateFor(backendId),
       });
       return;
     }
@@ -2212,13 +3437,26 @@ export function startAssistantBridge(config) {
         sendJson(res, 405, { ok: false, error: 'Method not allowed' });
         return;
       }
-      const catalog = catalogService.peek();
+      let backendId = config.backend;
+      try {
+        backendId = resolveBackendId(config, url.searchParams.get('backend'));
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          code: error.code ?? 'unknown-backend',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const catalog = catalogServiceFor(backendId).peek();
       sendJson(res, 200, {
         ok: true,
         version: VERSION,
         mock: config.mock,
-        provider: catalog?.default.provider ?? config.provider,
-        model: catalog?.default.model ?? config.model,
+        backend: backendId,
+        backends: assistantBackendList(config),
+        provider: defaultProviderFor(backendId, catalog),
+        model: defaultModelFor(backendId, catalog),
         maxTokens: config.maxTokens ?? null,
         cwd: config.cwd,
         workspace: describeWorkspace(config.workspace),
@@ -2230,10 +3468,12 @@ export function startAssistantBridge(config) {
           streaming: true,
           cancel: false,
           modelSelection: true,
+          backendSelection: true,
           workspace: true,
           uploads: true,
           skills: true,
           questions: true,
+          permissions: true,
         },
       });
       return;
@@ -2309,16 +3549,144 @@ export function startAssistantBridge(config) {
       return;
     }
 
+    if (url.pathname === '/api/assistant/permissions') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        return;
+      }
+      try {
+        const workspace = await resolveRequestWorkspace(
+          config,
+          req,
+          url.searchParams.get('workspace') ?? '',
+        );
+        sendJson(res, 200, {
+          ok: true,
+          permissions: permissionHub.list(workspace.root),
+        });
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/assistant/permissions/answer') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        return;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+      if (!requestId) {
+        sendJson(res, 400, { ok: false, error: 'Missing permission requestId' });
+        return;
+      }
+      let workspace;
+      try {
+        workspace = await resolveRequestWorkspace(
+          config,
+          req,
+          typeof body.workspace === 'string' ? body.workspace : '',
+        );
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const result = permissionHub.answer(requestId, body, workspace.root);
+      if (result.status >= 400) {
+        sendJson(res, result.status, {
+          ok: false,
+          error: result.error ?? 'The permission request could not be answered',
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/api/assistant/permissions/cancel') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        return;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+      if (!requestId) {
+        sendJson(res, 400, { ok: false, error: 'Missing permission requestId' });
+        return;
+      }
+      let workspace;
+      try {
+        workspace = await resolveRequestWorkspace(
+          config,
+          req,
+          typeof body.workspace === 'string' ? body.workspace : '',
+        );
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const cancelled = permissionHub.cancelRequest(
+        requestId,
+        workspace.root,
+        typeof body.message === 'string' ? body.message : undefined,
+      );
+      sendJson(res, 200, { ok: true, cancelled });
+      return;
+    }
+
     if (url.pathname === '/api/assistant/models') {
       if (req.method !== 'GET') {
         sendJson(res, 405, { ok: false, error: 'Method not allowed' });
         return;
       }
+      let backendId = config.backend;
+      try {
+        backendId = resolveBackendId(config, url.searchParams.get('backend'));
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          code: error.code ?? 'unknown-backend',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
       const refresh = url.searchParams.get('refresh');
-      const catalog = await catalogService.get(refresh === '1' || refresh === 'true');
+      const catalog = await catalogServiceFor(backendId).get(
+        refresh === '1' || refresh === 'true',
+      );
       sendJson(res, 200, {
         ok: true,
         mock: config.mock,
+        backend: backendId,
+        backends: assistantBackendList(config),
         source: catalog.source,
         providers: catalog.providers,
         default: catalog.default,
@@ -2426,6 +3794,83 @@ export function startAssistantBridge(config) {
       return;
     }
 
+    if (url.pathname === '/api/assistant/workspace/delete') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        return;
+      }
+      if (config.filebrowserMode && !requestPermission(req, 'delete')) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'forbidden',
+          error: 'The File Browser account does not have delete permission.',
+        });
+        return;
+      }
+      try {
+        const workspace = await resolveRequestWorkspace(
+          config,
+          req,
+          url.searchParams.get('workspace') ?? '',
+        );
+        const deleted = await deleteWorkspaceEntry(
+          workspace,
+          url.searchParams.get('path') ?? '',
+        );
+        sendJson(res, 200, {
+          ok: true,
+          workspace: describeWorkspace(workspace),
+          deleted,
+        });
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          code: error.code ?? 'delete-failed',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/assistant/workspace/rename') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        return;
+      }
+      if (config.filebrowserMode && !requestPermission(req, 'rename')) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'forbidden',
+          error: 'The File Browser account does not have rename permission.',
+        });
+        return;
+      }
+      try {
+        const workspace = await resolveRequestWorkspace(
+          config,
+          req,
+          url.searchParams.get('workspace') ?? '',
+        );
+        const renamed = await renameWorkspaceFile(
+          workspace,
+          url.searchParams.get('path') ?? '',
+          url.searchParams.get('name') ?? '',
+        );
+        sendJson(res, 200, {
+          ok: true,
+          workspace: describeWorkspace(workspace),
+          file: renamed,
+        });
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          code: error.code ?? 'rename-failed',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+
     if (url.pathname === '/api/assistant/skills/deploy') {
       if (req.method !== 'POST') {
         sendJson(res, 405, { ok: false, error: 'Method not allowed' });
@@ -2454,11 +3899,47 @@ export function startAssistantBridge(config) {
           });
           return;
         }
-        const deployed = await deployPmSkills(workspace, body.skills);
+        // Target selection: ?backend= / body.backend (dsh -> .dsh/skills,
+        // claude -> .claude/skills) and an optional explicit ?directory= /
+        // body.directory that must name one of the supported skill roots.
+        const queryBackend = url.searchParams.get('backend');
+        const rawBackend =
+          queryBackend !== null ? queryBackend : body?.backend;
+        const queryDirectory = url.searchParams.get('directory');
+        const rawDirectory =
+          queryDirectory !== null ? queryDirectory : body?.directory;
+        let defaultBackend = 'dsh';
+        if (config.mock) defaultBackend = 'dsh';
+        else if (config.backend === 'claude') defaultBackend = 'claude';
+        const hasRawBackend =
+          !(rawBackend === undefined || rawBackend === null || rawBackend === '');
+        const hasRawDirectory =
+          !(rawDirectory === undefined || rawDirectory === null || rawDirectory === '');
+        let targetBackend;
+        if (hasRawBackend) {
+          targetBackend = rawBackend;
+        } else if (hasRawDirectory) {
+          // An explicit directory selects the target on its own; do not let
+          // the bridge's default backend conflict with `.claude/skills`, etc.
+          targetBackend = undefined;
+        } else {
+          targetBackend = defaultBackend;
+        }
+        const effectiveBackend =
+          config.mock &&
+          typeof targetBackend === 'string' &&
+          targetBackend.trim().toLowerCase() === 'mock'
+            ? 'dsh'
+            : targetBackend;
+        const deployed = await deployPmSkills(workspace, body.skills, {
+          backend: effectiveBackend,
+          directory: rawDirectory,
+        });
         const { counts } = deployed;
         log.info(
-          `skills deployment in ${workspace.relativePath}: ${counts.installed} installed, ` +
-            `${counts.updated} updated, ${counts.unchanged} unchanged, ${counts.failed} failed`,
+          `skills deployment (${deployed.backend}) in ${workspace.relativePath}/${deployed.directory}: ` +
+            `${counts.installed} installed, ${counts.updated} updated, ` +
+            `${counts.unchanged} unchanged, ${counts.failed} failed`,
         );
         for (const result of deployed.results) {
           if (result.status === 'failed') {
@@ -2470,6 +3951,7 @@ export function startAssistantBridge(config) {
         sendJson(res, 200, {
           ok: true,
           workspace: describeWorkspace(workspace),
+          backend: deployed.backend,
           directory: deployed.directory,
           counts: deployed.counts,
           results: deployed.results,
@@ -2601,9 +4083,29 @@ export function startAssistantBridge(config) {
         return;
       }
 
-      // The provider/model route is chosen in the chat header. The catalog is
-      // read from DSH's own profile, so third-party routes configured there
-      // work without any bridge-side registration.
+      // The backend is selected per request (defaults to --backend). The
+      // provider/model route is chosen in the chat header and resolved against
+      // that backend's catalog (DSH profile routes or the Claude model list).
+      const headerBackend = req.headers['x-mcl-assistant-backend'];
+      let backendId = config.backend;
+      try {
+        backendId = resolveBackendId(
+          config,
+          typeof body.backend === 'string' && body.backend.trim()
+            ? body.backend
+            : Array.isArray(headerBackend)
+              ? headerBackend[0]
+              : headerBackend ?? '',
+        );
+      } catch (error) {
+        sendJson(res, error.statusCode ?? 400, {
+          ok: false,
+          code: error.code ?? 'unknown-backend',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const catalogService = catalogServiceFor(backendId);
       let catalog = await catalogService.get();
       let route = resolveRoute(body, catalog);
       const requestedProvider =
@@ -2618,8 +4120,9 @@ export function startAssistantBridge(config) {
           ok: false,
           code: 'unknown-model-route',
           error: requestedProvider
-            ? `Provider "${requestedProvider}" is not configured in DSH. Available providers: ${available || 'none'}.`
-            : 'No model route is configured in DSH.',
+            ? `Provider "${requestedProvider}" is not configured for backend "${backendId}". Available providers: ${available || 'none'}.`
+            : `No model route is configured for backend "${backendId}".`,
+          backend: backendId,
           providers: catalog.providers.map((entry) => entry.id),
         });
         return;
@@ -2669,40 +4172,44 @@ export function startAssistantBridge(config) {
         return;
       }
       // Restarting DSH to change the route or working directory aborts every
-      // running turn, so both switches wait until the bridge is idle.
-      const activeRoute = runtime.route;
-      if (
-        !config.mock &&
-        activeTurns.size > 0 &&
-        activeRoute &&
-        routeKey(activeRoute) !== routeKey(route)
-      ) {
-        sendJson(res, 409, {
-          ok: false,
-          code: 'model-route-busy',
-          error: `Another assistant session is running with ${activeRoute.provider}/${activeRoute.model}. Wait for it to finish before switching models.`,
-        });
-        return;
-      }
-      if (
-        !config.mock &&
-        activeTurns.size > 0 &&
-        runtime.client &&
-        path.resolve(runtime.cwd ?? config.cwd) !== path.resolve(requestWorkspace.root)
-      ) {
-        sendJson(res, 409, {
-          ok: false,
-          code: 'workspace-busy',
-          error: 'Another assistant session is running in a different workspace. Wait for it to finish before switching directories.',
-        });
-        return;
+      // running DSH turn, so both switches wait until that backend is idle.
+      // Claude Code spawns an independent process per turn, so it does not
+      // share this restriction.
+      if (!config.mock && backendId === 'dsh') {
+        const activeRoute = dshRuntime.route;
+        if (
+          activeTurnsFor('dsh') > 0 &&
+          activeRoute &&
+          routeKey(activeRoute) !== routeKey(route)
+        ) {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'model-route-busy',
+            error: `Another assistant session is running with ${activeRoute.provider}/${activeRoute.model}. Wait for it to finish before switching models.`,
+          });
+          return;
+        }
+        if (
+          activeTurnsFor('dsh') > 0 &&
+          dshRuntime.client &&
+          path.resolve(dshRuntime.cwd ?? config.cwd) !==
+            path.resolve(requestWorkspace.root)
+        ) {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'workspace-busy',
+            error: 'Another assistant session is running in a different workspace. Wait for it to finish before switching directories.',
+          });
+          return;
+        }
       }
 
       res.setHeader('X-MCL-Assistant-Session', sessionId);
+      res.setHeader('X-MCL-Assistant-Backend', backendId);
       res.setHeader('X-MCL-Assistant-Provider', route.provider);
       res.setHeader('X-MCL-Assistant-Model', route.model);
       const encoder = new DataStreamEncoder(res);
-      activeTurns.add(sessionId);
+      activeTurns.set(sessionId, backendId);
       encoder.start();
 
       const turn = new StreamTurn({ encoder, rootSessionId: sessionId });
@@ -2720,10 +4227,18 @@ export function startAssistantBridge(config) {
       }, config.turnTimeoutMs);
       timeoutTimer.unref?.();
 
+      let claudeAbortController = null;
       res.on('close', () => {
-        // The browser aborted (or finished). Stop forwarding; the DSH turn
-        // itself keeps running and its next idle releases the session.
+        // The browser aborted (or finished). Stop forwarding; for Claude Code
+        // a client disconnect aborts the turn (and denies pending permissions).
         encoder.closed = true;
+        if (!turn.finished && claudeAbortController) {
+          try {
+            claudeAbortController.abort();
+          } catch {
+            // Already aborted.
+          }
+        }
       });
 
       try {
@@ -2737,8 +4252,19 @@ export function startAssistantBridge(config) {
             questionHub,
             workspaceRoot: requestWorkspace.root,
           });
+        } else if (backendId === 'claude') {
+          const ready = await claudeRuntime.ensure(route, requestWorkspace.root);
+          claudeAbortController = new AbortController();
+          await ready.runTurn({
+            turn,
+            sessionId,
+            prompt: promptText,
+            route,
+            workspaceRoot: requestWorkspace.root,
+            abortController: claudeAbortController,
+          });
         } else {
-          const ready = await runtime.ensure(route, requestWorkspace.root);
+          const ready = await dshRuntime.ensure(route, requestWorkspace.root);
           await ready.prepareSession(sessionId);
           const subscription = ready.subscribeTree(sessionId);
           const pump = (async () => {
@@ -2778,7 +4304,7 @@ export function startAssistantBridge(config) {
       }
 
       if (!turn.finished) {
-        // Mock turns always finish; this guards a future early return.
+        // Mock/Claude turns finish themselves; this guards future early returns.
         turn.abort('The assistant stream ended unexpectedly.');
       }
       return;
@@ -2799,9 +4325,11 @@ export function startAssistantBridge(config) {
       `MCL assistant bridge listening on http://${shownHost}:${config.port} (${
         config.mock
           ? 'mock'
-          : config.provider
-            ? `${config.provider}/${config.model || 'default'}`
-            : 'provider/model from DSH config'
+          : config.backend === 'claude'
+            ? `claude (${config.model || CLAUDE_DEFAULT_MODEL})`
+            : config.provider
+              ? `${config.provider}/${config.model || 'default'}`
+              : 'dsh (provider/model from DSH config)'
       }, workspace ${config.workspace.relativePath})`,
     );
     if (config.host !== '127.0.0.1' && config.host !== 'localhost' && !config.token) {
@@ -2814,7 +4342,8 @@ export function startAssistantBridge(config) {
   const shutdown = async (signal) => {
     log.info(`received ${signal}; shutting down`);
     server.close();
-    await runtime.close();
+    await dshRuntime.close();
+    await claudeRuntime.close();
     process.exit(0);
   };
   process.once('SIGINT', () => void shutdown('SIGINT'));
@@ -2822,12 +4351,15 @@ export function startAssistantBridge(config) {
 
   return {
     server,
-    runtime,
-    catalog: catalogService,
+    runtime: dshRuntime,
+    claudeRuntime,
+    backends: catalogServices,
+    catalog: dshCatalogService,
     config,
     close: async () => {
       server.close();
-      await runtime.close();
+      await dshRuntime.close();
+      await claudeRuntime.close();
     },
   };
 }

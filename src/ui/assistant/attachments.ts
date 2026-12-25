@@ -14,6 +14,69 @@ import type {
 import { t } from '../i18n';
 import { ASSISTANT_MAX_UPLOAD_BYTES, getAssistantSettings } from './settings';
 import { uploadWorkspaceFile } from './client';
+import type { WorkspaceReferenceSelection } from './types';
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  ico: 'image/x-icon',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  log: 'text/plain',
+  json: 'application/json',
+  yml: 'text/yaml',
+  yaml: 'text/yaml',
+  js: 'text/javascript',
+  mjs: 'text/javascript',
+  ts: 'text/typescript',
+  css: 'text/css',
+  html: 'text/html',
+  xml: 'application/xml',
+  csv: 'text/csv',
+  pdf: 'application/pdf',
+  step: 'application/step',
+  stp: 'application/step',
+  brep: 'application/octet-stream',
+  stl: 'model/stl',
+  iges: 'model/iges',
+  igs: 'model/iges',
+  dxf: 'application/dxf',
+  zip: 'application/zip',
+};
+
+function mimeTypeForName(name: string): string {
+  const ext = name.toLowerCase().match(/\.([^.]+)$/)?.[1] ?? '';
+  return MIME_BY_EXTENSION[ext] ?? 'application/octet-stream';
+}
+
+type MarkedFile = File & { mclWorkspaceReference?: WorkspaceReferenceSelection };
+const workspaceReferenceFiles = new WeakMap<File, WorkspaceReferenceSelection>();
+
+/** Build an attachment File that references an existing workspace file. */
+export function createWorkspaceReferenceFile(
+  selection: WorkspaceReferenceSelection,
+): File {
+  const name = selection.name || selection.path.split('/').pop() || 'file';
+  // The synthetic file has no bytes; use an accepted token MIME type so
+  // assistant-ui's attachment accept check lets ANY workspace path through.
+  // The actual MIME type is derived from the file name in add()/send().
+  const file = new File([], name, {
+    type: 'application/json',
+  }) as MarkedFile;
+  file.mclWorkspaceReference = selection;
+  workspaceReferenceFiles.set(file, selection);
+  return file;
+}
+
+function workspaceReferenceForFile(file: File | undefined): WorkspaceReferenceSelection | undefined {
+  if (!file) return undefined;
+  return workspaceReferenceFiles.get(file) ?? (file as MarkedFile).mclWorkspaceReference;
+}
 
 /** File picker filter: images, documents and the CAD formats the app exports. */
 export const ASSISTANT_ATTACHMENT_ACCEPT = [
@@ -31,6 +94,8 @@ export const ASSISTANT_ATTACHMENT_ACCEPT = [
   '.stl',
   '.iges',
   '.igs',
+  '.dxf',
+  '.svg',
   '.vtk',
   '.vtp',
   '.vtu',
@@ -66,11 +131,14 @@ export function createWorkspaceAttachmentAdapter(): AttachmentAdapter {
           }),
         );
       }
+      const workspaceReference = workspaceReferenceForFile(file);
       return {
         id: nextAttachmentId(),
         type: isImageFile(file) ? 'image' : 'file',
-        name: file.name,
-        contentType: file.type || 'application/octet-stream',
+        name: workspaceReference?.name ?? file.name,
+        contentType: workspaceReference
+          ? mimeTypeForName(workspaceReference.name)
+          : file.type || 'application/octet-stream',
         file,
         status: { type: 'requires-action', reason: 'composer-send' },
       };
@@ -83,6 +151,37 @@ export function createWorkspaceAttachmentAdapter(): AttachmentAdapter {
       attachment: PendingAttachment,
       options?: { signal?: AbortSignal },
     ): Promise<CompleteAttachment> {
+      // A workspace reference already exists on the server: mention its
+      // workspace-relative path directly instead of uploading anything.
+      const workspaceReference = workspaceReferenceForFile(attachment.file);
+      if (workspaceReference) {
+        const contentType = mimeTypeForName(workspaceReference.name);
+        const content =
+          attachment.type === 'image'
+            ? [
+                {
+                  type: 'image' as const,
+                  image: workspaceReference.path,
+                  filename: workspaceReference.name,
+                },
+              ]
+            : [
+                {
+                  type: 'file' as const,
+                  filename: workspaceReference.name,
+                  data: workspaceReference.path,
+                  mimeType: contentType,
+                },
+              ];
+        return {
+          id: attachment.id,
+          type: attachment.type,
+          name: workspaceReference.name,
+          contentType,
+          status: { type: 'complete' },
+          content,
+        };
+      }
       const settings = getAssistantSettings();
       const upload = await uploadWorkspaceFile(
         settings,

@@ -243,6 +243,20 @@ export async function deleteFilebrowserEntry(path: string): Promise<void> {
   );
 }
 
+export async function renameFilebrowserEntry(
+  path: string,
+  newName: string,
+): Promise<{ name: string; path: string }> {
+  const record = await requestJson(
+    `/api/filebrowser/fs/rename?path=${encodeURIComponent(normalisePath(path))}&name=${encodeURIComponent(newName)}`,
+    { method: 'POST' },
+  );
+  return {
+    name: typeof record.name === 'string' ? record.name : newName,
+    path: typeof record.path === 'string' ? record.path : normalisePath(path),
+  };
+}
+
 export async function createFilebrowserDirectory(path: string): Promise<void> {
   await requestJson(
     `/api/filebrowser/fs/mkdir?path=${encodeURIComponent(normalisePath(path))}`,
@@ -307,6 +321,18 @@ export function createFilebrowserWorkspaceProvider(session: FilebrowserSession) 
     },
     readFile(path: string): Promise<Blob> {
       return fetchFilebrowserFileBlob(path);
+    },
+    uploadFile(file: File, directory = 'uploads') {
+      return uploadFilebrowserFile(file, directory);
+    },
+    deleteEntry(path: string) {
+      return deleteFilebrowserEntry(path);
+    },
+    mkdir(path: string) {
+      return createFilebrowserDirectory(path);
+    },
+    renameEntry(path: string, newName: string) {
+      return renameFilebrowserEntry(path, newName);
     },
   };
 }

@@ -299,7 +299,15 @@ try {
     await rows.nth(0).click({ button: 'right' });
     await wait(150);
     const items = await contextItems();
-    if (items.length !== 1 || items[0].id !== 'view-pm-result') {
+    const viewItem = items.find((item) => item.id === 'view-pm-result');
+    const extractItem = items.find((item) => item.id === 'extract-pm-result-model');
+    if (
+      items.length !== 2 ||
+      !viewItem ||
+      viewItem.disabled ||
+      !extractItem ||
+      !extractItem.disabled
+    ) {
       throw new Error(`result context menu is wrong: ${JSON.stringify(items)}`);
     }
     await page.click('[data-context-item="view-pm-result"]');

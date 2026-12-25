@@ -41,9 +41,9 @@
 ```shell
 conda create -n mclcad
 conda activate mclcad
-conda install python=3.11
+conda install conda-forge::python=3.11
 conda install conda-forge::nodejs
-conda install conda-forge::pythonocc-core==7.9
+conda install conda-forge::pythonocc-core==7.9.3
 conda install conda-forge::cadquery
 pip install mclpm
 pip install ifcopenshell
@@ -95,7 +95,77 @@ refs:
   DEEPSEEK_API_KEY: your_deepseek-api-key
 ```
 
+or configure other LLM services in `.dsh/.credentials.yaml` and `.dsh/profiles/sdk/cordis.patch.yml`. Take the Bailian Platform as an example:
+
+```yaml
+refs:
+  BAILIAN_API_KEY: your_bailian-api-key
+```
+```yaml
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      bailian:
+        displayName: bailian
+        apiKeyEnv: BAILIAN_API_KEY
+        api: openai-completions
+        baseURL: https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+        models:
+          - id: deepseek-v4.1-flash-1214
+            name: deepseek-v4.1-flash-1214
+            input:
+              - text
+              - image
+          - id: qwen3.8-flash
+            name: qwen3.8-flash
+            input:
+              - text
+              - image
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: bailian
+    model: deepseek-v4.1-flash-1214
+```
+
 The AI assistant is optional — keep the key local and never commit it to the repository.
+
+### 5. (Optional) Configure MCP services
+
+Add MCP services to `.dsh/profiles/sdk/cordis.patch.yml`:
+
+```yaml
+- insert:
+    - id: mcp-smlibpy
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: smlibpy
+        transport: stdio
+        command: smlibpy-mcp
+        args: []
+        env:
+          SMLIBPY_VIEWER: "off"
+        toolCallTimeoutMs: 60000
+        maxInstructionBytes: 65536
+        reconnect:
+          maxAttempts: 5
+
+- insert:
+    - id: mcp-mcl-cad
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: MCL-CAD
+        transport: streamable-http
+        url: http://127.0.0.1:5173/mcp
+        headers: {}
+        toolCallTimeoutMs: 120000
+        failOnStartupError: false
+        maxInstructionBytes: 65536
+        reconnect:
+            enabled: true
+            maxAttempts: 10
+```
 
 ## Documentation
 

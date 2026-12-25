@@ -40,6 +40,9 @@ export interface StoredTreeScriptNode {
   primitiveColors?: Record<string, string>;
   /** PM nodes: base URL of the service that owns the root creator. */
   pmServiceUrl?: string | null;
+  /** ThreeScene reference nodes: root scale and source up axis. */
+  threeScale?: number;
+  threeUpAxis?: 'y' | 'z';
 }
 
 export type StoredTreeNode = StoredTreeFolder | StoredTreeScriptNode;
@@ -58,6 +61,9 @@ const SCRIPT_TYPES = new Set<ScriptNode['type']>([
   'pm',
   'sketch',
   'jsketch',
+  'three-scene',
+  'three-model',
+  'vtk-model',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -115,6 +121,9 @@ export function createStoredTreeState(
         ? { primitiveColors: { ...node.primitiveColors } }
         : {}),
       ...(node.type === 'pm' ? { pmServiceUrl: node.serviceUrl } : {}),
+      ...(node.type === 'three-scene'
+        ? { threeScale: node.threeScale, threeUpAxis: node.threeUpAxis }
+        : {}),
     };
   });
   return {
@@ -184,6 +193,17 @@ export function parseStoredTreeState(raw: string | null): StoredTreeState | null
                 rawNode.pmServiceUrl.trim()
                   ? rawNode.pmServiceUrl.trim()
                   : null,
+            }
+          : {}),
+        ...(rawNode.type === 'three-scene'
+          ? {
+              threeScale:
+                typeof rawNode.threeScale === 'number' &&
+                Number.isFinite(rawNode.threeScale) &&
+                rawNode.threeScale > 0
+                  ? rawNode.threeScale
+                  : 1,
+              threeUpAxis: rawNode.threeUpAxis === 'z' ? 'z' : 'y',
             }
           : {}),
       });
@@ -267,6 +287,24 @@ export function storedTreeToSnapshot(state: StoredTreeState): TreeSnapshot {
           primitiveColors: { ...(node.primitiveColors ?? {}) },
           pmPrimitiveColors: {},
           serviceUrl: node.pmServiceUrl ?? null,
+        } satisfies ScriptNode;
+      }
+      if (node.type === 'three-scene') {
+        return {
+          id: node.id,
+          type: 'three-scene',
+          name: node.name,
+          parentId: node.parentId,
+          script: node.script,
+          color: node.color,
+          opacity: node.opacity,
+          visible: node.visible,
+          bodyIds: [],
+          primitiveVisible: {},
+          primitiveColors: { ...(node.primitiveColors ?? {}) },
+          pmPrimitiveColors: {},
+          threeScale: node.threeScale ?? 1,
+          threeUpAxis: node.threeUpAxis ?? 'y',
         } satisfies ScriptNode;
       }
       return {

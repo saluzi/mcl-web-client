@@ -12,7 +12,14 @@ export const WORKSPACE_TREE_FORMAT = 'mcl-web-geometry-tree';
 export const WORKSPACE_TREE_VERSION = 1;
 export const WORKSPACE_FOLDER_MANIFEST = 'folder.json';
 
-export type WorkspaceNodeKind = 'geometry' | 'pm' | 'sketch' | 'jsketch';
+export type WorkspaceNodeKind =
+  | 'geometry'
+  | 'pm'
+  | 'sketch'
+  | 'jsketch'
+  | 'three-scene'
+  | 'three-model'
+  | 'vtk-model';
 
 export interface WorkspaceNodeDocument {
   format: typeof WORKSPACE_TREE_FORMAT;
@@ -26,6 +33,9 @@ export interface WorkspaceNodeDocument {
   /** Per-primitive colour overrides keyed by the 0-based primitive index. */
   primitiveColors?: Record<string, string>;
   pmServiceUrl?: string | null;
+  /** ThreeScene reference nodes: root scale and source up axis. */
+  threeScale?: number;
+  threeUpAxis?: 'y' | 'z';
 }
 
 export interface WorkspaceFolderChild {
@@ -93,7 +103,10 @@ export function isWorkspaceNodeKind(value: unknown): value is WorkspaceNodeKind 
     value === 'geometry' ||
     value === 'pm' ||
     value === 'sketch' ||
-    value === 'jsketch'
+    value === 'jsketch' ||
+    value === 'three-scene' ||
+    value === 'three-model' ||
+    value === 'vtk-model'
   );
 }
 
@@ -113,6 +126,9 @@ export function toWorkspaceNodeDocument(node: TreeNode): WorkspaceNodeDocument |
       ? { primitiveColors: { ...node.primitiveColors } }
       : {}),
     ...(node.type === 'pm' ? { pmServiceUrl: node.serviceUrl } : {}),
+    ...(node.type === 'three-scene'
+      ? { threeScale: node.threeScale, threeUpAxis: node.threeUpAxis }
+      : {}),
   };
 }
 
@@ -159,6 +175,17 @@ export function parseWorkspaceNodeDocument(
             typeof parsed.pmServiceUrl === 'string' && parsed.pmServiceUrl.trim()
               ? parsed.pmServiceUrl.trim()
               : null,
+        }
+      : {}),
+    ...(parsed.kind === 'three-scene'
+      ? {
+          threeScale:
+            typeof parsed.threeScale === 'number' &&
+            Number.isFinite(parsed.threeScale) &&
+            parsed.threeScale > 0
+              ? parsed.threeScale
+              : 1,
+          threeUpAxis: parsed.threeUpAxis === 'z' ? 'z' : 'y',
         }
       : {}),
   };

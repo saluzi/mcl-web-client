@@ -16,6 +16,10 @@
  * `./workspaces` (default `default`); nested names such as `team/demo` are
  * allowed, but a path outside `./workspaces` is rejected by the bridge.
  *
+ * `--backend dsh|claude` (or MCL_ASSISTANT_BACKEND) selects the default
+ * assistant backend; `--claude-command` / `--claude-permission-mode` are
+ * forwarded to the bridge for the Claude Code backend.
+ *
  * `--no-assistant` also sets `VITE_ASSISTANT_DISABLED=1` for Vite, so the
  * frontend does not register the chat tab or download its chunk.
  */
@@ -43,6 +47,17 @@ const noAssistant = flag('--no-assistant');
 const noPm = flag('--no-pm');
 const pmPort = value('--pm-port', '8021');
 const assistantPort = value('--assistant-port', '8030');
+const assistantBackend = value(
+  '--backend',
+  process.env.MCL_ASSISTANT_BACKEND || '',
+);
+const claudeCommand = value('--claude-command', '');
+const claudePermissionMode = value('--claude-permission-mode', '');
+const claudeAllowedTools = value('--claude-allowed-tools', '');
+const claudeDisallowedTools = value('--claude-disallowed-tools', '');
+const claudePermissionPrompts = value('--claude-permission-prompts', '');
+const claudeArgs = value('--claude-args', '');
+const permissionTimeoutMs = value('--permission-timeout-ms', '');
 const workspace = value('--workspace', '');
 const vitePort = value('--port', '5173');
 const bindHost = value(
@@ -187,6 +202,24 @@ if (!noAssistant) {
   );
   const args = ['server/assistant_bridge.mjs', '--host', bindHost, '--port', assistantPort];
   if (mock) args.push('--mock');
+  if (assistantBackend) args.push('--backend', assistantBackend);
+  if (claudeCommand) args.push('--claude-command', claudeCommand);
+  if (claudePermissionMode) {
+    args.push('--claude-permission-mode', claudePermissionMode);
+  }
+  if (claudeAllowedTools) {
+    args.push('--claude-allowed-tools', claudeAllowedTools);
+  }
+  if (claudeDisallowedTools) {
+    args.push('--claude-disallowed-tools', claudeDisallowedTools);
+  }
+  if (claudePermissionPrompts) {
+    args.push('--claude-permission-prompts', claudePermissionPrompts);
+  }
+  if (claudeArgs) args.push('--claude-args', claudeArgs);
+  if (permissionTimeoutMs) {
+    args.push('--permission-timeout-ms', permissionTimeoutMs);
+  }
   if (workspace) args.push('--workspace', workspace);
   run(process.execPath, args);
   if (filebrowserMode) {

@@ -7,9 +7,14 @@
  */
 import { applyStaticTranslations, t, type MessageKey } from '../i18n';
 import { hydrateIcons, icon } from '../icons';
+import { ContextMenu, type ContextMenuItem } from '../context-menu';
 import {
+  createAssistantWorkspaceDirectory,
+  deleteAssistantWorkspaceEntry,
   fetchWorkspaceFileBlob,
   fetchWorkspaceListing,
+  renameAssistantWorkspaceFile,
+  writeAssistantWorkspaceFile,
   type AssistantWorkspaceInfo,
   type WorkspaceEntry,
   type WorkspaceListing,
@@ -60,8 +65,210 @@ export interface WorkspaceProvider {
   serviceKey(): string;
   list(directory: string): Promise<WorkspaceListing>;
   readFile(path: string): Promise<Blob>;
-  /** Optional upload into the user's `uploads/` directory. */
-  uploadFile?(file: File): Promise<{ name: string; path: string }>;
+  /** Optional upload into a workspace directory (`uploads` by default). */
+  uploadFile?(
+    file: File,
+    directory?: string,
+  ): Promise<{ name: string; path: string }>;
+  /** Optional delete of one file or directory inside the workspace. */
+  deleteEntry?(path: string): Promise<void>;
+  /** Optional recursive directory creation inside the workspace. */
+  mkdir?(path: string): Promise<void>;
+  /** Optional rename of one file inside its current directory. */
+  renameEntry?(path: string, newName: string): Promise<{ name: string; path: string }>;
+}
+
+interface WorkspacePromptOptions {
+  title: string;
+  kicker?: string;
+  message?: string;
+  value?: string;
+  placeholder?: string;
+  label?: string;
+  confirmLabel: string;
+  /** False renders a confirmation dialog without a text field. */
+  input?: boolean;
+}
+
+/**
+ * Small modal used by the workspace panel's context-menu actions: one text
+ * field for new folders / renames, or a confirmation message for deletes.
+ */
+class WorkspacePromptDialog {
+  private readonly modal: HTMLElement;
+  private readonly title: HTMLElement;
+  private readonly kicker: HTMLElement;
+  private readonly message: HTMLElement;
+  private readonly field: HTMLElement;
+  private readonly label: HTMLElement;
+  private readonly input: HTMLInputElement;
+  private readonly error: HTMLElement;
+  private readonly confirm: HTMLButtonElement;
+  private readonly cancel: HTMLButtonElement;
+  private readonly closeButton: HTMLButtonElement;
+  private resolveOpen: ((value: string | null) => void) | null = null;
+  private options: WorkspacePromptOptions | null = null;
+
+  constructor() {
+    this.modal = document.createElement('div');
+    this.modal.className = 'script-modal workspace-prompt-modal';
+    this.modal.setAttribute('role', 'dialog');
+    this.modal.setAttribute('aria-modal', 'true');
+    this.modal.innerHTML = `
+      <div class="script-dialog name-dialog">
+        <div class="script-head">
+          <div>
+            <div class="script-kicker"></div>
+            <div class="script-title"></div>
+          </div>
+          <button class="icon-btn" type="button" data-workspace-prompt-close aria-label="关闭">
+            <span class="icon" data-icon="close"></span>
+          </button>
+        </div>
+        <p class="confirm-message" hidden></p>
+        <label class="script-field">
+          <span></span>
+          <input type="text" autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="script-error" hidden></div>
+        <div class="script-actions">
+          <button class="script-btn" type="button" data-workspace-prompt-cancel>取消</button>
+          <button class="script-btn primary" type="button" data-workspace-prompt-confirm>确定</button>
+        </div>
+      </div>`;
+    document.body.append(this.modal);
+    this.title = this.modal.querySelector<HTMLElement>('.script-title')!;
+    this.kicker = this.modal.querySelector<HTMLElement>('.script-kicker')!;
+    this.message = this.modal.querySelector<HTMLElement>('.confirm-message')!;
+    this.field = this.modal.querySelector<HTMLElement>('.script-field')!;
+    this.label = this.field.querySelector<HTMLElement>('span')!;
+    this.input = this.field.querySelector<HTMLInputElement>('input')!;
+    this.error = this.modal.querySelector<HTMLElement>('.script-error')!;
+    this.confirm = this.modal.querySelector<HTMLButtonElement>(
+      '[data-workspace-prompt-confirm]',
+    )!;
+    this.cancel = this.modal.querySelector<HTMLButtonElement>(
+      '[data-workspace-prompt-cancel]',
+    )!;
+    this.closeButton = this.modal.querySelector<HTMLButtonElement>(
+      '[data-workspace-prompt-close]',
+    )!;
+    hydrateIcons(this.modal);
+    this.confirm.addEventListener('click', () => this.submit());
+    this.cancel.addEventListener('click', () => this.finish(null));
+    this.closeButton.addEventListener('click', () => this.finish(null));
+    this.modal.addEventListener('pointerdown', (event) => {
+      if (event.target === this.modal) this.finish(null);
+    });
+    this.input.addEventListener('input', () => this.clearError());
+    this.input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.submit();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.finish(null);
+      }
+    });
+    this.modal.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.finish(null);
+      }
+    });
+  }
+
+  open(options: WorkspacePromptOptions): Promise<string | null> {
+    this.options = options;
+    const withInput = options.input !== false;
+    this.title.textContent = options.title;
+    this.kicker.textContent = options.kicker ?? 'WORKSPACE';
+    this.message.textContent = options.message ?? '';
+    this.message.hidden = !options.message;
+    this.label.textContent = options.label ?? '';
+    this.field.hidden = !withInput;
+    this.input.value = options.value ?? '';
+    this.input.placeholder = options.placeholder ?? '';
+    this.confirm.textContent = options.confirmLabel;
+    this.cancel.textContent = t('workspace.dialogCancel');
+    this.clearError();
+    this.modal.classList.add('is-open');
+    window.requestAnimationFrame(() => {
+      if (withInput) {
+        this.input.focus();
+        this.input.select();
+      } else {
+        this.confirm.focus();
+      }
+    });
+    return new Promise((resolve) => {
+      this.resolveOpen = resolve;
+    });
+  }
+
+  close(): void {
+    if (this.isOpen) this.finish(null);
+  }
+
+  dispose(): void {
+    this.close();
+    this.modal.remove();
+  }
+
+  get isOpen(): boolean {
+    return this.modal.classList.contains('is-open');
+  }
+
+  private submit(): void {
+    if (!this.options) return;
+    if (this.options.input === false) {
+      this.finish('');
+      return;
+    }
+    const value = this.input.value.trim();
+    if (!value) {
+      this.setError(t('workspace.nameRequired'));
+      return;
+    }
+    if (value === '.' || value === '..' || /[\\/]/.test(value)) {
+      this.setError(t('workspace.nameInvalid'));
+      return;
+    }
+    this.finish(value);
+  }
+
+  private finish(value: string | null): void {
+    if (!this.isOpen) return;
+    this.modal.classList.remove('is-open');
+    this.options = null;
+    const resolve = this.resolveOpen;
+    this.resolveOpen = null;
+    resolve?.(value);
+  }
+
+  private setError(message: string): void {
+    this.error.textContent = message;
+    this.error.hidden = false;
+    this.input.focus();
+  }
+
+  private clearError(): void {
+    this.error.textContent = '';
+    this.error.hidden = true;
+  }
+}
+
+function joinWorkspacePath(directory: string, name: string): string {
+  const base = directory.replace(/^\/+|\/+$/g, '');
+  const leaf = name.replace(/^\/+|\/+$/g, '');
+  return base ? `${base}/${leaf}` : leaf;
+}
+
+function parentDirectory(path: string): string {
+  const index = path.lastIndexOf('/');
+  return index < 0 ? '' : path.slice(0, index);
 }
 
 /** Persistent "already handled" index so a reload does not reimport artifacts. */
@@ -203,6 +410,11 @@ export class WorkspacePanel {
 
   private workspace: AssistantWorkspaceInfo | null = null;
   private readonly expanded = new Set<string>();
+  private readonly selectedEntries = new Map<string, WorkspaceEntry>();
+  private selectionAnchorPath: string | null = null;
+  private readonly menu = new ContextMenu();
+  private readonly promptDialog = new WorkspacePromptDialog();
+  private pendingUploadDirectory: string | null = null;
   private readonly listings = new Map<string, WorkspaceEntry[]>();
   private readonly loading = new Set<string>();
   private readonly errors = new Map<string, string>();
@@ -241,6 +453,23 @@ export class WorkspacePanel {
         },
         list: (directory) => fetchWorkspaceListing(getAssistantSettings(), directory),
         readFile: (path) => fetchWorkspaceFileBlob(getAssistantSettings(), path),
+        uploadFile: async (file, directory = 'uploads') => {
+          const settings = getAssistantSettings();
+          const result = await writeAssistantWorkspaceFile(
+            settings,
+            joinWorkspacePath(directory, file.name || 'file'),
+            file,
+            file.type || 'application/octet-stream',
+            true,
+          );
+          return { name: result.name, path: result.path };
+        },
+        deleteEntry: (path) =>
+          deleteAssistantWorkspaceEntry(getAssistantSettings(), path),
+        mkdir: (path) =>
+          createAssistantWorkspaceDirectory(getAssistantSettings(), path),
+        renameEntry: (path, newName) =>
+          renameAssistantWorkspaceFile(getAssistantSettings(), path, newName),
       };
   }
 
@@ -262,12 +491,19 @@ export class WorkspacePanel {
       this.refresh();
     });
     this.uploadButton.hidden = !this.provider.uploadFile;
-    this.uploadButton.addEventListener('click', () => this.uploadInput.click());
+    this.uploadButton.addEventListener('click', () => {
+      this.pendingUploadDirectory = 'uploads';
+      this.uploadInput.click();
+    });
     this.uploadInput.addEventListener('change', () => {
       const files = Array.from(this.uploadInput.files ?? []);
+      const directory = this.pendingUploadDirectory ?? 'uploads';
+      this.pendingUploadDirectory = null;
       this.uploadInput.value = '';
-      void this.uploadFiles(files);
+      void this.uploadFiles(files, directory);
     });
+    this.treeEl.addEventListener('click', this.onTreeClick);
+    root.addEventListener('contextmenu', this.onTreeContextMenu);
 
     applyStaticTranslations(root);
     hydrateIcons(root);
@@ -311,10 +547,13 @@ export class WorkspacePanel {
   /** Re-read the workspace root, collapsing previously expanded folders. */
   refresh(): void {
     this.expanded.clear();
+    this.selectedEntries.clear();
+    this.selectionAnchorPath = null;
     this.listings.clear();
     this.errors.clear();
     this.truncated.clear();
     this.loading.clear();
+    this.menu.close();
     this.requestToken += 1;
     this.render();
     void this.load('', true);
@@ -343,6 +582,11 @@ export class WorkspacePanel {
     return [...this.expanded];
   }
 
+  /** Selected workspace paths (context-menu batch operations use this list). */
+  getSelectedPaths(): string[] {
+    return [...this.selectedEntries.keys()];
+  }
+
   isDirectoryLoading(directory: string): boolean {
     return this.loading.has(directory);
   }
@@ -360,6 +604,8 @@ export class WorkspacePanel {
     this.visibleObserver = null;
     this.unsubscribeSettings?.();
     this.unsubscribeSettings = null;
+    this.menu.dispose();
+    this.promptDialog.dispose();
     this.root = null;
   }
 
@@ -395,21 +641,24 @@ export class WorkspacePanel {
     this.loading.clear();
     this.errors.clear();
     this.truncated.clear();
+    this.selectedEntries.clear();
+    this.selectionAnchorPath = null;
+    this.menu.close();
     this.workspace = null;
     this.render();
   }
 
-  private async uploadFiles(files: File[]): Promise<void> {
+  private async uploadFiles(files: File[], directory = 'uploads'): Promise<void> {
     if (!this.provider.uploadFile || files.length === 0) return;
     let success = 0;
     for (const file of files) {
       try {
-        const uploaded = await this.provider.uploadFile(file);
+        const uploaded = await this.provider.uploadFile(file, directory);
         success += 1;
-        this.options.onLog?.(`Uploaded \"${uploaded.path}\" to the workspace`);
+        this.options.onLog?.(`Uploaded "${uploaded.path}" to the workspace`);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        this.options.onLog?.(`Workspace upload of \"${file.name}\" failed: ${message}`, 'error');
+        this.options.onLog?.(`Workspace upload of "${file.name}" failed: ${message}`, 'error');
         this.options.onToast?.(
           t('workspace.uploadFailed', { name: file.name, message }),
           'error',
@@ -418,13 +667,8 @@ export class WorkspacePanel {
     }
     if (success > 0) {
       this.options.onToast?.(t('workspace.uploaded', { count: success }));
-      this.expanded.clear();
-      this.listings.clear();
-      this.errors.clear();
-      this.truncated.clear();
-      await this.load('', true);
-      this.expanded.add('uploads');
-      await this.load('uploads');
+      this.expandPath(directory);
+      await this.refreshDirectories(directory ? [directory] : []);
     }
   }
 
@@ -742,6 +986,329 @@ export class WorkspacePanel {
     if (!this.listings.has(entry.path)) void this.load(entry.path);
   }
 
+  // ---------- selection, context menu and file operations ----------
+
+  private findEntry(path: string): WorkspaceEntry | null {
+    for (const entries of this.listings.values()) {
+      const found = entries.find((entry) => entry.path === path);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  private visibleEntries(): WorkspaceEntry[] {
+    const result: WorkspaceEntry[] = [];
+    const visit = (directory: string): void => {
+      for (const entry of this.listings.get(directory) ?? []) {
+        result.push(entry);
+        if (entry.type === 'directory' && this.expanded.has(entry.path)) {
+          visit(entry.path);
+        }
+      }
+    };
+    visit('');
+    return result;
+  }
+
+  private selectSingle(path: string, entry: WorkspaceEntry): void {
+    this.selectedEntries.clear();
+    this.selectedEntries.set(path, entry);
+    this.selectionAnchorPath = path;
+  }
+
+  private toggleSelection(path: string, entry: WorkspaceEntry): void {
+    if (this.selectedEntries.has(path)) {
+      this.selectedEntries.delete(path);
+      if (this.selectionAnchorPath === path) {
+        this.selectionAnchorPath = this.selectedEntries.keys().next().value ?? null;
+      }
+    } else {
+      this.selectedEntries.set(path, entry);
+      this.selectionAnchorPath = path;
+    }
+  }
+
+  private selectRange(path: string, entry: WorkspaceEntry): void {
+    const entries = this.visibleEntries();
+    const anchor = this.selectionAnchorPath ?? path;
+    let from = entries.findIndex((candidate) => candidate.path === anchor);
+    let to = entries.findIndex((candidate) => candidate.path === path);
+    if (from < 0 || to < 0) {
+      this.selectSingle(path, entry);
+      return;
+    }
+    if (from > to) [from, to] = [to, from];
+    this.selectedEntries.clear();
+    for (const candidate of entries.slice(from, to + 1)) {
+      this.selectedEntries.set(candidate.path, candidate);
+    }
+  }
+
+  private pruneSelection(): void {
+    const known = new Set<string>();
+    for (const entries of this.listings.values()) {
+      for (const entry of entries) known.add(entry.path);
+    }
+    for (const path of [...this.selectedEntries.keys()]) {
+      if (!known.has(path)) {
+        this.selectedEntries.delete(path);
+        if (this.selectionAnchorPath === path) this.selectionAnchorPath = null;
+      }
+    }
+  }
+
+  private expandPath(path: string): void {
+    let current = '';
+    for (const part of path.split('/').filter(Boolean)) {
+      current = current ? `${current}/${part}` : part;
+      this.expanded.add(current);
+    }
+  }
+
+  private removeCachedPath(path: string): void {
+    for (const key of [...this.expanded]) {
+      if (key === path || key.startsWith(`${path}/`)) this.expanded.delete(key);
+    }
+    for (const key of [...this.listings.keys()]) {
+      if (key === path || key.startsWith(`${path}/`)) this.listings.delete(key);
+    }
+  }
+
+  private async refreshDirectories(extraDirectories: readonly string[] = []): Promise<void> {
+    if (!this.root || this.disposed) return;
+    for (const directory of extraDirectories) {
+      if (directory) this.expandPath(directory);
+    }
+    const token = ++this.requestToken;
+    const targets = ['', ...this.expanded];
+    const results = await Promise.all(
+      [...new Set(targets)].map(async (directory) => {
+        try {
+          return { directory, listing: await this.provider.list(directory) };
+        } catch (error) {
+          return {
+            directory,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }),
+    );
+    if (this.disposed || token !== this.requestToken) return;
+    for (const result of results) {
+      if ('listing' in result && result.listing) {
+        const listing = result.listing;
+        this.workspace = listing.workspace ?? this.workspace;
+        this.listings.set(result.directory, listing.entries);
+        if (listing.truncated) this.truncated.add(result.directory);
+        else this.truncated.delete(result.directory);
+        this.errors.delete(result.directory);
+      } else if ('error' in result && result.error) {
+        this.errors.set(result.directory, result.error);
+        this.truncated.delete(result.directory);
+      }
+    }
+    this.loading.clear();
+    this.loadingRoot = false;
+    this.hasLoaded = true;
+    this.pruneSelection();
+    this.render();
+  }
+
+  private async createFolder(directory: string): Promise<void> {
+    if (!this.provider.mkdir) return;
+    const name = await this.promptDialog.open({
+      title: t('workspace.newFolderTitle'),
+      label: t('workspace.folderNameLabel'),
+      placeholder: t('workspace.namePlaceholder'),
+      confirmLabel: t('workspace.dialogNewFolder'),
+    });
+    if (name === null) return;
+    const target = joinWorkspacePath(directory, name);
+    try {
+      await this.provider.mkdir(target);
+      this.options.onLog?.(`Created workspace folder "${target}"`);
+      this.options.onToast?.(t('workspace.folderCreated', { name }));
+      await this.refreshDirectories(directory ? [directory] : []);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.options.onLog?.(`Creating workspace folder "${target}" failed: ${message}`, 'error');
+      this.options.onToast?.(t('workspace.mkdirFailed', { message }), 'error');
+    }
+  }
+
+  private async renameEntry(entry: WorkspaceEntry): Promise<void> {
+    if (!this.provider.renameEntry) return;
+    const newName = await this.promptDialog.open({
+      title: t('workspace.renameTitle'),
+      label: t('workspace.renameLabel'),
+      value: entry.name,
+      placeholder: t('workspace.namePlaceholder'),
+      confirmLabel: t('workspace.renameFile'),
+    });
+    if (newName === null || newName === entry.name) return;
+    try {
+      const renamed = await this.provider.renameEntry(entry.path, newName);
+      this.options.onLog?.(`Renamed workspace file "${entry.path}" to "${renamed.path}"`);
+      this.options.onToast?.(t('workspace.renamed', { name: renamed.name }));
+      this.selectedEntries.clear();
+      this.selectionAnchorPath = null;
+      await this.refreshDirectories([parentDirectory(entry.path)]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.options.onLog?.(`Renaming workspace file "${entry.path}" failed: ${message}`, 'error');
+      this.options.onToast?.(t('workspace.renameFailed', { message }), 'error');
+    }
+  }
+
+  private async deleteSelectedEntries(): Promise<void> {
+    if (!this.provider.deleteEntry) return;
+    const selected = [...this.selectedEntries.values()];
+    if (selected.length === 0) return;
+    // Deleting a folder already removes its descendants; drop redundant rows.
+    const entries = selected.filter(
+      (entry) =>
+        !selected.some(
+          (other) =>
+            other.type === 'directory' &&
+            other.path !== entry.path &&
+            entry.path.startsWith(`${other.path}/`),
+        ),
+    );
+    const confirmed = await this.promptDialog.open({
+      title: t('workspace.deleteTitle'),
+      message: t('workspace.deleteMessage', { count: entries.length }),
+      confirmLabel: t('workspace.deleteConfirm'),
+      input: false,
+    });
+    if (confirmed === null) return;
+    let success = 0;
+    for (const entry of entries) {
+      try {
+        await this.provider.deleteEntry(entry.path);
+        success += 1;
+        this.selectedEntries.delete(entry.path);
+        this.removeCachedPath(entry.path);
+        this.options.onLog?.(`Deleted workspace entry "${entry.path}"`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.options.onLog?.(`Deleting workspace entry "${entry.path}" failed: ${message}`, 'error');
+        this.options.onToast?.(
+          t('workspace.deleteFailed', { name: entry.name, message }),
+          'error',
+        );
+      }
+    }
+    if (success > 0) {
+      this.options.onToast?.(t('workspace.deleted', { count: success }));
+      this.selectionAnchorPath = null;
+      await this.refreshDirectories();
+    }
+  }
+
+  private openContextMenu(x: number, y: number, targetDirectory: string): void {
+    const items: ContextMenuItem[] = [];
+    if (this.provider.mkdir) {
+      items.push({
+        id: 'workspace-new-folder',
+        label: t('workspace.newFolder'),
+        icon: 'folder',
+        action: () => void this.createFolder(targetDirectory),
+      });
+    }
+    if (this.provider.uploadFile) {
+      items.push({
+        id: 'workspace-upload-here',
+        label: t('workspace.uploadHere'),
+        icon: 'upload',
+        action: () => {
+          this.pendingUploadDirectory = targetDirectory;
+          this.uploadInput.value = '';
+          this.uploadInput.click();
+        },
+      });
+    }
+    if (this.selectedEntries.size === 1 && this.provider.renameEntry) {
+      const entry = [...this.selectedEntries.values()][0];
+      if (entry.type === 'file') {
+        items.push({
+          id: 'workspace-rename',
+          label: t('workspace.renameFile'),
+          icon: 'edit',
+          separatorBefore: items.length > 0,
+          action: () => void this.renameEntry(entry),
+        });
+      }
+    }
+    if (this.selectedEntries.size > 0 && this.provider.deleteEntry) {
+      const count = this.selectedEntries.size;
+      items.push({
+        id: 'workspace-delete',
+        label: t('workspace.deleteEntries'),
+        icon: 'trash',
+        badge: count > 1 ? String(count) : undefined,
+        danger: true,
+        separatorBefore: items.length > 0,
+        action: () => void this.deleteSelectedEntries(),
+      });
+    }
+    if (items.length > 0) {
+      this.menu.open(x, y, items, { anchor: this.treeEl });
+    }
+  }
+
+  private onTreeClick = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement;
+    if (target.closest('[data-workspace-load-pm]')) return;
+    const row = target.closest<HTMLElement>('[data-workspace-path]');
+    const path = row?.dataset.workspacePath;
+    if (!row || !path || !this.treeEl.contains(row)) return;
+    const entry = this.findEntry(path);
+    if (!entry) return;
+    if (event.shiftKey) {
+      event.preventDefault();
+      this.selectRange(path, entry);
+      this.render();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      this.toggleSelection(path, entry);
+      this.render();
+      return;
+    }
+    this.selectSingle(path, entry);
+    if (entry.type === 'directory') this.toggleDirectory(entry);
+    else this.render();
+  };
+
+  private onTreeContextMenu = (event: MouseEvent): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>('[data-workspace-path]');
+    const path = row?.dataset.workspacePath;
+    if (row && path && this.treeEl.contains(row)) {
+      const entry = this.findEntry(path);
+      if (!entry) return;
+      if (!this.selectedEntries.has(path)) {
+        this.selectSingle(path, entry);
+        this.render();
+      } else if (!this.selectionAnchorPath) {
+        this.selectionAnchorPath = path;
+      }
+      const targetDirectory =
+        entry.type === 'directory' ? entry.path : parentDirectory(entry.path);
+      this.openContextMenu(event.clientX, event.clientY, targetDirectory);
+      return;
+    }
+    if (this.selectedEntries.size > 0) {
+      this.selectedEntries.clear();
+      this.selectionAnchorPath = null;
+      this.render();
+    }
+    this.openContextMenu(event.clientX, event.clientY, '');
+  };
+
   private render(): void {
     if (!this.root) return;
     this.pathEl.textContent = this.workspace?.relativePath ?? 'workspaces/';
@@ -789,22 +1356,23 @@ export class WorkspacePanel {
     for (const entry of entries) {
       const isDirectory = entry.type === 'directory';
       const expanded = isDirectory && this.expanded.has(entry.path);
+      const selected = this.selectedEntries.has(entry.path);
       const row = document.createElement(isDirectory ? 'button' : 'div');
       row.className = `workspace-row${isDirectory ? ' is-directory' : ''}${
         expanded ? ' is-expanded' : ''
-      }`;
+      }${selected ? ' is-selected' : ''}`;
       row.dataset.workspacePath = entry.path;
       row.dataset.workspaceKind = entry.kind;
       row.dataset.workspaceType = entry.type;
       row.setAttribute('role', 'treeitem');
       row.setAttribute('aria-level', String(level));
+      row.setAttribute('aria-selected', String(selected));
       if (isDirectory) {
         (row as HTMLButtonElement).type = 'button';
         row.setAttribute('aria-expanded', expanded ? 'true' : 'false');
         row.title = t(expanded ? 'workspace.collapseFolder' : 'workspace.expandFolder', {
           name: entry.name,
         });
-        row.addEventListener('click', () => this.toggleDirectory(entry));
       } else {
         row.tabIndex = -1;
         row.title = entry.name;

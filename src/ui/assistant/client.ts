@@ -14,12 +14,15 @@ import {
   assistantSkillsDeployUrl,
   assistantUploadUrl,
   assistantWorkspaceFileUrl,
+  assistantWorkspaceDeleteUrl,
   assistantWorkspaceMkdirUrl,
+  assistantWorkspaceRenameUrl,
   assistantWorkspaceUrl,
   assistantWorkspaceWriteUrl,
   type AssistantSettings,
 } from './settings';
 import type {
+  AssistantBackendInfo,
   AssistantCatalog,
   AssistantModel,
   AssistantProvider,
@@ -32,6 +35,8 @@ export interface AssistantHealth {
   mock: boolean;
   provider: string | null;
   model: string | null;
+  backend: string | null;
+  backends: AssistantBackendInfo[];
 }
 
 export interface AssistantConfig extends AssistantHealth {
@@ -149,6 +154,8 @@ export async function fetchAssistantHealth(
     mock: record.mock === true,
     provider: readString(record.provider),
     model: readString(record.model),
+    backend: readString(record.backend),
+    backends: readBackends(record.backends),
   };
 }
 
@@ -187,6 +194,26 @@ function readProviders(value: unknown): AssistantProvider[] {
   return providers;
 }
 
+function readBackends(value: unknown): AssistantBackendInfo[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const backends: AssistantBackendInfo[] = [];
+  for (const entry of value) {
+    const record = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : null;
+    const id = readString(record?.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    backends.push({
+      id,
+      label: readString(record?.label) ?? id,
+      ...(readString(record?.description)
+        ? { description: readString(record?.description) as string }
+        : {}),
+    });
+  }
+  return backends;
+}
+
 /**
  * Read the provider routes and models configured in DSH's own profile.
  *
@@ -222,6 +249,8 @@ export async function fetchAssistantModels(
     default: { provider: defaultProvider, model: defaultModel },
     source: readString(record.source) ?? 'unknown',
     error: readString(record.error),
+    backend: readString(record.backend) ?? '',
+    backends: readBackends(record.backends),
   };
 }
 
@@ -250,6 +279,8 @@ export async function fetchAssistantConfig(
     mock: record.mock === true,
     provider: readString(record.provider),
     model: readString(record.model),
+    backend: readString(record.backend),
+    backends: readBackends(record.backends),
     maxTokens: typeof record.maxTokens === 'number' ? record.maxTokens : null,
     cwd: readString(record.cwd),
     protocol: readString(record.protocol),
@@ -427,6 +458,7 @@ export interface AssistantSkillDeployCounts {
 
 export interface AssistantSkillDeployResponse {
   workspace: AssistantWorkspaceInfo | null;
+  backend: string;
   directory: string;
   counts: AssistantSkillDeployCounts;
   results: AssistantSkillDeployResult[];
@@ -457,7 +489,7 @@ function readSkillDeployResult(value: unknown): AssistantSkillDeployResult | nul
   };
 }
 
-/** Deploy PM service skill archives into `<workspace>/.dsh/skills`. */
+/** Deploy PM service skill archives into the selected backend's skills root. */
 export async function deployAssistantSkills(
   settings: AssistantSettings,
   skills: AssistantSkillPackage[],
@@ -470,7 +502,10 @@ export async function deployAssistantSkills(
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
-    body: JSON.stringify({ skills }),
+    body: JSON.stringify({
+      skills,
+      ...(settings.backend ? { backend: settings.backend } : {}),
+    }),
     signal,
   });
   let body: unknown = null;
@@ -497,6 +532,7 @@ export async function deployAssistantSkills(
     : [];
   return {
     workspace: readWorkspaceInfo(record.workspace),
+    backend: readString(record.backend) ?? '',
     directory: readString(record.directory) ?? '.dsh/skills',
     counts: {
       total: number(countsRecord.total),
@@ -527,6 +563,60 @@ export async function createAssistantWorkspaceDirectory(
     // Handled below.
   }
   if (!response.ok) throw responseError(response.status, body);
+}
+
+/** Delete one file or directory inside the assistant workspace. */
+export async function deleteAssistantWorkspaceEntry(
+  settings: AssistantSettings,
+  entryPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const base = assistantWorkspaceDeleteUrl(settings);
+  const url = `${base}${base.includes('?') ? '&' : '?'}path=${encodeURIComponent(entryPath)}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: assistantAuthHeaders(settings),
+    signal,
+  });
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    // Handled below.
+  }
+  if (!response.ok) throw responseError(response.status, body);
+}
+
+/** Rename one file inside the assistant workspace (same directory). */
+export async function renameAssistantWorkspaceFile(
+  settings: AssistantSettings,
+  filePath: string,
+  newName: string,
+  signal?: AbortSignal,
+): Promise<{ path: string; name: string }> {
+  const base = assistantWorkspaceRenameUrl(settings);
+  const separator = base.includes('?') ? '&' : '?';
+  const url = `${base}${separator}path=${encodeURIComponent(filePath)}&name=${encodeURIComponent(newName)}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: assistantAuthHeaders(settings),
+    signal,
+  });
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    // Handled below.
+  }
+  if (!response.ok) throw responseError(response.status, body);
+  const record = (body ?? {}) as Record<string, unknown>;
+  const file = record.file && typeof record.file === 'object'
+    ? (record.file as Record<string, unknown>)
+    : null;
+  return {
+    path: readString(file?.path) ?? filePath,
+    name: readString(file?.name) ?? newName,
+  };
 }
 
 export async function fetchWorkspaceFileBlob(

@@ -1,6 +1,10 @@
 import type { TreeNode } from '../app/tree';
 import { tryParseReferenceScript } from '../cad/reference-model';
 import type { BodyInfo, OccHandle, Vec3 } from '../cad/types';
+import type {
+  ThreeReferenceAnimationState,
+  ThreeReferenceSceneStats,
+} from '../viewer/three-reference-scene';
 import type { PickResult } from '../viewer/pick-types';
 import { getLanguage, t } from './i18n';
 import { icon } from './icons';
@@ -19,6 +23,20 @@ export interface InspectorNodeState {
   primitives: BodyInfo[];
   selectedBodyId: string | null;
   childCount: number;
+  /** ThreeScene / ThreeModel reference node metadata (stats null when unavailable). */
+  threeScene?: {
+    scale: number;
+    upAxis: 'y' | 'z';
+    stats: ThreeReferenceSceneStats | null;
+  } | null;
+  /** ThreeModel reference file metadata. */
+  threeModel?: {
+    format: string;
+    fileName: string;
+    size: number;
+  } | null;
+  /** GLB/glTF animation playback state for a three-model node. */
+  animation?: ThreeReferenceAnimationState | null;
 }
 
 export interface InspectorState {
@@ -253,6 +271,79 @@ function primitiveRows(state: InspectorNodeState): string {
     .join('');
 }
 
+function animationSection(animation: ThreeReferenceAnimationState | null | undefined): string {
+  if (!animation || !animation.hasAnimations || animation.clips.length === 0) {
+    return `
+      <div class="insp-section insp-animation">
+        <div class="insp-section-head">${t('insp.animation')}</div>
+        <div class="insp-note">${t('insp.animationNoData')}</div>
+      </div>`;
+  }
+  const active = animation.clips[animation.activeClipIndex] ?? animation.clips[0];
+  const clipOptions = animation.clips
+    .map((clip, index) => {
+      const name = clip.name || t('insp.animationClipN', { n: index + 1 });
+      return `<option value="${index}"${index === animation.activeClipIndex ? ' selected' : ''}>${escapeHtml(name)} (${clip.duration.toFixed(2)}s)</option>`;
+    })
+    .join('');
+  const duration = Math.max(0, animation.duration);
+  const current = Math.min(Math.max(animation.currentTime, 0), duration || 0);
+  return `
+    <div class="insp-section insp-animation">
+      <div class="insp-section-head">${t('insp.animation')}</div>
+      <div class="prop-list">
+        ${row(t('insp.animationClips'), String(animation.clips.length), false)}
+        ${row(
+          t('insp.animationActiveClip'),
+          escapeHtml(
+            animation.activeClipName ||
+              (active?.name ?? t('insp.animationClipN', { n: animation.activeClipIndex + 1 })),
+          ),
+          false,
+        )}
+        ${row(t('insp.animationTracks'), String(active?.tracks ?? 0), false)}
+      </div>
+      <div class="insp-animation-controls">
+        <label class="insp-animation-field">
+          <span>${t('insp.animationClip')}</span>
+          <select class="insp-animation-select" data-insp-animation="clip">${clipOptions}</select>
+        </label>
+        <div class="insp-animation-row">
+          <button class="panel-action primary" type="button" data-insp-animation="toggle">${
+            animation.playing ? t('insp.animationPause') : t('insp.animationPlay')
+          }</button>
+          <button class="panel-action" type="button" data-insp-animation="restart">${t(
+            'insp.animationRestart',
+          )}</button>
+          <label class="insp-animation-check">
+            <input type="checkbox" data-insp-animation="loop"${animation.loop ? ' checked' : ''} />
+            <span>${t('insp.animationLoop')}</span>
+          </label>
+        </div>
+        <div class="insp-animation-row">
+          <label class="insp-animation-field insp-animation-speed">
+            <span>${t('insp.animationSpeed')}</span>
+            <input type="number" min="0.01" max="10" step="0.25" data-insp-animation="speed" value="${animation.speed}" />
+          </label>
+          <span class="insp-animation-readout" data-insp-animation-readout>${current.toFixed(
+            2,
+          )} / ${duration.toFixed(2)} s</span>
+        </div>
+        <input
+          class="insp-animation-range"
+          type="range"
+          min="0"
+          max="${duration}"
+          step="0.001"
+          value="${current}"
+          data-insp-animation="time"
+          aria-label="${t('insp.animationTime')}"
+        />
+      </div>
+      <div class="insp-tip compact">${t('insp.animationHint')}</div>
+    </div>`;
+}
+
 function nodeInspector(state: InspectorNodeState): string {
   const { node, primitives, visible } = state;
   const isFolder = node.type === 'folder';
@@ -260,7 +351,13 @@ function nodeInspector(state: InspectorNodeState): string {
   const isJsketch = node.type === 'jsketch';
   const isSketch = node.type === 'sketch' || isJsketch;
   const isReference = node.type === 'reference';
+  const isThreeScene = node.type === 'three-scene';
+  const isThreeModel = node.type === 'three-model';
+  const isVtkModel = node.type === 'vtk-model';
+  const isThreeReference = isThreeScene || isThreeModel || isVtkModel;
   const reference = isReference ? tryParseReferenceScript(node.script) : null;
+  const threeScene = isThreeReference ? state.threeScene : null;
+  const threeModel = isThreeModel || isVtkModel ? state.threeModel : null;
   const typeLabel = isFolder
     ? t('tree.folder')
     : isPm
@@ -270,8 +367,14 @@ function nodeInspector(state: InspectorNodeState): string {
         : isSketch
           ? t('tree.sketch')
           : isReference
-          ? t('tree.reference')
-          : t('tree.geometry');
+            ? t('tree.reference')
+            : isThreeScene
+              ? t('tree.threeScene')
+              : isThreeModel
+                ? t('tree.threeModel')
+                : isVtkModel
+                  ? t('tree.vtkModel')
+                  : t('tree.geometry');
   const titleLabel = isFolder
     ? t('insp.folderTitle')
     : isPm
@@ -281,8 +384,14 @@ function nodeInspector(state: InspectorNodeState): string {
         : isSketch
           ? t('insp.sketchTitle')
           : isReference
-          ? t('insp.referenceTitle')
-          : t('insp.nodeTitle');
+            ? t('insp.referenceTitle')
+            : isThreeScene
+              ? t('insp.threeSceneTitle')
+              : isThreeModel
+                ? t('insp.threeModelTitle')
+                : isVtkModel
+                  ? t('insp.vtkModelTitle')
+                  : t('insp.nodeTitle');
   const totalFaces = primitives.reduce((sum, body) => sum + body.faceCount, 0);
   const totalEdges = primitives.reduce((sum, body) => sum + body.edgeCount, 0);
   const totalVertices = primitives.reduce((sum, body) => sum + body.vertexCount, 0);
@@ -298,7 +407,26 @@ function nodeInspector(state: InspectorNodeState): string {
       : row(t('insp.nodePrimitives'), String(primitives.length), false),
   ];
 
-  if (!isFolder) {
+  if (!isFolder && isThreeReference) {
+    if (isVtkModel) {
+      rows.push(
+        row(
+          t('insp.nodeColor'),
+          `<span class="color-chip" style="background:${node.color}"></span> ${node.color}`,
+          false,
+        ),
+      );
+    }
+    rows.push(
+      row(t('insp.nodeOpacity'), `${Math.round(node.opacity * 100)}%`, false),
+      row(t('insp.threeScale'), fmt(threeScene?.scale ?? 1), false),
+      row(
+        t('insp.threeUpAxis'),
+        (threeScene?.upAxis ?? (isVtkModel ? 'z' : 'y')).toUpperCase(),
+        false,
+      ),
+    );
+  } else if (!isFolder) {
     rows.push(
       row(
         t('insp.nodeColor'),
@@ -314,13 +442,54 @@ function nodeInspector(state: InspectorNodeState): string {
     }), false));
   }
 
+  const stats = threeScene?.stats ?? null;
   const primitiveSection = isFolder
     ? `
       <div class="insp-section">
         <div class="insp-section-head">${t('insp.folderTitle')}</div>
         <div class="insp-note">${t('insp.folderHint')}</div>
       </div>`
-    : `
+    : isThreeReference
+      ? `
+      <div class="insp-section">
+        <div class="insp-section-head">${
+          isVtkModel
+            ? t('insp.vtkModelStats')
+            : isThreeModel
+              ? t('insp.threeModelStats')
+              : t('insp.threeSceneStats')
+        }</div>
+        ${
+          stats
+            ? `<div class="prop-list">
+                 ${row(t('insp.threeObjects'), String(stats.objectCount), false)}
+                 ${row(t('insp.threeMeshes'), String(stats.meshCount), false)}
+                 ${row(t('insp.threeLights'), String(stats.lightCount), false)}
+                 ${row(t('insp.threeIgnoredCameras'), String(stats.ignoredCameraCount), false)}
+                 ${row(t('insp.threeIgnoredEnvironment'), [stats.ignoredBackground ? 'background' : '', stats.ignoredFog ? 'fog' : '', stats.ignoredEnvironment ? 'environment' : ''].filter(Boolean).join(', ') || t('common.no'), false)}
+               </div>
+               ${
+                 stats.warnings.length > 0
+                   ? `<div class="insp-note">${stats.warnings.map((warning) => escapeHtml(warning)).join('<br />')}</div>`
+                   : ''
+               }`
+            : `<div class="insp-note">${t(
+                isVtkModel
+                  ? 'insp.vtkModelUnavailable'
+                  : isThreeModel
+                    ? 'insp.threeModelUnavailable'
+                    : 'insp.threeSceneUnavailable',
+              )}</div>`
+        }
+        <div class="insp-tip compact">${
+          isVtkModel
+            ? t('insp.vtkModelHint')
+            : isThreeModel
+              ? t('insp.threeModelHint')
+              : t('insp.threeSceneHint')
+        }</div>
+      </div>`
+      : `
       <div class="insp-section">
         <div class="insp-section-head">${t('insp.nodePrimitiveList')}</div>
         <div class="node-body-list">${primitiveRows(state)}</div>
@@ -358,11 +527,52 @@ function nodeInspector(state: InspectorNodeState): string {
           reference ? t('insp.referenceHint') : t('insp.referenceInvalid')
         }</div>
       </div>`
-      : `
+      : isThreeModel || isVtkModel
+        ? `
       <div class="insp-section">
-        <div class="insp-section-head">${isPm ? t('insp.pmScript') : t('insp.nodeScript')}</div>
+        <div class="insp-section-head">${
+          isVtkModel ? t('insp.vtkModelFile') : t('insp.threeModelFile')
+        }</div>
+        <div class="prop-list">
+          ${row(t('insp.threeModelName'), threeModel ? escapeHtml(threeModel.fileName) : '—')}
+          ${row(
+            t('insp.threeModelFormat'),
+            threeModel ? threeModel.format.toUpperCase() : '—',
+            false,
+          )}
+          ${row(
+            t('insp.threeModelSize'),
+            threeModel ? formatBytes(threeModel.size) : '—',
+            false,
+          )}
+        </div>
+        <div class="insp-tip compact">${
+          isVtkModel
+            ? threeModel
+              ? t('insp.vtkModelFileHint')
+              : t('insp.vtkModelInvalid')
+            : threeModel
+              ? t('insp.threeModelFileHint')
+              : t('insp.threeModelInvalid')
+        }</div>
+      </div>`
+        : `
+      <div class="insp-section">
+        <div class="insp-section-head">${
+          isPm
+            ? t('insp.pmScript')
+            : isThreeScene
+              ? t('insp.threeSceneScript')
+              : t('insp.nodeScript')
+        }</div>
         <pre class="insp-script">${escapeHtml(node.script)}</pre>
-        <div class="insp-tip compact">${isPm ? t('insp.pmScriptHint') : t('insp.nodeScriptHint')}</div>
+        <div class="insp-tip compact">${
+          isPm
+            ? t('insp.pmScriptHint')
+            : isThreeScene
+              ? t('insp.threeSceneScriptHint')
+              : t('insp.nodeScriptHint')
+        }</div>
       </div>`;
 
   return `
@@ -382,18 +592,35 @@ function nodeInspector(state: InspectorNodeState): string {
                     ? 'sketch'
                     : isReference
                       ? 'file'
-                      : 'script',
+                      : isThreeScene
+                        ? 'layers'
+                        : isThreeModel || isVtkModel
+                          ? 'cubeOpen'
+                          : 'script',
               )
         }</span>
         ${typeLabel}
       </span>
       <span class="pick-en">${
-        isFolder ? 'FOLDER' : isPm ? 'PM' : isReference ? 'REFERENCE' : 'SCRIPT'
+        isFolder
+          ? 'FOLDER'
+          : isPm
+            ? 'PM'
+            : isReference
+              ? 'REFERENCE'
+              : isThreeScene
+                ? 'THREE SCENE'
+                : isThreeModel
+                  ? 'THREE MODEL'
+                  : isVtkModel
+                    ? 'VTK MODEL'
+                    : 'SCRIPT'
       }</span>
     </div>
     <h2 class="pick-title">${escapeHtml(node.name)}<span> / ${titleLabel}</span></h2>
     <div class="prop-list">${rows.join('')}</div>
     ${primitiveSection}
+    ${isThreeModel ? animationSection(state.animation) : ''}
     ${scriptSection}
   `;
 }

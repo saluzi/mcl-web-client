@@ -22,12 +22,23 @@ export interface AssistantProvider {
   models: AssistantModel[];
 }
 
+/** One selectable assistant backend (e.g. DSH or Claude Code). */
+export interface AssistantBackendInfo {
+  id: string;
+  label: string;
+  description?: string;
+}
+
 export interface AssistantCatalog {
   providers: AssistantProvider[];
   default: { provider: string; model: string };
-  /** `dsh` when read from the profile, `mock`/`fallback` otherwise. */
+  /** `dsh`/`claude` when read from the backend, `mock`/`fallback` otherwise. */
   source: string;
   error: string | null;
+  /** Backend this catalog belongs to (e.g. "dsh", "claude", "mock"). */
+  backend: string;
+  /** All backends the bridge can serve. */
+  backends: AssistantBackendInfo[];
 }
 
 export interface AssistantRoute {
@@ -93,6 +104,15 @@ export type AssistantUiEvent =
   | { type: 'error'; message: string }
   | { type: 'session'; sessionId: string };
 
+/** One existing workspace file chosen for chat context (no upload). */
+export interface WorkspaceReferenceSelection {
+  path: string;
+  name: string;
+  size?: number;
+  extension?: string;
+  kind?: string;
+}
+
 export interface AssistantPanelOptions {
   /** Diagnostics forwarded to the activity log. */
   onEvent?: (event: AssistantUiEvent) => void;
@@ -106,6 +126,11 @@ export interface AssistantPanelOptions {
    * adapter. An empty array means the user cancelled.
    */
   selectModelReferences?: () => Promise<File[]>;
+  /**
+   * Opens the workspace file chooser and returns existing server-side files
+   * to reference in the conversation. No upload happens for these files.
+   */
+  selectWorkspaceReferences?: () => Promise<WorkspaceReferenceSelection[]>;
 }
 
 export interface AssistantPanelHandle {

@@ -35,6 +35,15 @@ export interface VtkPolyGeometry {
   strips: number[][];
   /** Point-data arrays usable for scalar colour mapping. */
   pointArrays: VtkPointArray[];
+  /** Cell-data arrays (aligned with source VTK cell order). */
+  cellArrays?: VtkPointArray[];
+  /** Number of cells in the source dataset (for cell-data tuple validation). */
+  sourceCellCount?: number;
+  /** Source cell index for each rendered entry in verts/lines/polys/strips. */
+  vertCellIndices?: number[];
+  lineCellIndices?: number[];
+  polyCellIndices?: number[];
+  stripCellIndices?: number[];
   bounds: [number, number, number, number, number, number];
 }
 
@@ -82,12 +91,20 @@ interface ParsedPiece {
   polys: number[][];
   strips: number[][];
   pointArrays: VtkPointArray[];
+  cellArrays: VtkPointArray[];
+  sourceCellCount: number;
+  vertCellIndices: number[];
+  lineCellIndices: number[];
+  polyCellIndices: number[];
+  stripCellIndices: number[];
 }
 
 export function parseVtkDataset(
   domainType: string,
   content: string,
+  options: { surfaceOnly?: boolean } = {},
 ): VtkPolyGeometry {
+  const surfaceOnly = options.surfaceOnly !== false;
   const type = domainType as VtkDomainType;
   const expected = EXPECTED_ROOT[type];
   if (!expected) {
@@ -126,16 +143,16 @@ export function parseVtkDataset(
       parsed = parsePolyData(piece);
       break;
     case 'Unstructured_Grid':
-      parsed = parseUnstructuredGrid(piece);
+      parsed = parseUnstructuredGrid(piece, surfaceOnly);
       break;
     case 'Structured_Grid':
-      parsed = parseStructuredGrid(piece);
+      parsed = parseStructuredGrid(piece, surfaceOnly);
       break;
     case 'Rectilinear_Grid':
-      parsed = parseRectilinearGrid(piece);
+      parsed = parseRectilinearGrid(piece, surfaceOnly);
       break;
     case 'Image_Data':
-      parsed = parseImageData(piece);
+      parsed = parseImageData(piece, surfaceOnly);
       break;
   }
 
@@ -165,6 +182,12 @@ export function parseVtkDataset(
     polys,
     strips,
     pointArrays,
+    cellArrays: parsed.cellArrays,
+    sourceCellCount: parsed.sourceCellCount,
+    vertCellIndices: parsed.vertCellIndices,
+    lineCellIndices: parsed.lineCellIndices,
+    polyCellIndices: parsed.polyCellIndices,
+    stripCellIndices: parsed.stripCellIndices,
     bounds: boundsOf(points),
   };
 }
@@ -177,6 +200,8 @@ function parsePolyData(piece: Element): ParsedPiece {
   const lines = readSectionCells(piece, 'Lines');
   const polys = readSectionCells(piece, 'Polys');
   const strips = readSectionCells(piece, 'Strips');
+  const sourceCellCount =
+    verts.length + lines.length + polys.length + strips.length;
   return {
     piece,
     points,
@@ -185,15 +210,40 @@ function parsePolyData(piece: Element): ParsedPiece {
     polys,
     strips,
     pointArrays: readPointArrays(piece, points.length / 3),
+    cellArrays: readCellArrays(piece, sourceCellCount),
+    sourceCellCount,
+    vertCellIndices: verts.map((_, index) => index),
+    lineCellIndices: lines.map((_, index) => verts.length + index),
+    polyCellIndices: polys.map((_, index) => verts.length + lines.length + index),
+    stripCellIndices: strips.map(
+      (_, index) => verts.length + lines.length + polys.length + index,
+    ),
   };
 }
 
-function parseUnstructuredGrid(piece: Element): ParsedPiece {
+function parseUnstructuredGrid(
+  piece: Element,
+  surfaceOnly: boolean,
+): ParsedPiece {
   const points = readPoints(piece);
   const pointArrays = readPointArrays(piece, points.length / 3);
   const cells = firstElement(piece, 'Cells');
   if (!cells) {
-    return { piece, points, verts: [], lines: [], polys: [], strips: [], pointArrays };
+    return {
+      piece,
+      points,
+      verts: [],
+      lines: [],
+      polys: [],
+      strips: [],
+      pointArrays,
+      cellArrays: [],
+      sourceCellCount: 0,
+      vertCellIndices: [],
+      lineCellIndices: [],
+      polyCellIndices: [],
+      stripCellIndices: [],
+    };
   }
 
   const connectivity = readNamedArray(cells, 'connectivity');
@@ -206,10 +256,17 @@ function parseUnstructuredGrid(piece: Element): ParsedPiece {
     );
   }
 
-  const verts: number[][] = [];
-  const lines: number[][] = [];
-  const polys: number[][] = [];
-  const strips: number[][] = [];
+  const lists: CellLists = {
+    verts: [],
+    lines: [],
+    polys: [],
+    strips: [],
+    vertCellIndices: [],
+    lineCellIndices: [],
+    polyCellIndices: [],
+    stripCellIndices: [],
+    polyVolumeFlags: [],
+  };
   let start = 0;
   for (let cell = 0; cell < offsets.values.length; cell += 1) {
     const end = offsets.values[cell];
@@ -219,27 +276,46 @@ function parseUnstructuredGrid(piece: Element): ParsedPiece {
     const ids = connectivity.values.slice(start, end);
     start = end;
     const cellType = types.values[cell];
-    addUnstructuredCell(cellType, ids, verts, lines, polys, strips);
+    addUnstructuredCell(cellType, ids, lists, cell);
   }
-  return { piece, points, verts, lines, polys, strips, pointArrays };
+  const sourceCellCount = offsets.values.length;
+  if (surfaceOnly) applySurfaceFilter(lists);
+  return {
+    piece,
+    points,
+    ...lists,
+    pointArrays,
+    cellArrays: readCellArrays(piece, sourceCellCount),
+    sourceCellCount,
+  };
 }
 
-function parseStructuredGrid(piece: Element): ParsedPiece {
+function parseStructuredGrid(piece: Element, surfaceOnly: boolean): ParsedPiece {
   const points = readPoints(piece);
   const dims = extentDimensions(piece);
-  const { polys } = boundaryCells(dims, (i, j, k) => pointIndex(dims, i, j, k));
+  const boundary = boundaryCells(
+    dims,
+    (i, j, k) => pointIndex(dims, i, j, k),
+    surfaceOnly,
+  );
   return {
     piece,
     points,
     verts: [],
     lines: [],
-    polys,
+    polys: boundary.polys,
     strips: [],
     pointArrays: readPointArrays(piece, points.length / 3),
+    cellArrays: readCellArrays(piece, boundary.sourceCellCount),
+    sourceCellCount: boundary.sourceCellCount,
+    vertCellIndices: [],
+    lineCellIndices: [],
+    polyCellIndices: boundary.polyCellIndices,
+    stripCellIndices: [],
   };
 }
 
-function parseRectilinearGrid(piece: Element): ParsedPiece {
+function parseRectilinearGrid(piece: Element, surfaceOnly: boolean): ParsedPiece {
   const coordinates = firstElement(piece, 'Coordinates');
   if (!coordinates) {
     throw new VtkDataError('malformed', 'RectilinearGrid is missing Coordinates');
@@ -277,19 +353,29 @@ function parseRectilinearGrid(piece: Element): ParsedPiece {
       }
     }
   }
-  const { polys } = boundaryCells(dims, (i, j, k) => pointIndex(dims, i, j, k));
+  const boundary = boundaryCells(
+    dims,
+    (i, j, k) => pointIndex(dims, i, j, k),
+    surfaceOnly,
+  );
   return {
     piece,
     points,
     verts: [],
     lines: [],
-    polys,
+    polys: boundary.polys,
     strips: [],
     pointArrays: readPointArrays(piece, points.length / 3),
+    cellArrays: readCellArrays(piece, boundary.sourceCellCount),
+    sourceCellCount: boundary.sourceCellCount,
+    vertCellIndices: [],
+    lineCellIndices: [],
+    polyCellIndices: boundary.polyCellIndices,
+    stripCellIndices: [],
   };
 }
 
-function parseImageData(piece: Element): ParsedPiece {
+function parseImageData(piece: Element, surfaceOnly: boolean): ParsedPiece {
   const dims = extentDimensions(piece);
   // VTK writes Origin/Spacing on the <ImageData> container, not on <Piece>.
   const origin =
@@ -313,15 +399,25 @@ function parseImageData(piece: Element): ParsedPiece {
       }
     }
   }
-  const { polys } = boundaryCells(dims, (i, j, k) => pointIndex(dims, i, j, k));
+  const boundary = boundaryCells(
+    dims,
+    (i, j, k) => pointIndex(dims, i, j, k),
+    surfaceOnly,
+  );
   return {
     piece,
     points,
     verts: [],
     lines: [],
-    polys,
+    polys: boundary.polys,
     strips: [],
     pointArrays: readPointArrays(piece, points.length / 3),
+    cellArrays: readCellArrays(piece, boundary.sourceCellCount),
+    sourceCellCount: boundary.sourceCellCount,
+    vertCellIndices: [],
+    lineCellIndices: [],
+    polyCellIndices: boundary.polyCellIndices,
+    stripCellIndices: [],
   };
 }
 
@@ -343,10 +439,25 @@ const IGNORED_POINT_ARRAYS = new Set([
  * failing the whole dataset (the geometry itself only requires `Points`).
  */
 function readPointArrays(piece: Element, pointCount: number): VtkPointArray[] {
-  const pointData = firstElement(piece, 'PointData');
-  if (!pointData || pointCount <= 0) return [];
+  return readDataArrays(
+    firstElement(piece, 'PointData'),
+    pointCount,
+    IGNORED_POINT_ARRAYS,
+  );
+}
+
+function readCellArrays(piece: Element, cellCount: number): VtkPointArray[] {
+  return readDataArrays(firstElement(piece, 'CellData'), cellCount, new Set());
+}
+
+function readDataArrays(
+  container: Element | null,
+  tupleCount: number,
+  ignored: ReadonlySet<string>,
+): VtkPointArray[] {
+  if (!container || tupleCount <= 0) return [];
   const arrays: VtkPointArray[] = [];
-  for (const child of Array.from(pointData.children)) {
+  for (const child of Array.from(container.children)) {
     if (!isElement(child) || child.localName !== 'DataArray') continue;
     const format = (child.getAttribute('format') || 'ascii').trim().toLowerCase();
     if (format && format !== 'ascii') continue;
@@ -354,10 +465,10 @@ function readPointArrays(piece: Element, pointCount: number): VtkPointArray[] {
       const array = readDataArrayElement(child);
       if (array.values.length === 0) continue;
       if (array.values.length % array.components !== 0) continue;
-      if (array.values.length / array.components !== pointCount) continue;
+      if (array.values.length / array.components !== tupleCount) continue;
       // VTK's writers attach normals/TCoords to nearly every dataset; they are
       // rendering bookkeeping rather than physical quantities.
-      if (IGNORED_POINT_ARRAYS.has((array.name || '').trim().toLowerCase())) continue;
+      if (ignored.has((array.name || '').trim().toLowerCase())) continue;
       arrays.push({
         name: array.name || `array ${arrays.length + 1}`,
         components: array.components,
@@ -470,104 +581,183 @@ function readDataArrayElement(element: Element): DataArray {
 
 // ---------- cell conversion ----------
 
+interface CellLists {
+  verts: number[][];
+  lines: number[][];
+  polys: number[][];
+  strips: number[][];
+  vertCellIndices: number[];
+  lineCellIndices: number[];
+  polyCellIndices: number[];
+  stripCellIndices: number[];
+  polyVolumeFlags: boolean[];
+}
+
 function addUnstructuredCell(
   cellType: number,
   ids: number[],
-  verts: number[][],
-  lines: number[][],
-  polys: number[][],
-  strips: number[][],
+  out: CellLists,
+  cellIndex: number,
 ): void {
-  const addFaces = (faces: number[][]): void => {
-    if (faces.length > 0) polys.push(...faces);
+  const addVerts = (cells: number[][]): void => {
+    for (const cell of cells) {
+      out.verts.push(cell);
+      out.vertCellIndices.push(cellIndex);
+    }
+  };
+  const addLines = (cells: number[][]): void => {
+    for (const cell of cells) {
+      out.lines.push(cell);
+      out.lineCellIndices.push(cellIndex);
+    }
+  };
+  const addFaces = (faces: number[][], volumeFace = false): void => {
+    for (const face of faces) {
+      out.polys.push(face);
+      out.polyCellIndices.push(cellIndex);
+      out.polyVolumeFlags.push(volumeFace);
+    }
+  };
+  const addStrips = (cells: number[][]): void => {
+    for (const cell of cells) {
+      out.strips.push(cell);
+      out.stripCellIndices.push(cellIndex);
+    }
   };
   switch (cellType) {
     case 1: // VTK_VERTEX
     case 2: // VTK_POLY_VERTEX
-      if (ids.length > 0) verts.push([ids[0]]);
+      if (ids.length > 0) addVerts([[ids[0]]]);
       break;
     case 3: // VTK_LINE
     case 4: // VTK_POLY_LINE
-      if (ids.length >= 2) lines.push(ids);
+      if (ids.length >= 2) addLines([ids]);
       break;
     case 5: // VTK_TRIANGLE
-      addFaces(ids.length >= 3 ? [ids.slice(0, 3)] : []);
+      addFaces(ids.length >= 3 ? [ids.slice(0, 3)] : [], false);
       break;
     case 6: // VTK_TRIANGLE_STRIP
-      if (ids.length >= 3) strips.push(ids);
+      if (ids.length >= 3) addStrips([ids]);
       break;
     case 7: // VTK_POLYGON
     case 9: // VTK_QUAD
-      addFaces(ids.length >= 3 ? [ids] : []);
+      addFaces(ids.length >= 3 ? [ids] : [], false);
       break;
     case 8: { // VTK_PIXEL
-      if (ids.length >= 4) addFaces([[ids[0], ids[1], ids[3], ids[2]]]);
+      if (ids.length >= 4) addFaces([[ids[0], ids[1], ids[3], ids[2]]], false);
       break;
     }
     case 10: { // VTK_TETRA
-      if (ids.length >= 4) {
-        addFaces([
-          [ids[0], ids[1], ids[2]],
-          [ids[0], ids[1], ids[3]],
-          [ids[0], ids[2], ids[3]],
-          [ids[1], ids[2], ids[3]],
-        ]);
-      }
+      if (ids.length >= 4) addFaces(tetrahedronFaces(ids), true);
       break;
     }
     case 11: { // VTK_VOXEL
       if (ids.length >= 8) {
-        addFaces([
-          [ids[0], ids[1], ids[3], ids[2]],
-          [ids[4], ids[6], ids[7], ids[5]],
-          [ids[0], ids[4], ids[5], ids[1]],
-          [ids[1], ids[5], ids[6], ids[2]],
-          [ids[2], ids[6], ids[7], ids[3]],
-          [ids[3], ids[7], ids[4], ids[0]],
-        ]);
+        addFaces(
+          [
+            [ids[0], ids[1], ids[3], ids[2]],
+            [ids[4], ids[6], ids[7], ids[5]],
+            [ids[0], ids[4], ids[5], ids[1]],
+            [ids[1], ids[5], ids[6], ids[2]],
+            [ids[2], ids[6], ids[7], ids[3]],
+            [ids[3], ids[7], ids[4], ids[0]],
+          ],
+          true,
+        );
       }
       break;
     }
     case 12: { // VTK_HEXAHEDRON
-      if (ids.length >= 8) addFaces(hexahedronFaces(ids));
+      if (ids.length >= 8) addFaces(hexahedronFaces(ids), true);
       break;
     }
     case 13: { // VTK_WEDGE
-      if (ids.length >= 6) {
-        addFaces([
-          [ids[0], ids[1], ids[2]],
-          [ids[3], ids[5], ids[4]],
-          [ids[0], ids[3], ids[4], ids[1]],
-          [ids[1], ids[4], ids[5], ids[2]],
-          [ids[2], ids[5], ids[3], ids[0]],
-        ]);
-      }
+      if (ids.length >= 6) addFaces(wedgeFaces(ids), true);
       break;
     }
     case 14: { // VTK_PYRAMID
-      if (ids.length >= 5) {
-        addFaces([
-          [ids[0], ids[3], ids[2], ids[1]],
-          [ids[0], ids[1], ids[4]],
-          [ids[1], ids[2], ids[4]],
-          [ids[2], ids[3], ids[4]],
-          [ids[3], ids[0], ids[4]],
-        ]);
-      }
+      if (ids.length >= 5) addFaces(pyramidFaces(ids), true);
       break;
     }
     case 15: { // VTK_PENTAGONAL_PRISM
-      if (ids.length >= 10) addFaces(prismFaces(ids, 5));
+      if (ids.length >= 10) addFaces(prismFaces(ids, 5), true);
       break;
     }
     case 16: { // VTK_HEXAGONAL_PRISM
-      if (ids.length >= 12) addFaces(prismFaces(ids, 6));
+      if (ids.length >= 12) addFaces(prismFaces(ids, 6), true);
       break;
     }
+    // Higher-order Lagrange/quadratic cells. Their corner vertices occupy a
+    // fixed prefix of the connectivity list (midside, face and volume nodes
+    // follow), so linearizing to those corners preserves the topology and
+    // makes the cells participate in surface extraction and rendering.
+    case 21: // VTK_QUADRATIC_EDGE
+      if (ids.length >= 2) addLines([[ids[0], ids[1]]]);
+      break;
+    case 22: // VTK_QUADRATIC_TRIANGLE
+    case 34: // VTK_BIQUADRATIC_TRIANGLE
+      if (ids.length >= 3) addFaces([[ids[0], ids[1], ids[2]]], false);
+      break;
+    case 23: // VTK_QUADRATIC_QUAD
+    case 28: // VTK_BIQUADRATIC_QUAD
+    case 30: // VTK_QUADRATIC_LINEAR_QUAD
+      if (ids.length >= 4) {
+        addFaces([[ids[0], ids[1], ids[2], ids[3]]], false);
+      }
+      break;
+    case 24: // VTK_QUADRATIC_TETRA
+      if (ids.length >= 4) addFaces(tetrahedronFaces(ids), true);
+      break;
+    case 25: // VTK_QUADRATIC_HEXAHEDRON
+    case 29: // VTK_TRIQUADRATIC_HEXAHEDRON
+    case 33: // VTK_BIQUADRATIC_QUADRATIC_HEXAHEDRON
+      if (ids.length >= 8) addFaces(hexahedronFaces(ids), true);
+      break;
+    case 26: // VTK_QUADRATIC_WEDGE
+    case 31: // VTK_QUADRATIC_LINEAR_WEDGE
+    case 32: // VTK_BIQUADRATIC_QUADRATIC_WEDGE
+      if (ids.length >= 6) addFaces(wedgeFaces(ids), true);
+      break;
+    case 27: // VTK_QUADRATIC_PYRAMID
+    case 37: // VTK_TRIQUADRATIC_PYRAMID
+      if (ids.length >= 5) addFaces(pyramidFaces(ids), true);
+      break;
     default:
-      // Higher-order and non-linear cells are not reduced to faces.
+      // Unknown or unsupported higher-order cell types are skipped.
       break;
   }
+}
+
+/**
+ * VTK ExtractSurface-style filter for unstructured grids: faces shared by two
+ * (or more) 3D cells are internal and removed; every remaining boundary face
+ * keeps its source cell index for cell-data colouring.
+ */
+function applySurfaceFilter(lists: CellLists): void {
+  const faceKey = (ids: number[]): string =>
+    [...ids].sort((a, b) => a - b).join(',');
+  const counts = new Map<string, number>();
+  for (let index = 0; index < lists.polys.length; index += 1) {
+    if (!lists.polyVolumeFlags[index]) continue;
+    const key = faceKey(lists.polys[index]);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const polys: number[][] = [];
+  const cellIndices: number[] = [];
+  const flags: boolean[] = [];
+  for (let index = 0; index < lists.polys.length; index += 1) {
+    const volumeFace = lists.polyVolumeFlags[index];
+    if (volumeFace) {
+      const key = faceKey(lists.polys[index]);
+      if ((counts.get(key) ?? 0) > 1) continue;
+    }
+    polys.push(lists.polys[index]);
+    cellIndices.push(lists.polyCellIndices[index]);
+    flags.push(volumeFace);
+  }
+  lists.polys = polys;
+  lists.polyCellIndices = cellIndices;
+  lists.polyVolumeFlags = flags;
 }
 
 function hexahedronFaces(ids: number[]): number[][] {
@@ -578,6 +768,35 @@ function hexahedronFaces(ids: number[]): number[][] {
     [ids[3], ids[7], ids[6], ids[2]],
     [ids[0], ids[3], ids[2], ids[1]],
     [ids[4], ids[5], ids[6], ids[7]],
+  ];
+}
+
+function tetrahedronFaces(ids: number[]): number[][] {
+  return [
+    [ids[0], ids[2], ids[1]],
+    [ids[0], ids[3], ids[2]],
+    [ids[0], ids[1], ids[3]],
+    [ids[1], ids[2], ids[3]],
+  ];
+}
+
+function wedgeFaces(ids: number[]): number[][] {
+  return [
+    [ids[0], ids[1], ids[2]],
+    [ids[3], ids[5], ids[4]],
+    [ids[0], ids[3], ids[4], ids[1]],
+    [ids[1], ids[4], ids[5], ids[2]],
+    [ids[2], ids[5], ids[3], ids[0]],
+  ];
+}
+
+function pyramidFaces(ids: number[]): number[][] {
+  return [
+    [ids[0], ids[3], ids[2], ids[1]],
+    [ids[0], ids[1], ids[4]],
+    [ids[1], ids[2], ids[4]],
+    [ids[2], ids[3], ids[4]],
+    [ids[3], ids[0], ids[4]],
   ];
 }
 
@@ -603,16 +822,45 @@ function prismFaces(ids: number[], sides: number): number[][] {
 function boundaryCells(
   dims: [number, number, number],
   index: (i: number, j: number, k: number) => number,
-): { polys: number[][] } {
+  surfaceOnly = true,
+): { polys: number[][]; polyCellIndices: number[]; sourceCellCount: number } {
   const polys: number[][] = [];
-  const addQuad = (a: number, b: number, c: number, d: number): void => {
+  const polyCellIndices: number[] = [];
+  const [nx, ny, nz] = dims;
+  const cellDims: [number, number, number] = [
+    Math.max(1, nx - 1),
+    Math.max(1, ny - 1),
+    Math.max(1, nz - 1),
+  ];
+  const sourceCellCount = cellDims[0] * cellDims[1] * cellDims[2];
+  const planeList = (size: number): number[] => {
+    if (size <= 1) return [0];
+    if (surfaceOnly) return [0, size - 1];
+    return Array.from({ length: size }, (_, index) => index);
+  };
+  const cellIndex = (ci: number, cj: number, ck: number): number => {
+    const x = Math.min(Math.max(ci, 0), cellDims[0] - 1);
+    const y = Math.min(Math.max(cj, 0), cellDims[1] - 1);
+    const z = Math.min(Math.max(ck, 0), cellDims[2] - 1);
+    return x + cellDims[0] * (y + cellDims[1] * z);
+  };
+  const addQuad = (
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+    ci: number,
+    cj: number,
+    ck: number,
+  ): void => {
     polys.push([a, b, c, d]);
+    polyCellIndices.push(cellIndex(ci, cj, ck));
   };
 
-  const [nx, ny, nz] = dims;
   // Faces normal to X.
-  for (const i of nx > 1 ? [0, nx - 1] : [0]) {
+  for (const i of planeList(nx)) {
     if (ny < 2 || nz < 2) continue;
+    const ci = nx > 1 ? Math.min(i, nx - 2) : 0;
     for (let k = 0; k < nz - 1; k += 1) {
       for (let j = 0; j < ny - 1; j += 1) {
         addQuad(
@@ -620,13 +868,17 @@ function boundaryCells(
           index(i, j + 1, k),
           index(i, j + 1, k + 1),
           index(i, j, k + 1),
+          ci,
+          j,
+          k,
         );
       }
     }
   }
   // Faces normal to Y.
-  for (const j of ny > 1 ? [0, ny - 1] : [0]) {
+  for (const j of planeList(ny)) {
     if (nx < 2 || nz < 2) continue;
+    const cj = ny > 1 ? Math.min(j, ny - 2) : 0;
     for (let k = 0; k < nz - 1; k += 1) {
       for (let i = 0; i < nx - 1; i += 1) {
         addQuad(
@@ -634,13 +886,17 @@ function boundaryCells(
           index(i, j, k + 1),
           index(i + 1, j, k + 1),
           index(i + 1, j, k),
+          i,
+          cj,
+          k,
         );
       }
     }
   }
   // Faces normal to Z.
-  for (const k of nz > 1 ? [0, nz - 1] : [0]) {
+  for (const k of planeList(nz)) {
     if (nx < 2 || ny < 2) continue;
+    const ck = nz > 1 ? Math.min(k, nz - 2) : 0;
     for (let j = 0; j < ny - 1; j += 1) {
       for (let i = 0; i < nx - 1; i += 1) {
         addQuad(
@@ -648,11 +904,14 @@ function boundaryCells(
           index(i + 1, j, k),
           index(i + 1, j + 1, k),
           index(i, j + 1, k),
+          i,
+          j,
+          ck,
         );
       }
     }
   }
-  return { polys };
+  return { polys, polyCellIndices, sourceCellCount };
 }
 
 function pointIndex(

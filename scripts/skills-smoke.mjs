@@ -1,11 +1,15 @@
 /**
  * PM service skill deployment smoke test.
  *
- * Starts the prototype PM service with a small skill directory, the mock
+ * Starts the prototype PM service with a small skill directory, the
  * assistant bridge and Vite. Verifies:
  *
  * - `/api/v1/pm/skills` publishes a base64 ZIP with name/version/compression;
- * - startup deploys it to `<workspace>/.dsh/skills/<name>`;
+ * - startup deploys it to the DSH target `<workspace>/.dsh/skills/<name>`;
+ * - the Claude target writes `<workspace>/.claude/skills/<name>`, adapts
+ *   SKILL.md frontmatter metadata and accepts an explicit target directory;
+ * - switching the assistant backend in AI settings redeploys into the new
+ *   backend's skills directory;
  * - the same version is skipped and local edits survive;
  * - a changed version replaces the whole skill directory;
  * - tar.gz archives deploy through the bridge directly;
@@ -32,6 +36,7 @@ const WORKSPACE_DIR = join(root, 'workspaces', WORKSPACE);
 const SOURCE_DIR = join(root, '.tmp', 'skills-smoke-source');
 const SKILL_DIR = join(SOURCE_DIR, 'pm-helper');
 const SKILLS_DIR = join(WORKSPACE_DIR, '.dsh', 'skills');
+const CLAUDE_SKILLS_DIR = join(WORKSPACE_DIR, '.claude', 'skills');
 
 const children = [];
 const errors = [];
@@ -125,12 +130,29 @@ function zipFile(files) {
   return Buffer.from(zipSync(encoded, { level: 6 }));
 }
 
-async function deployDirect(skills) {
-  const response = await fetch(`${BRIDGE_URL}/api/assistant/skills/deploy?workspace=`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ skills }),
-  });
+async function deployDirect(skills, options = {}) {
+  const params = [];
+  if (options.backend !== undefined) {
+    params.push(`backend=${encodeURIComponent(options.backend)}`);
+  }
+  if (options.directory !== undefined) {
+    params.push(`directory=${encodeURIComponent(options.directory)}`);
+  }
+  if (options.bodyBackend !== undefined) {
+    // body backend is exercised separately from the query parameter
+  }
+  const query = params.length ? `&${params.join('&')}` : '';
+  const response = await fetch(
+    `${BRIDGE_URL}/api/assistant/skills/deploy?workspace=${query}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        skills,
+        ...(options.bodyBackend !== undefined ? { backend: options.bodyBackend } : {}),
+      }),
+    },
+  );
   const body = await response.json();
   if (!response.ok || body.ok !== true) {
     throw new Error(`direct deployment failed: ${response.status} ${JSON.stringify(body)}`);
@@ -183,7 +205,6 @@ try {
     process.execPath,
     [
       'server/assistant_bridge.mjs',
-      '--mock',
       '--port',
       String(BRIDGE_PORT),
       '--workspace',
@@ -431,8 +452,231 @@ try {
     }
   });
 
+  await step('Claude target adapts SKILL.md metadata and accepts explicit targets', async () => {
+    const adaptArchive = zipFile({
+      'adapt-helper/version': '1.0\n',
+      'adapt-helper/SKILL.md': '# Adapt helper 1.0\n\nDoes useful CAD things.\n',
+      'adapt-helper/scripts/run.js': 'console.log("adapt");\n',
+    });
+    const adaptedResult = await deployDirect(
+      [
+        {
+          name: 'adapt-helper',
+          version: '1.0',
+          compression: 'zip',
+          content: adaptArchive.toString('base64'),
+        },
+      ],
+      { backend: 'claude' },
+    );
+    if (
+      adaptedResult.backend !== 'claude' ||
+      adaptedResult.directory !== '.claude/skills'
+    ) {
+      throw new Error(
+        `unexpected Claude target: ${JSON.stringify({
+          backend: adaptedResult.backend,
+          directory: adaptedResult.directory,
+        })}`,
+      );
+    }
+    const adapted = await readFile(
+      join(CLAUDE_SKILLS_DIR, 'adapt-helper', 'SKILL.md'),
+      'utf8',
+    );
+    if (
+      !adapted.startsWith('---\n') ||
+      !/name: adapt-helper/.test(adapted) ||
+      !/description:/.test(adapted) ||
+      !adapted.includes('# Adapt helper 1.0')
+    ) {
+      throw new Error(`Claude SKILL.md metadata was not adapted:\n${adapted}`);
+    }
+    if (await exists(join(SKILLS_DIR, 'adapt-helper'))) {
+      throw new Error('a Claude skill leaked into the DSH directory');
+    }
+
+    const original = '---\nname: ready-helper\ndescription: Ready metadata\n---\n\n# Ready\n';
+    const readyArchive = zipFile({
+      'ready-helper/version': '1.0\n',
+      'ready-helper/SKILL.md': original,
+    });
+    const readyResult = await deployDirect(
+      [
+        {
+          name: 'ready-helper',
+          version: '1.0',
+          compression: 'zip',
+          content: readyArchive.toString('base64'),
+        },
+      ],
+      { bodyBackend: 'claude' },
+    );
+    if (readyResult.backend !== 'claude' || readyResult.directory !== '.claude/skills') {
+      throw new Error('body backend did not select the Claude target');
+    }
+    const preserved = await readFile(
+      join(CLAUDE_SKILLS_DIR, 'ready-helper', 'SKILL.md'),
+      'utf8',
+    );
+    if (preserved !== original) {
+      throw new Error('valid SKILL.md frontmatter was modified');
+    }
+
+    const plainArchive = zipFile({
+      'plain-helper/version': '2.0\n',
+      'plain-helper/notes.txt': 'notes\n',
+    });
+    const plainResult = await deployDirect(
+      [
+        {
+          name: 'plain-helper',
+          version: '2.0',
+          compression: 'zip',
+          content: plainArchive.toString('base64'),
+        },
+      ],
+      { directory: '.claude/skills' },
+    );
+    if (plainResult.backend !== 'claude' || plainResult.directory !== '.claude/skills') {
+      throw new Error('explicit directory did not select the Claude target');
+    }
+    const generated = await readFile(
+      join(CLAUDE_SKILLS_DIR, 'plain-helper', 'SKILL.md'),
+      'utf8',
+    );
+    if (
+      !generated.startsWith('---\n') ||
+      !/name: plain-helper/.test(generated) ||
+      !/description:/.test(generated)
+    ) {
+      throw new Error(`missing SKILL.md was not generated with metadata:\n${generated}`);
+    }
+
+    const conflict = await fetch(
+      `${BRIDGE_URL}/api/assistant/skills/deploy?workspace=&backend=dsh&directory=.claude/skills`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skills: [] }),
+      },
+    );
+    if (conflict.status !== 400) {
+      throw new Error(`backend/directory conflict status is ${conflict.status}`);
+    }
+    const badDirectory = await fetch(
+      `${BRIDGE_URL}/api/assistant/skills/deploy?workspace=&directory=../escape`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skills: [] }),
+      },
+    );
+    if (badDirectory.status !== 400) {
+      throw new Error(`unsafe directory status is ${badDirectory.status}`);
+    }
+    const badBackend = await fetch(
+      `${BRIDGE_URL}/api/assistant/skills/deploy?workspace=&backend=codex`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skills: [] }),
+      },
+    );
+    if (badBackend.status !== 400) {
+      throw new Error(`unknown backend status is ${badBackend.status}`);
+    }
+  });
+
+  await step('switching the assistant backend redeploys into that backend directory', async () => {
+    await page.click('#dock-tab-left-assistant-settings');
+    await page.waitForFunction(
+      () => {
+        const select = document.querySelector('#assistant-backend');
+        return (
+          select &&
+          !select.disabled &&
+          [...select.options].some((option) => option.value === 'claude')
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    const beforeSwitch = await page.evaluate(() => ({
+      settings: window.mcl_web.getAssistantSettings(),
+      state: window.mcl_web.getPmSkillDeployment(),
+    }));
+    if (beforeSwitch.settings.backend !== '') {
+      throw new Error(`expected an automatic backend before the switch: ${beforeSwitch.settings.backend}`);
+    }
+    await page.selectOption('#assistant-backend', 'claude');
+    await page.waitForFunction(
+      () => window.mcl_web.getAssistantSettings().backend === 'claude',
+      null,
+      { timeout: 10000 },
+    );
+    await page.waitForFunction(
+      () => {
+        const state = window.mcl_web.getPmSkillDeployment();
+        return (
+          !state.busy &&
+          state.backend === 'claude' &&
+          state.directory === '.claude/skills' &&
+          state.finishedAt !== null &&
+          state.skills === 1 &&
+          state.counts?.installed === 1
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    const version = (
+      await readFile(join(CLAUDE_SKILLS_DIR, 'pm-helper', 'version'), 'utf8')
+    ).trim();
+    if (version !== '1.1') throw new Error(`Claude pm-helper version is ${version}`);
+    const markdown = await readFile(
+      join(CLAUDE_SKILLS_DIR, 'pm-helper', 'SKILL.md'),
+      'utf8',
+    );
+    if (
+      !markdown.startsWith('---\n') ||
+      !/name: pm-helper/.test(markdown) ||
+      !/description:/.test(markdown) ||
+      !markdown.includes('# PM helper 1.1')
+    ) {
+      throw new Error(`pm-helper SKILL.md was not adapted for Claude:\n${markdown}`);
+    }
+    const dshMarkdown = await readFile(
+      join(SKILLS_DIR, 'pm-helper', 'SKILL.md'),
+      'utf8',
+    );
+    if (dshMarkdown.startsWith('---\n')) {
+      throw new Error('the DSH copy of pm-helper was unexpectedly rewritten');
+    }
+
+    const afterClaude = await page.evaluate(() => window.mcl_web.getPmSkillDeployment());
+    await page.selectOption('#assistant-backend', '');
+    await page.waitForFunction(
+      (previousFinished) => {
+        const state = window.mcl_web.getPmSkillDeployment();
+        return (
+          !state.busy &&
+          state.backend === 'dsh' &&
+          state.directory === '.dsh/skills' &&
+          state.finishedAt !== null &&
+          state.finishedAt > previousFinished &&
+          state.counts?.unchanged === 1
+        );
+      },
+      afterClaude.finishedAt ?? 0,
+      { timeout: 30000 },
+    );
+  });
+
   const tree = await readdir(SKILLS_DIR);
-  console.log('  deployed skills:', tree.filter((name) => !name.startsWith('.')));
+  const claudeTree = await readdir(CLAUDE_SKILLS_DIR);
+  console.log('  deployed DSH skills:', tree.filter((name) => !name.startsWith('.')));
+  console.log('  deployed Claude skills:', claudeTree.filter((name) => !name.startsWith('.')));
 } finally {
   console.log('\n=== CONSOLE / PAGE ERRORS ===');
   if (errors.length === 0) console.log('none');

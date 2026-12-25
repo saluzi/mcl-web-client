@@ -3,8 +3,13 @@
  *
  * Skills are delivered by each PM service as a ZIP or tar.gz archive whose
  * contents live below one directory named after the skill. The assistant
- * bridge unpacks them into `<workspace>/.dsh/skills/<name>` so DSH can discover
- * them from its working directory.
+ * bridge unpacks them into the backend-specific skills directory:
+ *   dsh    -> `<workspace>/.dsh/skills/<name>`
+ *   claude -> `<workspace>/.claude/skills/<name>`
+ * Claude Code skills additionally need a `SKILL.md` with YAML frontmatter
+ * carrying non-empty `name` and `description`; for the Claude target missing
+ * or incomplete metadata is adapted during deployment (other targets keep the
+ * archive verbatim).
  *
  * Archives are untrusted input from a remote service. Every entry path is
  * validated against the declared skill directory, links and devices are
@@ -16,8 +21,13 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { unzipSync } from 'fflate';
+import YAML from 'yaml';
 
-export const SKILLS_DIRECTORY = path.join('.dsh', 'skills');
+export const SKILLS_DIRECTORIES = Object.freeze({
+  dsh: path.join('.dsh', 'skills'),
+  claude: path.join('.claude', 'skills'),
+});
+export const SKILLS_DIRECTORY = SKILLS_DIRECTORIES.dsh;
 export const MAX_SKILL_ARCHIVE_BYTES = 32 * 1024 * 1024;
 export const MAX_SKILLS_PER_DEPLOY = 200;
 const MAX_SKILL_FILES = 5000;
@@ -39,6 +49,102 @@ export class SkillDeployError extends Error {
 function isInside(root, candidate) {
   const relative = path.relative(root, candidate);
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+/** Normalise an assistant backend id to a skills target backend. */
+export function normaliseSkillBackend(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') {
+    throw new SkillDeployError(
+      'invalid-backend',
+      `Unsupported skills backend: ${String(value)}. Supported backends: ${Object.keys(SKILLS_DIRECTORIES).join(', ')}.`,
+    );
+  }
+  const raw = value.trim().toLowerCase();
+  if (!raw) return '';
+  if (['dsh', 'deepseek', 'deepseek-harness', 'deepseek_harness'].includes(raw)) {
+    return 'dsh';
+  }
+  if (['claude', 'claude-code', 'claude_code', 'anthropic'].includes(raw)) {
+    return 'claude';
+  }
+  throw new SkillDeployError(
+    'invalid-backend',
+    `Unsupported skills backend "${value.trim()}". Supported backends: ${Object.keys(SKILLS_DIRECTORIES).join(', ')}.`,
+  );
+}
+
+function posixPath(value) {
+  return String(value).split(path.sep).join('/');
+}
+
+function normaliseSkillsDirectory(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') {
+    throw new SkillDeployError('invalid-directory', 'The skills directory must be a string.');
+  }
+  let text = value.replace(/\\/g, '/').trim();
+  while (text.startsWith('./')) text = text.slice(2);
+  text = text.replace(/\/+$/, '');
+  if (!text || text.startsWith('/') || /^[A-Za-z]:/.test(text)) {
+    throw new SkillDeployError(
+      'invalid-directory',
+      `Unsupported skills directory "${value}".`,
+    );
+  }
+  const segments = text.split('/');
+  if (
+    segments.some(
+      (segment) =>
+        !segment ||
+        segment === '.' ||
+        segment === '..' ||
+        /[\u0000-\u001f\u007f]/.test(segment),
+    )
+  ) {
+    throw new SkillDeployError(
+      'invalid-directory',
+      `Unsupported skills directory "${value}".`,
+    );
+  }
+  return segments.join('/');
+}
+
+/**
+ * Resolve the target skills root from an optional backend and/or explicit
+ * directory. Only the known backend roots (`.dsh/skills`, `.claude/skills`) are
+ * accepted; an explicit directory must match the backend when both are given.
+ */
+export function resolveSkillsTarget(options = {}) {
+  const requestedBackend = normaliseSkillBackend(options?.backend);
+  const requestedDirectory = normaliseSkillsDirectory(options?.directory);
+  const supportedDirectories = Object.values(SKILLS_DIRECTORIES).map(posixPath);
+  let backend = requestedBackend;
+  if (requestedDirectory) {
+    const match = Object.entries(SKILLS_DIRECTORIES).find(
+      ([, directory]) => posixPath(directory) === requestedDirectory,
+    );
+    if (!match) {
+      throw new SkillDeployError(
+        'invalid-directory',
+        `Unsupported skills directory "${requestedDirectory}". Supported directories: ${supportedDirectories.join(', ')}.`,
+      );
+    }
+    if (backend && backend !== match[0]) {
+      throw new SkillDeployError(
+        'invalid-target',
+        `Backend "${backend}" does not match skills directory "${requestedDirectory}" (expected "${posixPath(SKILLS_DIRECTORIES[backend])}").`,
+      );
+    }
+    backend = match[0];
+  }
+  if (!backend) backend = 'dsh';
+  const relativePath = SKILLS_DIRECTORIES[backend];
+  return {
+    backend,
+    relativePath,
+    directory: posixPath(relativePath),
+  };
 }
 
 function readSkillName(value) {
@@ -430,20 +536,26 @@ async function renameWithRetry(source, target) {
   throw lastError;
 }
 
-async function ensureSkillsRoot(workspaceRoot) {
-  const dshDir = path.join(workspaceRoot, '.dsh');
-  await fsp.mkdir(dshDir, { recursive: true });
-  const dshStat = await fsp.lstat(dshDir);
-  if (dshStat.isSymbolicLink() || !dshStat.isDirectory()) {
-    throw new SkillDeployError('unsafe-workspace', 'The .dsh path is not a plain directory.');
+async function ensureSkillsRoot(workspaceRoot, relativePath) {
+  const directory = posixPath(relativePath || SKILLS_DIRECTORIES.dsh);
+  const segments = directory.split('/');
+  let current = workspaceRoot;
+  for (const [index, segment] of segments.entries()) {
+    const next = path.join(current, segment);
+    const existing = await lstatOrNull(next);
+    if (existing) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        throw new SkillDeployError(
+          'unsafe-workspace',
+          `The ${segments.slice(0, index + 1).join('/')} path is not a plain directory.`,
+        );
+      }
+    } else {
+      await fsp.mkdir(next, { recursive: false });
+    }
+    current = next;
   }
-  const skillsDir = path.join(dshDir, 'skills');
-  await fsp.mkdir(skillsDir, { recursive: true });
-  const skillsStat = await fsp.lstat(skillsDir);
-  if (skillsStat.isSymbolicLink() || !skillsStat.isDirectory()) {
-    throw new SkillDeployError('unsafe-workspace', 'The .dsh/skills path is not a plain directory.');
-  }
-  return skillsDir;
+  return current;
 }
 
 async function readInstalledVersion(skillsRoot, name) {
@@ -503,10 +615,84 @@ async function replaceDirectoryInPlace(target, files) {
   await writeFilesInto(target, files);
 }
 
-async function deployOne(workspaceRoot, entry) {
+function cleanClaudeSkillDescription(value) {
+  const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  if (!text) return '';
+  return text.length > 1000 ? `${text.slice(0, 997)}...` : text;
+}
+
+function deriveClaudeSkillDescription(body, name) {
+  for (const rawLine of String(body ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#') || line.startsWith('```') || line.startsWith('|')) continue;
+    const cleaned = cleanClaudeSkillDescription(
+      line.replace(/^[-*+]\s+/, '').replace(/[*_`]/g, ''),
+    );
+    if (cleaned) return cleaned;
+  }
+  return `PM service skill "${name}".`;
+}
+
+function splitSkillMarkdown(text) {
+  const source = String(text ?? '').replace(/^\uFEFF/, '');
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source);
+  if (!match) {
+    return { data: null, body: source };
+  }
+  let data = null;
+  try {
+    const parsed = YAML.parse(match[1]);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      data = parsed;
+    }
+  } catch {
+    // Broken frontmatter is rebuilt below while keeping the document body.
+  }
+  return { data, body: source.slice(match[0].length) };
+}
+
+/**
+ * Claude Code requires every `.claude/skills/<name>/SKILL.md` to carry YAML
+ * frontmatter with non-empty `name` and `description` fields. PM service
+ * archives may omit SKILL.md or ship plain Markdown; adapt those packages for
+ * the Claude target while leaving already valid metadata untouched.
+ */
+function adaptClaudeSkillFiles(files, name, entry) {
+  const existing = files.get('SKILL.md');
+  const text = existing ? decodeText(existing) : '';
+  const parsed = splitSkillMarkdown(text);
+  const data = parsed.data ? { ...parsed.data } : {};
+  let changed = !parsed.data;
+  const existingName = typeof data.name === 'string' ? data.name.trim() : '';
+  if (!existingName) {
+    data.name = name;
+    changed = true;
+  }
+  const existingDescription =
+    typeof data.description === 'string' ? data.description.trim() : '';
+  if (!existingDescription) {
+    const provided = cleanClaudeSkillDescription(entry?.description);
+    data.description = provided || deriveClaudeSkillDescription(parsed.body, name);
+    changed = true;
+  }
+  if (!changed) return files;
+  let body = existing
+    ? parsed.body
+    : `# ${name}\n\n${data.description}\n`;
+  body = body.replace(/^\r?\n+/, '');
+  const frontmatter = YAML.stringify(data).trimEnd();
+  const content = `---\n${frontmatter}\n---\n\n${body}${
+    body.endsWith('\n') || !body ? '' : '\n'
+  }`;
+  const adapted = new Map(files);
+  adapted.set('SKILL.md', Buffer.from(content, 'utf8'));
+  return adapted;
+}
+
+async function deployOne(skillsRoot, entry, skillsTarget) {
   const name = readSkillName(entry?.name);
   const version = readSkillVersion(entry?.version);
-  const skillsRoot = await ensureSkillsRoot(workspaceRoot);
   const target = path.join(skillsRoot, name);
   const current = await readInstalledVersion(skillsRoot, name);
   if (current.version === version) {
@@ -515,8 +701,11 @@ async function deployOne(workspaceRoot, entry) {
 
   // Decode before touching the live directory so a bad package cannot erase a
   // working installation.
-  const files = readSkillFiles(entry, name, version);
-  // Stage next to `skills/` rather than inside it so DSH never sees a
+  let files = readSkillFiles(entry, name, version);
+  if (skillsTarget.backend === 'claude') {
+    files = adaptClaudeSkillFiles(files, name, entry);
+  }
+  // Stage next to `skills/` rather than inside it so the agent never sees a
   // half-written skill, even transiently.
   const tempDir = path.join(path.dirname(skillsRoot), `.deploy-${randomUUID()}`);
   await fsp.mkdir(tempDir, { recursive: false });
@@ -577,7 +766,7 @@ async function deployOne(workspaceRoot, entry) {
  * Each skill is independent: failures are reported in its result slot and do
  * not stop the others.
  */
-export async function deployPmSkills(workspace, entries) {
+export async function deployPmSkills(workspace, entries, options = {}) {
   const rawRoot = typeof workspace === 'string' ? workspace : workspace?.root;
   if (typeof rawRoot !== 'string' || !rawRoot.trim()) {
     throw new SkillDeployError('invalid-workspace', 'A workspace is required.');
@@ -589,7 +778,8 @@ export async function deployPmSkills(workspace, entries) {
   if (entries.length > MAX_SKILLS_PER_DEPLOY) {
     throw new SkillDeployError('too-many-skills', 'Too many skills in one deployment.');
   }
-  await ensureSkillsRoot(workspaceRoot);
+  const target = resolveSkillsTarget(options);
+  const skillsRoot = await ensureSkillsRoot(workspaceRoot, target.relativePath);
 
   const results = [];
   const seen = new Set();
@@ -604,7 +794,7 @@ export async function deployPmSkills(workspace, entries) {
         );
       }
       seen.add(name);
-      const result = await deployOne(workspaceRoot, entry);
+      const result = await deployOne(skillsRoot, entry, target);
       results.push({ ...result, serviceUrl: entry?.serviceUrl ?? null });
     } catch (error) {
       results.push({
@@ -626,7 +816,8 @@ export async function deployPmSkills(workspace, entries) {
     failed: results.filter((result) => result.status === 'failed').length,
   };
   return {
-    directory: SKILLS_DIRECTORY.split(path.sep).join('/'),
+    backend: target.backend,
+    directory: target.directory,
     results,
     counts,
   };

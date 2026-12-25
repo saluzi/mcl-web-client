@@ -48,7 +48,10 @@ import type { Components } from 'react-markdown';
 
 import { onLanguageChange, t, type MessageKey } from '../i18n';
 import { icon } from '../icons';
-import { createWorkspaceAttachmentAdapter } from './attachments';
+import {
+  createWorkspaceAttachmentAdapter,
+  createWorkspaceReferenceFile,
+} from './attachments';
 import {
   extractWorkspaceArtifacts,
   workspacePathFromHref,
@@ -76,6 +79,7 @@ import {
   type AssistantPanelOptions,
   type AssistantRoute,
   type AssistantRuntimeState,
+  type WorkspaceReferenceSelection,
 } from './types';
 
 // ---------------------------------------------------------------------------
@@ -925,7 +929,9 @@ function ComposerAttachmentChip({
   removeLabel: string;
 }) {
   const thumbUrl = useLocalFileUrl(
-    attachment.type === 'image' ? attachment.file : undefined,
+    attachment.type === 'image' && attachment.file && attachment.file.size > 0
+      ? attachment.file
+      : undefined,
   );
   const uploading = attachment.status?.type === 'running';
   return (
@@ -983,14 +989,17 @@ function ComposerAttachments() {
 function Composer({
   disabled,
   onModelReference,
+  onWorkspaceReference,
 }: {
   disabled: boolean;
   onModelReference?: () => Promise<File[]>;
+  onWorkspaceReference?: () => Promise<WorkspaceReferenceSelection[]>;
 }) {
   const tr = useLabel();
   const aui = useAui();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const [referenceBusy, setReferenceBusy] = useState(false);
+  const [workspaceReferenceBusy, setWorkspaceReferenceBusy] = useState(false);
   const [referenceError, setReferenceError] = useState<string | null>(null);
 
   const addModelReference = async (): Promise<void> => {
@@ -1005,6 +1014,23 @@ function Composer({
       setReferenceError(tr('assistant.modelReferenceFailed', { message }));
     } finally {
       setReferenceBusy(false);
+    }
+  };
+
+  const addWorkspaceReference = async (): Promise<void> => {
+    if (!onWorkspaceReference || workspaceReferenceBusy) return;
+    setReferenceError(null);
+    setWorkspaceReferenceBusy(true);
+    try {
+      const references = await onWorkspaceReference();
+      for (const reference of references) {
+        await aui.composer.addAttachment(createWorkspaceReferenceFile(reference));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setReferenceError(tr('assistant.workspaceReferenceFailed', { message }));
+    } finally {
+      setWorkspaceReferenceBusy(false);
     }
   };
 
@@ -1044,6 +1070,19 @@ function Composer({
               onClick={() => void addModelReference()}
             >
               <Icon name="modelRef" />
+            </button>
+          ) : null}
+          {onWorkspaceReference ? (
+            <button
+              type="button"
+              className="assistant-icon-btn assistant-workspace-reference"
+              title={tr('assistant.workspaceReferenceTip')}
+              aria-label={tr('assistant.workspaceReference')}
+              disabled={disabled || workspaceReferenceBusy}
+              data-assistant="workspace-reference"
+              onClick={() => void addWorkspaceReference()}
+            >
+              <Icon name="folderOpen" />
             </button>
           ) : null}
           {referenceError ? (
@@ -1386,6 +1425,7 @@ interface ShellProps {
   onStreamError: (message: string | null) => void;
   onThreadState: (state: Partial<AssistantRuntimeState>) => void;
   onModelReference?: () => Promise<File[]>;
+  onWorkspaceReference?: () => Promise<WorkspaceReferenceSelection[]>;
 }
 
 function AssistantShell({
@@ -1401,6 +1441,7 @@ function AssistantShell({
   onStreamError,
   onThreadState,
   onModelReference,
+  onWorkspaceReference,
 }: ShellProps) {
   const tr = useLabel();
   const isEmpty = useAuiState((state) => state.thread.messages.length === 0);
@@ -1453,6 +1494,7 @@ function AssistantShell({
         <Composer
           disabled={offline || !settings.enabled}
           onModelReference={onModelReference}
+          onWorkspaceReference={onWorkspaceReference}
         />
       </ThreadPrimitive.Root>
       <ThreadStateReporter onThreadState={onThreadState} />
@@ -1507,6 +1549,9 @@ function AssistantRuntimeHost({
       body: async () => ({
         sessionId: settingsRef.current.sessionId,
         instructions: settingsRef.current.instructions,
+        ...(settingsRef.current.backend
+          ? { backend: settingsRef.current.backend }
+          : {}),
         ...(settingsRef.current.workspace
           ? { workspace: settingsRef.current.workspace }
           : {}),
@@ -1542,6 +1587,7 @@ function AssistantRuntimeHost({
         onStreamError={onStreamError}
         onThreadState={onThreadState}
         onModelReference={options.selectModelReferences}
+        onWorkspaceReference={options.selectWorkspaceReferences}
       />
     </AssistantRuntimeProvider>
   );
@@ -1590,9 +1636,9 @@ export function AssistantPanelRoot({ options, openSettings }: AssistantPanelRoot
 
   useEffect(() => subscribeAssistantSettings(() => setSettings(getAssistantSettings())), []);
 
-  // The provider routes come from DSH's own profile through the bridge. This
-  // is only a read: adding, editing or removing a route stays a server-side
-  // `cordis.patch.yml` change.
+  // The provider routes come from the selected backend through the bridge
+  // (DSH profile routes or the Claude model catalog). Changing the backend
+  // refetches the catalog with that backend query.
   useEffect(() => {
     if (!settings.enabled) {
       setCatalog(null);
@@ -1605,11 +1651,17 @@ export function AssistantPanelRoot({ options, openSettings }: AssistantPanelRoot
       })
       .catch(() => {
         // The connection badge already reports an unreachable bridge; without
-        // a catalog the request simply uses DSH's configured default route.
+        // a catalog the request simply uses the backend's configured default.
         if (!controller.signal.aborted) setCatalog(null);
       });
     return () => controller.abort();
-  }, [settings.enabled, settings.serviceUrl, settings.token, reconnectNonce]);
+  }, [
+    settings.enabled,
+    settings.serviceUrl,
+    settings.token,
+    settings.backend,
+    reconnectNonce,
+  ]);
 
   const route = useMemo(
     () => resolveAssistantRoute(settings, catalog),
@@ -1727,9 +1779,10 @@ export function AssistantPanelRoot({ options, openSettings }: AssistantPanelRoot
     [],
   );
 
-  // The local runtime caches its adapter, so a different provider/model needs
-  // a fresh runtime. The history adapter keeps the visible transcript.
-  const runtimeKey = `${settings.sessionId}|${settings.serviceUrl}|${settings.token}|${route?.provider ?? ''}|${route?.model ?? ''}`;
+  // The local runtime caches its adapter, so a different provider/model or
+  // backend needs a fresh runtime. The history adapter keeps the visible
+  // transcript.
+  const runtimeKey = `${settings.sessionId}|${settings.serviceUrl}|${settings.token}|${settings.backend}|${route?.provider ?? ''}|${route?.model ?? ''}`;
 
   if (!settings.enabled) {
     return (

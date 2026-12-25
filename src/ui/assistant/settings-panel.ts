@@ -18,6 +18,7 @@ import {
   isAssistantSameOrigin,
   normalizeAssistantServiceUrl,
   resetAssistantServiceUrl,
+  setAssistantBackend,
   setAssistantDefaultModel,
   setAssistantEnabled,
   setAssistantInstructions,
@@ -25,6 +26,7 @@ import {
   setAssistantScanDirectory,
   setAssistantScanEnabled,
   setAssistantScanIntervalSeconds,
+  setAssistantModel,
   setAssistantServiceUrl,
   setAssistantWorkspace,
   setAssistantShowReasoning,
@@ -64,6 +66,16 @@ const PANEL_HTML = `
       <span class="settings-switch-track" aria-hidden="true"></span>
     </label>
   </div>
+
+  <label class="settings-label" for="assistant-backend" data-i18n="settings.assistantBackend">助手后端</label>
+  <div class="settings-timeout-row">
+    <select
+      class="settings-input"
+      id="assistant-backend"
+      data-i18n-aria="settings.assistantBackend"
+    ></select>
+  </div>
+  <p class="settings-hint" id="assistant-backend-hint" role="status" aria-live="polite"></p>
 
   <label class="settings-label" for="assistant-default-model" data-i18n="settings.assistantDefaultModel">默认模型</label>
   <div class="settings-timeout-row">
@@ -277,6 +289,8 @@ export class AssistantSettingsPanel {
   private scanAutoLoadInput!: HTMLInputElement;
   private scanHint!: HTMLElement;
   private defaultModelSelect!: HTMLSelectElement;
+  private backendSelect!: HTMLSelectElement;
+  private backendHint!: HTMLElement;
   private modelsHint!: HTMLElement;
   private refreshModelsButton!: HTMLButtonElement;
   private serviceHint!: HTMLElement;
@@ -317,6 +331,8 @@ export class AssistantSettingsPanel {
     this.scanIntervalInput.min = String(MIN_ASSISTANT_SCAN_INTERVAL_SECONDS);
     this.scanIntervalInput.max = String(MAX_ASSISTANT_SCAN_INTERVAL_SECONDS);
     this.defaultModelSelect = requireElement(root, '#assistant-default-model');
+    this.backendSelect = requireElement(root, '#assistant-backend');
+    this.backendHint = requireElement(root, '#assistant-backend-hint');
     this.modelsHint = requireElement(root, '#assistant-models-hint');
     this.refreshModelsButton = requireElement(root, '#btn-refresh-assistant-models');
     this.serviceHint = requireElement(root, '#assistant-service-hint');
@@ -399,6 +415,7 @@ export class AssistantSettingsPanel {
     this.renderConnection();
     this.refreshServiceHint();
     this.refreshScanHint();
+    this.renderBackendOptions();
     this.renderModelOptions();
     this.renderWorkspaceOptions();
   }
@@ -435,6 +452,7 @@ export class AssistantSettingsPanel {
       this.scanAutoLoadInput.checked = settings.scanAutoLoadPm;
     }
     this.refreshScanHint();
+    this.renderBackendOptions();
     this.renderModelOptions();
     this.refreshServiceHint();
     this.renderWorkspaceOptions();
@@ -546,6 +564,28 @@ export class AssistantSettingsPanel {
         this.options.onLog?.('Assistant extra instructions saved');
       },
     );
+
+    this.backendSelect.addEventListener('change', () => {
+      const backend = this.backendSelect.value;
+      const label =
+        (backend &&
+          this.catalog?.backends?.find((entry) => entry.id === backend)?.label) ||
+        (backend || t('settings.assistantBackendAuto'));
+      // Model/provider ids are backend-specific; clear the per-chat and
+      // default selections when switching so the new backend starts cleanly.
+      setAssistantDefaultModel('', '');
+      setAssistantModel('', '');
+      setAssistantBackend(backend);
+      this.catalog = null;
+      this.catalogError = null;
+      this.catalogLoading = false;
+      this.renderModelOptions();
+      this.options.onToast?.(t('toast.assistantBackendSaved', { backend: label }));
+      this.options.onLog?.(
+        `Assistant backend set to ${backend || 'server default'}`,
+      );
+      void this.loadModels(true);
+    });
 
     this.defaultModelSelect.addEventListener('change', () => {
       const selection = decodeModelOption(this.defaultModelSelect.value);
@@ -684,8 +724,55 @@ private resetCatalog(): void {
   void this.loadModels(false);
 }
 
+private renderBackendOptions(): void {
+  if (!this.root) return;
+  const settings = getAssistantSettings();
+  const catalog = this.catalog;
+  const backends =
+    catalog?.backends && catalog.backends.length > 0
+      ? catalog.backends
+      : catalog?.backend
+        ? [{ id: catalog.backend, label: catalog.backend }]
+        : [];
+  const serverDefault = catalog?.backend ?? '';
+  const labelFor = (id: string): string =>
+    backends.find((entry) => entry.id === id)?.label ?? id;
+  const fragment = document.createDocumentFragment();
+  const auto = document.createElement('option');
+  auto.value = '';
+  auto.textContent = serverDefault
+    ? t('settings.assistantBackendAutoNamed', { backend: labelFor(serverDefault) })
+    : t('settings.assistantBackendAuto');
+  fragment.append(auto);
+  for (const backend of backends) {
+    const option = document.createElement('option');
+    option.value = backend.id;
+    option.textContent = backend.label;
+    fragment.append(option);
+  }
+  const stored = settings.backend;
+  if (stored && !backends.some((entry) => entry.id === stored)) {
+    const option = document.createElement('option');
+    option.value = stored;
+    option.textContent = stored;
+    fragment.append(option);
+  }
+  this.backendSelect.replaceChildren(fragment);
+  this.backendSelect.value = stored;
+  this.backendSelect.disabled = this.catalogLoading;
+  if (this.catalogLoading) {
+    this.backendHint.textContent = t('settings.assistantBackendLoading');
+    return;
+  }
+  const effective = stored || serverDefault;
+  this.backendHint.textContent = effective
+    ? t('settings.assistantBackendCurrent', { backend: labelFor(effective) })
+    : t('settings.assistantBackendHint');
+}
+
 private renderModelOptions(): void {
   if (!this.root) return;
+  this.renderBackendOptions();
   const settings = getAssistantSettings();
   const catalog = this.catalog;
   const storedProvider = settings.defaultProvider;
@@ -751,7 +838,9 @@ private renderModelOptions(): void {
       ? t('assistant.mock')
       : catalog?.source === 'dsh'
         ? 'server'
-        : catalog?.source;
+        : catalog?.source === 'claude'
+          ? 'Claude Code'
+          : catalog?.source;
   this.modelsHint.textContent = source
     ? `${t('settings.assistantModelsSource', { source })} · ${t('settings.assistantDefaultModelHint')}`
     : t('settings.assistantDefaultModelHint');

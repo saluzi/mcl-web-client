@@ -168,6 +168,153 @@ for (;;) {
   console.log('PASS third-party DSH provider catalog parsing');
 }
 
+// Claude Code permission classification, SDK launch options and PermissionHub
+// timeout/cancel/answer semantics are pure server-side checks.
+{
+  const {
+    PermissionHub,
+    classifyClaudePermission,
+    claudeSdkLaunchOptions,
+  } = await import('../server/assistant_bridge.mjs');
+  const path = await import('node:path');
+  const root = path.resolve('workspaces');
+  const outside = path.resolve(root, '..', 'outside-permission-file.txt');
+  const inside = path.resolve(root, 'inside-permission-file.txt');
+  if (classifyClaudePermission('Bash', { command: 'ls' }, root).risk !== 'high') {
+    throw new Error('Bash should be high risk');
+  }
+  if (classifyClaudePermission('PowerShell', { command: 'ls' }, root).risk !== 'high') {
+    throw new Error('PowerShell should be high risk');
+  }
+  if (classifyClaudePermission('Write', { file_path: outside }, root).risk !== 'high') {
+    throw new Error('outside-workspace write should be high risk');
+  }
+  if (
+    classifyClaudePermission('Write', { file_path: inside }, root).risk !== 'medium' ||
+    classifyClaudePermission('Read', { file_path: inside }, root).risk !== 'low' ||
+    classifyClaudePermission('WebFetch', { url: 'https://example.com' }, root).risk !== 'medium'
+  ) {
+    throw new Error('workspace write/read/network risk classification is wrong');
+  }
+  const defaultLaunch = claudeSdkLaunchOptions({});
+  if (
+    defaultLaunch.permissionMode !== 'bypassPermissions' ||
+    defaultLaunch.allowDangerouslySkipPermissions !== true
+  ) {
+    throw new Error(
+      `default Claude permission mode is not bypassPermissions: ${JSON.stringify(defaultLaunch)}`,
+    );
+  }
+  const launch = claudeSdkLaunchOptions({
+    claudePermissionMode: 'acceptEdits',
+    claudeArgs: [
+      '--allowedTools',
+      'Read,Edit',
+      '--permission-mode',
+      'plan',
+      '--add-dir',
+      'C:/extra',
+    ],
+  });
+  if (
+    launch.permissionMode !== 'plan' ||
+    !launch.allowedTools.includes('Read') ||
+    !launch.allowedTools.includes('Edit') ||
+    launch.extraArgs['add-dir'] !== 'C:/extra' ||
+    'allowedTools' in launch.extraArgs ||
+    'permission-mode' in launch.extraArgs
+  ) {
+    throw new Error(`Claude launch options were not folded correctly: ${JSON.stringify(launch)}`);
+  }
+  const bypass = claudeSdkLaunchOptions({
+    claudePermissionMode: 'acceptEdits',
+    claudeArgs: ['--dangerously-skip-permissions'],
+  });
+  if (
+    bypass.permissionMode !== 'bypassPermissions' ||
+    bypass.allowDangerouslySkipPermissions !== true
+  ) {
+    throw new Error('dangerously-skip-permissions was not mapped to bypassPermissions');
+  }
+
+  const logger = { info() {}, warn() {}, error() {} };
+  const hub = new PermissionHub(logger, 25);
+  const owner = {};
+  const first = hub.ask({
+    owner,
+    workspaceRoot: root,
+    sessionId: 'perm-session',
+    requestId: 'perm-1',
+    toolName: 'Write',
+    input: { file_path: inside },
+    cwd: root,
+    risk: 'medium',
+    riskReason: 'workspace-write',
+    allowSessionAllowed: true,
+  });
+  const listed = hub.list(root);
+  if (listed.length !== 1 || listed[0].requestId !== 'perm-1' || listed[0].toolName !== 'Write') {
+    throw new Error(`permission list is wrong: ${JSON.stringify(listed)}`);
+  }
+  if (hub.answer('perm-1', { decision: 'allow_session' }, root).status !== 200) {
+    throw new Error('allow_session answer was rejected');
+  }
+  if ((await first).decision !== 'allow_session') {
+    throw new Error('allow_session did not resolve the permission promise');
+  }
+  const high = hub.ask({
+    owner,
+    workspaceRoot: root,
+    sessionId: 'perm-session',
+    requestId: 'perm-2',
+    toolName: 'Bash',
+    input: { command: 'ls' },
+    cwd: root,
+    risk: 'high',
+    riskReason: 'command',
+    allowSessionAllowed: false,
+  });
+  if (hub.answer('perm-2', { decision: 'allow_session' }, root).status !== 400) {
+    throw new Error('high-risk allow_session was not rejected');
+  }
+  if (hub.cancelRequest('perm-2', root, 'test cancel') !== true) {
+    throw new Error('cancelRequest failed');
+  }
+  if ((await high).decision !== 'deny') {
+    throw new Error('cancelRequest did not deny the permission promise');
+  }
+  const timed = await hub.ask({
+    owner,
+    workspaceRoot: root,
+    requestId: 'perm-3',
+    toolName: 'Write',
+    input: { file_path: inside },
+    cwd: root,
+    risk: 'medium',
+    allowSessionAllowed: true,
+  });
+  if (timed.decision !== 'deny' || !/timed out/i.test(timed.message ?? '')) {
+    throw new Error(`permission timeout did not deny: ${JSON.stringify(timed)}`);
+  }
+  const controller = new AbortController();
+  const aborted = hub.ask({
+    owner,
+    workspaceRoot: root,
+    requestId: 'perm-4',
+    toolName: 'Write',
+    input: { file_path: inside },
+    cwd: root,
+    risk: 'medium',
+    allowSessionAllowed: true,
+    signal: controller.signal,
+  });
+  controller.abort();
+  if ((await aborted).decision !== 'deny') {
+    throw new Error('abort signal did not deny the permission promise');
+  }
+  console.log('PASS Claude permission classification, launch options and PermissionHub');
+}
+
 process.env.VITE_ASSISTANT_URL = BRIDGE_URL;
 delete process.env.VITE_ASSISTANT_DISABLED;
 
@@ -816,7 +963,7 @@ try {
           (node) => node.textContent ?? '',
         ),
       );
-    const waitChips = async (count) => {
+    const waitChips = async (count, timeout = 30000) => {
       await page.waitForFunction(
         (expected) => {
           const chips = [
@@ -828,7 +975,7 @@ try {
           );
         },
         count,
-        { timeout: 30000 },
+        { timeout },
       );
     };
 
@@ -847,7 +994,7 @@ try {
       ),
     }));
     console.log('  model reference dialog:', dialog);
-    if (dialog.modes.join() !== 'image,script,step,brep,stl,iges') {
+    if (dialog.modes.join() !== 'image,drawing,script,step,brep,stl,iges') {
       throw new Error(`model reference modes are ${dialog.modes.join()}`);
     }
     if (dialog.mode !== 'image' || dialog.views.join() !== 'front,left,top,iso') {
@@ -888,6 +1035,81 @@ try {
       throw new Error(`reference images did not render as image attachments: ${imageChips}`);
     }
     await clearChips();
+
+    // Engineering drawing reference: one PNG/DXF/SVG with the drawing settings.
+    await page.click('[data-assistant="model-reference"]');
+    await page.click('[data-model-ref-mode="drawing"]');
+    await page.waitForFunction(
+      () => !document.querySelector('#model-reference-drawing')?.hidden,
+      null,
+      { timeout: 5000 },
+    );
+    const drawingDefaults = await page.evaluate(() => ({
+      settings: window.mcl_web.getModelReferenceDialog().getDrawingSettings(),
+      viewsHidden: document.querySelector('#model-reference-views')?.hidden ?? false,
+      previewPresent: Boolean(document.querySelector('#model-reference-drawing input[id*="preview"]')),
+    }));
+    console.log('  drawing reference defaults:', drawingDefaults);
+    if (
+      drawingDefaults.settings.views.join() !== 'front,top,left' ||
+      drawingDefaults.settings.projection !== 'first-angle' ||
+      drawingDefaults.settings.hidden !== true ||
+      drawingDefaults.settings.tangentEdges !== false ||
+      drawingDefaults.settings.gap !== null ||
+      drawingDefaults.settings.format !== 'png'
+    ) {
+      throw new Error(`drawing reference defaults are wrong: ${JSON.stringify(drawingDefaults.settings)}`);
+    }
+    if (!drawingDefaults.viewsHidden) {
+      throw new Error('image view options stayed visible in drawing mode');
+    }
+    if (drawingDefaults.previewPresent) {
+      throw new Error('the drawing reference panel must not have a preview control');
+    }
+    await page.selectOption('#model-reference-drawing-format', 'png');
+    await page.click('#model-reference-confirm');
+    await waitChips(1, 120000);
+    names = await chipNames();
+    console.log('  drawing PNG reference:', names);
+    if (!names[0]?.endsWith('-drawing.png')) {
+      throw new Error(`PNG drawing reference is ${names[0]}`);
+    }
+    const drawingPreviewChips = await page
+      .locator('[data-assistant="attachments"] .assistant-attachment-chip img')
+      .count();
+    if (drawingPreviewChips !== 1) {
+      throw new Error(`PNG drawing did not render as an image attachment: ${drawingPreviewChips}`);
+    }
+    await clearChips();
+
+    for (const format of ['dxf', 'svg']) {
+      await page.click('[data-assistant="model-reference"]');
+      await page.click('[data-model-ref-mode="drawing"]');
+      await page.uncheck('[data-model-ref-drawing-view="left"]');
+      await page.selectOption('#model-reference-drawing-format', format);
+      await page.selectOption('#model-reference-drawing-projection', 'third-angle');
+      await page.check('#model-reference-drawing-tangent');
+      const selected = await page.evaluate(
+        () => window.mcl_web.getModelReferenceDialog().getDrawingSettings(),
+      );
+      if (
+        selected.format !== format ||
+        selected.views.join() !== 'front,top' ||
+        selected.projection !== 'third-angle' ||
+        selected.tangentEdges !== true ||
+        selected.hidden !== true
+      ) {
+        throw new Error(`drawing settings were not read: ${JSON.stringify(selected)}`);
+      }
+      await page.click('#model-reference-confirm');
+      await waitChips(1, 120000);
+      names = await chipNames();
+      console.log(`  drawing ${format.toUpperCase()} reference:`, names);
+      if (!names[0]?.endsWith(`-drawing.${format}`)) {
+        throw new Error(`${format.toUpperCase()} drawing reference is ${names[0]}`);
+      }
+      await clearChips();
+    }
 
     await page.click('[data-assistant="model-reference"]');
     await page.click('[data-model-ref-mode="step"]');

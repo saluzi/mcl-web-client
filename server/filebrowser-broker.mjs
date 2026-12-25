@@ -670,6 +670,10 @@ try {
           sendError(res, 405, 'Method not allowed');
           return;
         }
+        if (session.user.permissions.create !== true) {
+          sendError(res, 403, 'The File Browser account does not have create permission.', 'forbidden');
+          return;
+        }
         const directory = normaliseRelativePath(url.searchParams.get('path'));
         const rawName = url.searchParams.get('name') ?? '';
         const name = normaliseRelativePath(basename(rawName));
@@ -735,6 +739,10 @@ try {
           sendError(res, 405, 'Method not allowed');
           return;
         }
+        if (session.user.permissions.delete !== true) {
+          sendError(res, 403, 'The File Browser account does not have delete permission.', 'forbidden');
+          return;
+        }
         const pathValue = normaliseRelativePath(url.searchParams.get('path'));
         if (!pathValue) {
           sendError(res, 400, 'A path is required.');
@@ -772,6 +780,53 @@ try {
         }
         await mkdir(hostDir, { recursive: true });
         sendJson(res, 200, { ok: true, path: pathValue });
+        return;
+      }
+
+      if (action === 'rename') {
+        if (req.method !== 'POST' && req.method !== 'PATCH') {
+          sendError(res, 405, 'Method not allowed');
+          return;
+        }
+        if (session.user.permissions.rename !== true) {
+          sendError(res, 403, 'The File Browser account does not have rename permission.', 'forbidden');
+          return;
+        }
+        const pathValue = normaliseRelativePath(url.searchParams.get('path'));
+        const newName = String(url.searchParams.get('name') ?? '').trim();
+        if (!pathValue) {
+          sendError(res, 400, 'A file path is required.');
+          return;
+        }
+        if (
+          !newName ||
+          newName === '.' ||
+          newName === '..' ||
+          newName.length > 255 ||
+          /[\\/:*?"<>|\u0000-\u001f\u007f]/.test(newName)
+        ) {
+          sendError(res, 400, 'The new name must be a single valid file name.');
+          return;
+        }
+        const slash = pathValue.lastIndexOf('/');
+        const directory = slash < 0 ? '' : pathValue.slice(0, slash);
+        const targetPath = directory ? `${directory}/${newName}` : newName;
+        const destination = `/${targetPath}`;
+        const response = await filebrowserFetch(
+          session,
+          `${resourceUrl(pathValue)}?action=rename&destination=${encodeURIComponent(destination)}`,
+          { method: 'PATCH' },
+        );
+        if (!response.ok) {
+          const text = await response.text();
+          sendError(
+            res,
+            response.status === 409 ? 409 : response.status,
+            text.trim() || `Rename failed (${response.status})`,
+          );
+          return;
+        }
+        sendJson(res, 200, { ok: true, name: newName, path: targetPath });
         return;
       }
 
@@ -889,7 +944,8 @@ try {
       if (!session) return;
       if (
         (url.pathname === '/api/assistant/chat' ||
-          url.pathname.startsWith('/api/assistant/questions')) &&
+          url.pathname.startsWith('/api/assistant/questions') ||
+          url.pathname.startsWith('/api/assistant/permissions')) &&
         session.user.permissions.download !== true
       ) {
         sendError(
@@ -909,6 +965,8 @@ try {
           'x-mcl-fb-user': session.user.username,
           'x-mcl-fb-root': session.scope,
           'x-mcl-fb-perm-create': session.user.permissions.create === true ? '1' : '0',
+          'x-mcl-fb-perm-delete': session.user.permissions.delete === true ? '1' : '0',
+          'x-mcl-fb-perm-rename': session.user.permissions.rename === true ? '1' : '0',
           'x-mcl-fb-perm-download':
             session.user.permissions.download === true ? '1' : '0',
           ...(assistantToken

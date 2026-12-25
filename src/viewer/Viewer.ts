@@ -6,10 +6,11 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import type { BodyMesh, MeshEdge, SceneStats, Vec3 } from '../cad/types';
 import { AxisGizmo } from './AxisGizmo';
 import { CadControls } from './CadControls';
-import { Picker } from './Picker';
+import { Picker, type PickRect } from './Picker';
 import { pickKey, type BodyView, type PickMode, type PickResult } from './pick-types';
 import { PALETTES, type Palette, type ResolvedTheme } from './palette';
 import { ViewCube } from './ViewCube';
+import { ThreeReferenceScene } from './three-reference-scene';
 
 export type ViewName = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
 export type RenderMode = 'solid' | 'wireframe' | 'triangles' | 'no-edges';
@@ -56,6 +57,17 @@ export interface ModelViewImage {
 export interface ModelCaptureOptions {
   /** Bodies to include; non-listed bodies are temporarily hidden. */
   bodyIds: readonly string[];
+  /**
+   * ThreeScene reference node ids to include. When omitted (and
+   * `includeVisibleReferenceScenes` is not set), every reference scene is
+   * hidden so OCCT-only captures stay unchanged.
+   */
+  referenceSceneIds?: readonly string[];
+  /**
+   * Include every currently visible ThreeScene reference node. Used by the
+   * `load_three_scene` image feedback and full-scene captures.
+   */
+  includeVisibleReferenceScenes?: boolean;
   /** Views to render, in output order. */
   views: ReadonlyArray<{ view: ViewName; label: string }>;
   /** Square output size in pixels (default 1024). */
@@ -172,6 +184,8 @@ export type SelectionOrigin = 'user' | 'programmatic';
 interface Visual {
   object: THREE.Object3D;
   dispose: () => void;
+  /** Optional per-frame update (used by reference-scene highlight boxes). */
+  update?: () => void;
 }
 
 interface CameraTween {
@@ -193,6 +207,8 @@ interface CameraTween {
 export interface ViewerCallbacks {
   onHover: (pick: PickResult | null) => void;
   onSelect: (picks: PickResult[], origin: SelectionOrigin) => void;
+  /** Viewport selection of display-only reference scenes (ThreeScene/ref model). */
+  onReferenceSelect?: (nodeIds: string[], origin: SelectionOrigin) => void;
   onViewChange: (view: ViewName | null) => void;
   /** Right-click without a navigation drag; opens the viewport context menu. */
   onContextMenu: (x: number, y: number) => void;
@@ -302,6 +318,21 @@ export class Viewer {
   private gridCenter = new THREE.Vector3();
   /** Half-diagonal of the current scene, used for clip planes and zoom limits. */
   private sceneRadius = 0;
+  /** Display-only ThreeScene reference nodes, keyed by geometry-tree node id. */
+  private readonly referenceScenes = new Map<string, ThreeReferenceScene>();
+  /** Per-reference-node section planes combined with the global list. */
+  private readonly referenceClipSpecs = new Map<string, ClipPlaneSpec[]>();
+  /** Selected display-only reference nodes (whole-node selection). */
+  private referenceSelection: string[] = [];
+  private animationRangeClock = 0;
+  private readonly referenceSelectionVisuals = new Map<string, Visual>();
+  private referenceHoverId: string | null = null;
+  private referenceHoverVisual: Visual | null = null;
+  private readonly referenceBoxGeometry: THREE.BufferGeometry;
+  private readonly referenceSelectionMaterial: THREE.LineBasicMaterial;
+  private readonly referenceHoverMaterial: THREE.LineBasicMaterial;
+  private lastFrameTime = performance.now();
+  private elapsedTime = 0;
   private viewCubeVisible = true;
   private palette: Palette = PALETTES.light;
   private pickMode: PickMode = 'face';
@@ -509,6 +540,25 @@ export class Viewer {
       alphaTest: 0.02,
       toneMapped: false,
     });
+    this.referenceBoxGeometry = new THREE.EdgesGeometry(
+      new THREE.BoxGeometry(1, 1, 1),
+    );
+    this.referenceSelectionMaterial = new THREE.LineBasicMaterial({
+      color: p.accent,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.referenceHoverMaterial = new THREE.LineBasicMaterial({
+      color: p.hover,
+      transparent: true,
+      opacity: 0.72,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
     this.selectionMarkerMaterial = new THREE.PointsMaterial({
       color: p.accent,
       size: 17,
@@ -588,6 +638,8 @@ export class Viewer {
     this.selectionBodyEdgeMaterial.color.setHex(p.accent);
     this.hoverMarkerMaterial.color.setHex(p.hover);
     this.selectionMarkerMaterial.color.setHex(p.accent);
+    this.referenceSelectionMaterial.color.setHex(p.accent);
+    this.referenceHoverMaterial.color.setHex(p.hover);
 
     this.hemiLight.color.setHex(p.hemiSky);
     this.hemiLight.groundColor.setHex(p.hemiGround);
@@ -599,6 +651,9 @@ export class Viewer {
 
     this.viewCube.setTheme(theme);
     this.axisGizmo.setTheme(theme);
+    for (const reference of this.referenceScenes.values()) {
+      reference.setEdgeAppearance(p.edge, p.edgeOpacity);
+    }
     this.buildGrid();
   }
 
@@ -633,6 +688,7 @@ export class Viewer {
     this.pickMode = mode;
     this.updateVertexVisibility();
     this.clearHover(true);
+    this.setReferenceHover(null);
     this.setSelections([], true);
   }
 
@@ -669,6 +725,7 @@ export class Viewer {
     this.canvas.classList.toggle('has-selection', this.selections.length > 0);
     if (this.hover && this.selectionVisuals.has(pickKey(this.hover))) this.clearHover(true);
     if (emit) this.callbacks.onSelect(this.selections, 'programmatic');
+    // Keep the reference highlight in sync when the CAD selection changes.
   }
 
   setSelection(pick: PickResult | null, emit = false): void {
@@ -774,6 +831,243 @@ export class Viewer {
       origin: [...spec.origin] as Vec3,
       normal: [...spec.normal] as Vec3,
     }));
+  }
+
+  // ---------- display-only Three.js reference scene ----------
+
+  /** Currently selected display-only reference nodes (ordered). */
+  getReferenceSelection(): string[] {
+    return [...this.referenceSelection];
+  }
+
+  /** Reference node under the pointer, or null. */
+  getReferenceHover(): string | null {
+    return this.referenceHoverId;
+  }
+
+  /**
+   * Replace the reference-scene selection. Reference models are whole-node
+   * display-only objects, so their selection is a list of tree node ids.
+   * Unknown ids are kept so a node selected while its model is still loading
+   * is highlighted as soon as the group is attached.
+   */
+  setReferenceSelection(ids: readonly string[], emit = false): void {
+    const unique = [...new Set(ids.filter((id) => typeof id === 'string' && id))];
+    const same =
+      unique.length === this.referenceSelection.length &&
+      unique.every((id, index) => id === this.referenceSelection[index]);
+    if (!same) {
+      this.referenceSelection = unique;
+      this.reconcileReferenceVisuals();
+      if (emit) {
+        this.callbacks.onReferenceSelect?.([...this.referenceSelection], 'programmatic');
+      }
+    } else {
+      this.reconcileReferenceVisuals();
+    }
+  }
+
+  private createReferenceVisual(nodeId: string, kind: 'selection' | 'hover'): Visual | null {
+    if (!this.referenceScenes.has(nodeId)) return null;
+    const lines = new THREE.LineSegments(
+      this.referenceBoxGeometry,
+      kind === 'selection' ? this.referenceSelectionMaterial : this.referenceHoverMaterial,
+    );
+    lines.renderOrder = 7;
+    lines.frustumCulled = false;
+    lines.userData.mclReferenceHighlight = kind;
+    lines.userData.mclReferenceNodeId = nodeId;
+    this.scene.add(lines);
+    const update = (): void => {
+      const reference = this.referenceScenes.get(nodeId);
+      if (!reference || !reference.group.visible) {
+        lines.visible = false;
+        return;
+      }
+      const bounds = reference.computeBounds();
+      if (!bounds) {
+        lines.visible = false;
+        return;
+      }
+      lines.visible = true;
+      lines.position.copy(bounds.min).add(bounds.max).multiplyScalar(0.5);
+      lines.scale.set(
+        Math.max(bounds.max.x - bounds.min.x, 1e-3),
+        Math.max(bounds.max.y - bounds.min.y, 1e-3),
+        Math.max(bounds.max.z - bounds.min.z, 1e-3),
+      );
+    };
+    update();
+    return {
+      object: lines,
+      dispose: () => {
+        this.scene.remove(lines);
+      },
+      update,
+    };
+  }
+
+  private disposeReferenceHoverVisual(): void {
+    if (!this.referenceHoverVisual) return;
+    this.referenceHoverVisual.dispose();
+    this.referenceHoverVisual = null;
+  }
+
+  private reconcileReferenceVisuals(): void {
+    const selected = new Set(this.referenceSelection);
+    for (const [id, visual] of [...this.referenceSelectionVisuals]) {
+      if (selected.has(id) && this.referenceScenes.has(id)) continue;
+      visual.dispose();
+      this.referenceSelectionVisuals.delete(id);
+    }
+    for (const id of selected) {
+      if (!this.referenceScenes.has(id) || this.referenceSelectionVisuals.has(id)) continue;
+      const visual = this.createReferenceVisual(id, 'selection');
+      if (visual) this.referenceSelectionVisuals.set(id, visual);
+    }
+    const hoverId = this.referenceHoverId;
+    const hoverValid = Boolean(
+      hoverId &&
+        !selected.has(hoverId) &&
+        this.referenceScenes.get(hoverId)?.group.visible,
+    );
+    if (!hoverValid) {
+      this.disposeReferenceHoverVisual();
+    } else if (!this.referenceHoverVisual) {
+      this.referenceHoverVisual = this.createReferenceVisual(hoverId!, 'hover');
+    }
+  }
+
+  private setReferenceHover(nodeId: string | null): void {
+    if (this.referenceHoverId === nodeId) return;
+    this.disposeReferenceHoverVisual();
+    this.referenceHoverId = nodeId;
+    if (
+      nodeId &&
+      !this.referenceSelection.includes(nodeId) &&
+      this.referenceScenes.has(nodeId)
+    ) {
+      this.referenceHoverVisual = this.createReferenceVisual(nodeId, 'hover');
+    }
+    this.canvas.classList.toggle('is-pickable', Boolean(nodeId || this.hover));
+  }
+
+  private clearReferenceSelectionFromUser(): void {
+    if (this.referenceSelection.length === 0) return;
+    this.setSelections([]);
+    this.setReferenceSelection([]);
+    this.callbacks.onReferenceSelect?.([], 'user');
+  }
+
+  /** Attached ThreeScene reference for one node id (or the first one). */
+  getReferenceScene(id?: string): ThreeReferenceScene | null {
+    if (id !== undefined) return this.referenceScenes.get(id) ?? null;
+    return this.referenceScenes.values().next().value ?? null;
+  }
+
+  /** Snapshot of all attached reference scenes keyed by node id. */
+  getReferenceScenes(): Map<string, ThreeReferenceScene> {
+    return new Map(this.referenceScenes);
+  }
+
+  hasReferenceScene(): boolean {
+    return this.referenceScenes.size > 0;
+  }
+
+  /**
+   * Attach or replace one node's reference scene group in the shared three.js
+   * scene. The previous group for that node id is detached (not disposed) and
+   * returned so undo history can keep it alive.
+   */
+  attachReferenceScene(id: string, reference: ThreeReferenceScene): ThreeReferenceScene | null {
+    const previous = this.referenceScenes.get(id) ?? null;
+    if (previous) this.scene.remove(previous.group);
+    const previousVisual = this.referenceSelectionVisuals.get(id);
+    if (previousVisual) {
+      previousVisual.dispose();
+      this.referenceSelectionVisuals.delete(id);
+    }
+    if (this.referenceHoverId === id) this.disposeReferenceHoverVisual();
+    reference.group.userData.mclReferenceScene = true;
+    reference.group.userData.mclReferenceSceneNodeId = id;
+    reference.setEdgeAppearance(this.palette.edge, this.palette.edgeOpacity);
+    reference.setDisplayMode(this.renderMode);
+    this.referenceScenes.set(id, reference);
+    this.scene.add(reference.group);
+    this.applyReferenceClipRange(id);
+    this.reconcileReferenceVisuals();
+    this.refreshRange();
+    return previous;
+  }
+
+  /** Remove one node's reference group from the scene without disposing it. */
+  detachReferenceScene(id: string): ThreeReferenceScene | null {
+    const existing = this.referenceScenes.get(id);
+    if (!existing) return null;
+    this.referenceScenes.delete(id);
+    this.referenceClipSpecs.delete(id);
+    const visual = this.referenceSelectionVisuals.get(id);
+    if (visual) {
+      visual.dispose();
+      this.referenceSelectionVisuals.delete(id);
+    }
+    if (this.referenceHoverId === id) {
+      this.referenceHoverId = null;
+      this.disposeReferenceHoverVisual();
+    }
+    this.scene.remove(existing.group);
+    this.refreshRange();
+    return existing;
+  }
+
+  /** Detach every reference scene without disposing it. */
+  detachAllReferenceScenes(): ThreeReferenceScene[] {
+    const detached: ThreeReferenceScene[] = [];
+    for (const id of [...this.referenceScenes.keys()]) {
+      const scene = this.detachReferenceScene(id);
+      if (scene) detached.push(scene);
+    }
+    return detached;
+  }
+
+  setReferenceSceneVisible(id: string, visible: boolean): void {
+    const reference = this.referenceScenes.get(id);
+    if (!reference || reference.group.visible === visible) return;
+    reference.group.visible = visible;
+    if (!visible && this.referenceHoverId === id) this.setReferenceHover(null);
+    this.reconcileReferenceVisuals();
+    this.refreshRange();
+  }
+
+  setReferenceSceneOpacity(id: string, opacity: number): void {
+    this.referenceScenes.get(id)?.setOpacity(opacity);
+  }
+
+  /** Per-reference-node section planes (combined with the global list). */
+  setReferenceSceneClipping(id: string, specs: ClipPlaneSpec[] | null): void {
+    if (specs && specs.length > 0) {
+      this.referenceClipSpecs.set(
+        id,
+        specs.map((spec) => ({
+          ...spec,
+          origin: [...spec.origin] as Vec3,
+          normal: [...spec.normal] as Vec3,
+        })),
+      );
+    } else {
+      this.referenceClipSpecs.delete(id);
+    }
+    this.applyReferenceClipRange(id);
+  }
+
+  private applyReferenceClipRange(id: string): void {
+    const reference = this.referenceScenes.get(id);
+    if (!reference) return;
+    const specs = [
+      ...this.globalClipSpecs,
+      ...(this.referenceClipSpecs.get(id) ?? []),
+    ];
+    reference.setClippingPlanes(specs.length > 0 ? clipPlanesOf(specs) : null);
   }
 
   /** Section planes that apply only to the given bodies (a node's primitives). */
@@ -1128,6 +1422,7 @@ export class Viewer {
       material.clippingPlanes = globalPlanes;
       material.needsUpdate = true;
     }
+    for (const id of this.referenceScenes.keys()) this.applyReferenceClipRange(id);
   }
 
   /**
@@ -1496,7 +1791,25 @@ export class Viewer {
         wanted.has(body.id) &&
         body.data.faces.length + body.data.edges.length + body.data.vertices.length > 0,
     );
-    if (included.length === 0) return null;
+    const explicitReferenceIds =
+      options.referenceSceneIds !== undefined
+        ? new Set(options.referenceSceneIds)
+        : null;
+    const includedReferences: Array<{
+      id: string;
+      scene: ThreeReferenceScene;
+      bounds: { min: THREE.Vector3; max: THREE.Vector3 };
+    }> = [];
+    for (const [id, scene] of this.referenceScenes) {
+      const include = explicitReferenceIds
+        ? explicitReferenceIds.has(id)
+        : options.includeVisibleReferenceScenes === true && scene.group.visible;
+      if (!include) continue;
+      const bounds = scene.computeBounds();
+      if (bounds) includedReferences.push({ id, scene, bounds });
+    }
+    if (included.length === 0 && includedReferences.length === 0) return null;
+    const includedReferenceIds = new Set(includedReferences.map((entry) => entry.id));
 
     const size = Math.max(128, Math.round(options.size ?? 1024));
     const background = options.background ?? '#f2f5fa';
@@ -1530,17 +1843,29 @@ export class Viewer {
     const savedSelectionVisibility = [...this.selectionVisuals.values()].map(
       (visual) => [visual, visual.object.visible] as const,
     );
+    const savedReferenceSelectionVisibility = [
+      ...this.referenceSelectionVisuals.values(),
+    ].map((visual) => [visual, visual.object.visible] as const);
     const hoverVisible = this.hoverVisual?.object.visible ?? false;
+    const referenceHoverVisible = this.referenceHoverVisual?.object.visible ?? false;
     const savedGrid = this.grid?.visible ?? false;
     const savedReferencePlanes = this.referencePlanes.visible;
     const savedOriginAxes = this.originAxes.visible;
     const savedReferenceLabels = this.referenceLabels.visible;
+    const savedReferenceVisibility = new Map<string, boolean>();
+    for (const [id, scene] of this.referenceScenes) {
+      savedReferenceVisibility.set(id, scene.group.visible);
+    }
 
     const min = new THREE.Vector3(Infinity, Infinity, Infinity);
     const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
     for (const body of included) {
       min.min(new THREE.Vector3(...body.data.info.min));
       max.max(new THREE.Vector3(...body.data.info.max));
+    }
+    for (const entry of includedReferences) {
+      min.min(entry.bounds.min);
+      max.max(entry.bounds.max);
     }
     const center = min.clone().add(max).multiplyScalar(0.5);
     const radius = Math.max(max.clone().sub(min).length() / 2, 1e-3);
@@ -1590,10 +1915,17 @@ export class Viewer {
       }
       for (const visual of this.selectionVisuals.values()) visual.object.visible = false;
       if (this.hoverVisual) this.hoverVisual.object.visible = false;
+      for (const visual of this.referenceSelectionVisuals.values()) {
+        visual.object.visible = false;
+      }
+      if (this.referenceHoverVisual) this.referenceHoverVisual.object.visible = false;
       if (this.grid) this.grid.visible = false;
       this.referencePlanes.visible = false;
       this.originAxes.visible = false;
       this.referenceLabels.visible = false;
+      for (const [id, scene] of this.referenceScenes) {
+        scene.group.visible = includedReferenceIds.has(id);
+      }
       // Vertex handles are picking overlays, not part of the rendered model. A
 // body made only of isolated points has no other representation, so keep its
 // standalone point markers visible.
@@ -1678,11 +2010,21 @@ export class Viewer {
       for (const [visual, visible] of savedSelectionVisibility) {
         visual.object.visible = visible;
       }
+      for (const [visual, visible] of savedReferenceSelectionVisibility) {
+        visual.object.visible = visible;
+      }
       if (this.hoverVisual) this.hoverVisual.object.visible = hoverVisible;
+      if (this.referenceHoverVisual) {
+        this.referenceHoverVisual.object.visible = referenceHoverVisible;
+      }
       if (this.grid) this.grid.visible = savedGrid;
       this.referencePlanes.visible = savedReferencePlanes;
       this.originAxes.visible = savedOriginAxes;
       this.referenceLabels.visible = savedReferenceLabels;
+      for (const [id, scene] of this.referenceScenes) {
+        const visible = savedReferenceVisibility.get(id);
+        if (visible !== undefined) scene.group.visible = visible;
+      }
       this.updateVertexVisibility();
       camera.position.copy(savedCamera.position);
       camera.quaternion.copy(savedCamera.quaternion);
@@ -1792,6 +2134,15 @@ export class Viewer {
     this.unbindEvents();
     this.cancelBoxSelect();
     this.selectionBox.remove();
+    for (const visual of this.referenceSelectionVisuals.values()) visual.dispose();
+    this.referenceSelectionVisuals.clear();
+    this.disposeReferenceHoverVisual();
+    this.referenceBoxGeometry.dispose();
+    this.referenceSelectionMaterial.dispose();
+    this.referenceHoverMaterial.dispose();
+    for (const reference of this.referenceScenes.values()) reference.dispose();
+    this.referenceScenes.clear();
+    this.referenceClipSpecs.clear();
     this.viewCube.dispose();
     this.axisGizmo.dispose();
     this.renderer.dispose();
@@ -2259,6 +2610,9 @@ export class Viewer {
 
   private applyRenderMode(): void {
     for (const body of this.bodies.values()) this.applyBodyRenderMode(body);
+    for (const reference of this.referenceScenes.values()) {
+      reference.setDisplayMode(this.renderMode);
+    }
   }
 
   /** Combined overlay geometry for a subset of a body's faces (used by shells). */
@@ -2436,6 +2790,10 @@ export class Viewer {
   }
 
   private setHover(pick: PickResult | null): void {
+    if (pick && this.referenceHoverId !== null) {
+      this.disposeReferenceHoverVisual();
+      this.referenceHoverId = null;
+    }
     const nextKey = pickKey(pick);
     const currentKey = pickKey(this.hover);
     if (nextKey === currentKey) return;
@@ -2448,7 +2806,7 @@ export class Viewer {
     const sameAsSelection = pick && this.selectionVisuals.has(nextKey);
     if (pick && !sameAsSelection) this.hoverVisual = this.createVisual(pick, 'hover');
 
-    this.canvas.classList.toggle('is-pickable', Boolean(pick));
+    this.canvas.classList.toggle('is-pickable', Boolean(pick || this.referenceHoverId));
     this.callbacks.onHover(pick);
   }
 
@@ -2459,7 +2817,7 @@ export class Viewer {
     }
     const hadHover = this.hover !== null;
     this.hover = null;
-    this.canvas.classList.remove('is-pickable');
+    this.canvas.classList.toggle('is-pickable', Boolean(this.referenceHoverId));
     if (emit && hadHover) this.callbacks.onHover(null);
   }
 
@@ -2547,6 +2905,14 @@ export class Viewer {
       const info = body.data.info;
       min.min(new THREE.Vector3(...info.min));
       max.max(new THREE.Vector3(...info.max));
+    }
+    for (const reference of this.referenceScenes.values()) {
+      if (visibleOnly && !reference.group.visible) continue;
+      const referenceBounds = reference.computeBounds();
+      if (!referenceBounds) continue;
+      count += 1;
+      min.min(referenceBounds.min);
+      max.max(referenceBounds.max);
     }
     if (count === 0) {
       if (visibleOnly) return null;
@@ -2643,6 +3009,126 @@ export class Viewer {
     return [...this.bodies.values()].filter((body) => body.visible);
   }
 
+  private raycastReferenceScene(
+    raycaster: THREE.Raycaster,
+  ): { nodeId: string; distance: number } | null {
+    let best: { nodeId: string; distance: number } | null = null;
+    for (const [nodeId, scene] of this.referenceScenes) {
+      if (!scene.group.visible) continue;
+      scene.group.updateMatrixWorld(true);
+      const candidates: THREE.Object3D[] = [];
+      scene.group.traverseVisible((object) => {
+        if (object === scene.group || object.userData?.mclReferenceOverlay) return;
+        const candidate = object as THREE.Object3D & {
+          isMesh?: boolean;
+          isPoints?: boolean;
+          isLine?: boolean;
+          isSprite?: boolean;
+        };
+        if (
+          candidate.isMesh ||
+          candidate.isPoints ||
+          candidate.isLine ||
+          candidate.isSprite
+        ) {
+          candidates.push(object);
+        }
+      });
+      if (candidates.length === 0) continue;
+      const hits = raycaster.intersectObjects(candidates, false);
+      if (hits.length === 0) continue;
+      if (!best || hits[0].distance < best.distance) {
+        best = { nodeId, distance: hits[0].distance };
+      }
+    }
+    return best;
+  }
+
+  private raycastCadSurfaceDistance(raycaster: THREE.Raycaster): number | null {
+    const meshes = this.pickableBodies().map((body) => body.mesh);
+    if (meshes.length === 0) return null;
+    const hits = raycaster.intersectObjects(meshes, false);
+    return hits.length > 0 ? hits[0].distance : null;
+  }
+
+  /**
+   * Resolve what is under the pointer: an OCCT body/topology pick or a
+   * display-only reference scene. A reference scene only wins when it is in
+   * front of the nearest CAD surface, so CAD models stay selectable through a
+   * reference scene behind them and vice versa.
+   */
+  private pickTargetAt(
+    clientX: number,
+    clientY: number,
+  ): { kind: 'reference'; nodeId: string } | { kind: 'cad'; pick: PickResult | null } {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    if (x < 0 || y < 0 || x > rect.width || y > rect.height) {
+      return { kind: 'cad', pick: null };
+    }
+    const ndc = new THREE.Vector2(
+      (x / rect.width) * 2 - 1,
+      -(y / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, this.camera);
+    const pick = this.picker.pick(
+      this.pickableBodies(),
+      this.pickMode,
+      clientX,
+      clientY,
+    );
+    const referenceHit = this.raycastReferenceScene(raycaster);
+    if (!referenceHit) return { kind: 'cad', pick };
+    const cadDistance = this.raycastCadSurfaceDistance(raycaster);
+    if (pick && cadDistance === null) return { kind: 'cad', pick };
+    if (cadDistance !== null && referenceHit.distance >= cadDistance - 1e-3) {
+      return { kind: 'cad', pick };
+    }
+    return { kind: 'reference', nodeId: referenceHit.nodeId };
+  }
+
+  /** Reference nodes whose projected world bounds intersect a canvas rectangle. */
+  private referencesInCanvasRect(rect: PickRect): string[] {
+    const results: string[] = [];
+    const widths = this.canvas.clientWidth;
+    const heights = this.canvas.clientHeight;
+    const corner = new THREE.Vector3();
+    for (const [nodeId, scene] of this.referenceScenes) {
+      if (!scene.group.visible) continue;
+      const bounds = scene.computeBounds();
+      if (!bounds) continue;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const px of [bounds.min.x, bounds.max.x]) {
+        for (const py of [bounds.min.y, bounds.max.y]) {
+          for (const pz of [bounds.min.z, bounds.max.z]) {
+            corner.set(px, py, pz).project(this.camera);
+            const sx = (corner.x * 0.5 + 0.5) * widths;
+            const sy = (-corner.y * 0.5 + 0.5) * heights;
+            minX = Math.min(minX, sx);
+            maxX = Math.max(maxX, sx);
+            minY = Math.min(minY, sy);
+            maxY = Math.max(maxY, sy);
+          }
+        }
+      }
+      if (
+        maxX < rect.left ||
+        minX > rect.right ||
+        maxY < rect.top ||
+        minY > rect.bottom
+      ) {
+        continue;
+      }
+      results.push(nodeId);
+    }
+    return results;
+  }
+
   private onBoxPointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
     const zoom = this.zoomWindowMode;
@@ -2713,7 +3199,20 @@ export class Viewer {
 
     const bodies = this.pickableBodies();
     if (!state.moved) {
-      const pick = this.picker.pick(bodies, this.pickMode, event.clientX, event.clientY);
+      const target = this.pickTargetAt(event.clientX, event.clientY);
+      if (target.kind === 'reference') {
+        const nextRef = this.referenceSelection.includes(target.nodeId)
+          ? this.referenceSelection.filter((id) => id !== target.nodeId)
+          : [...this.referenceSelection, target.nodeId];
+        this.setSelections([]);
+        this.setReferenceSelection(nextRef);
+        this.callbacks.onReferenceSelect?.(this.getReferenceSelection(), 'user');
+        return;
+      }
+      const pick = target.pick;
+      if (pick && this.referenceSelection.length > 0) {
+        this.setReferenceSelection([]);
+      }
       const next = new Map(this.selections.map((item) => [pickKey(item), item]));
       if (pick) {
         const key = pickKey(pick);
@@ -2726,13 +3225,25 @@ export class Viewer {
     }
 
     const canvasRect = this.canvas.getBoundingClientRect();
-    const picks = this.picker.pickRect(bodies, this.pickMode, {
+    const rect = {
       left: Math.min(state.startX, state.currentX) - canvasRect.left,
       top: Math.min(state.startY, state.currentY) - canvasRect.top,
       right: Math.max(state.startX, state.currentX) - canvasRect.left,
       bottom: Math.max(state.startY, state.currentY) - canvasRect.top,
-    });
-    if (picks.length === 0) return;
+    };
+    const picks = this.picker.pickRect(bodies, this.pickMode, rect);
+    if (picks.length === 0) {
+      const referenceIds = this.referencesInCanvasRect(rect);
+      if (referenceIds.length === 0) return;
+      const mergedReferences = [
+        ...new Set([...this.referenceSelection, ...referenceIds]),
+      ];
+      this.setSelections([]);
+      this.setReferenceSelection(mergedReferences);
+      this.callbacks.onReferenceSelect?.(this.getReferenceSelection(), 'user');
+      return;
+    }
+    if (this.referenceSelection.length > 0) this.setReferenceSelection([]);
     const merged = new Map(this.selections.map((item) => [pickKey(item), item]));
     for (const pick of picks) merged.set(pickKey(pick), pick);
     this.setSelections([...merged.values()]);
@@ -2931,13 +3442,14 @@ export class Viewer {
       this.hoverRaf = 0;
       const pointer = this.pendingPointer;
       if (!pointer) return;
-      const pick = this.picker.pick(
-        this.pickableBodies(),
-        this.pickMode,
-        pointer.x,
-        pointer.y,
-      );
-      this.setHover(pick);
+      const target = this.pickTargetAt(pointer.x, pointer.y);
+      if (target.kind === 'reference') {
+        this.setHover(null);
+        this.setReferenceHover(target.nodeId);
+      } else {
+        this.setReferenceHover(null);
+        this.setHover(target.pick);
+      }
     });
   };
 
@@ -2970,12 +3482,27 @@ export class Viewer {
     this.canvas.classList.remove('is-orbiting');
     this.releasePointer(event.pointerId);
     if (!down || down.moved) return;
-    const pick = this.picker.pick(
-      this.pickableBodies(),
-      this.pickMode,
-      event.clientX,
-      event.clientY,
-    );
+    const target = this.pickTargetAt(event.clientX, event.clientY);
+    if (target.kind === 'reference') {
+      const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+      const next = additive
+        ? this.referenceSelection.includes(target.nodeId)
+          ? this.referenceSelection.filter((id) => id !== target.nodeId)
+          : [...this.referenceSelection, target.nodeId]
+        : [target.nodeId];
+      this.setSelections([]);
+      this.setReferenceSelection(next);
+      this.callbacks.onReferenceSelect?.(this.getReferenceSelection(), 'user');
+      return;
+    }
+    const pick = target.pick;
+    if (!pick && this.referenceSelection.length > 0) {
+      this.clearReferenceSelectionFromUser();
+      return;
+    }
+    if (pick && this.referenceSelection.length > 0) {
+      this.setReferenceSelection([]);
+    }
     this.setSelection(pick);
     this.callbacks.onSelect(this.selections, 'user');
   };
@@ -2991,12 +3518,36 @@ export class Viewer {
       this.clearNavCursor();
     }
     this.clearHover(true);
+    this.setReferenceHover(null);
   };
 
   private renderLoop = (): void => {
     this.frameId = requestAnimationFrame(this.renderLoop);
     if (this.tween) this.stepTween();
     else this.controls.update();
+    const now = performance.now();
+    const delta = Math.min(0.1, Math.max(0, (now - this.lastFrameTime) / 1000));
+    this.lastFrameTime = now;
+    this.elapsedTime += delta;
+    let referenceAnimationPlaying = false;
+    for (const reference of this.referenceScenes.values()) {
+      reference.update(delta, this.elapsedTime);
+      if (reference.isAnimationPlaying()) referenceAnimationPlaying = true;
+    }
+    // Animated reference models move and deform; keep grid extent, camera
+    // near/far planes and fit limits aligned with their current bounds without
+    // recomputing them every frame.
+    if (referenceAnimationPlaying) {
+      this.animationRangeClock += delta;
+      if (this.animationRangeClock >= 0.25) {
+        this.animationRangeClock = 0;
+        this.refreshRange();
+      }
+    } else {
+      this.animationRangeClock = 0;
+    }
+    for (const visual of this.referenceSelectionVisuals.values()) visual.update?.();
+    this.referenceHoverVisual?.update?.();
     this.renderer.render(this.scene, this.camera);
     if (this.viewCubeVisible) this.viewCube.render(this.camera);
     else this.axisGizmo.render(this.camera);

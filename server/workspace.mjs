@@ -371,6 +371,94 @@ export function describeWorkspace(workspace) {
     uploads: UPLOAD_DIRNAME,
   };
 }
+/** Delete one file or directory (recursively) inside the workspace. */
+export async function deleteWorkspaceEntry(workspace, relativePath) {
+  const normalised = normaliseRelativePath(relativePath);
+  if (!normalised) {
+    throw new WorkspaceError('invalid-path', 'A workspace path is required.');
+  }
+  const absolute = absoluteInside(workspace.root, normalised);
+  if (absolute === path.resolve(workspace.root)) {
+    throw new WorkspaceError('invalid-path', 'The workspace root cannot be deleted.');
+  }
+  try {
+    await fsp.lstat(absolute);
+  } catch {
+    throw new WorkspaceError('not-found', 'The requested workspace entry does not exist.', 404);
+  }
+  try {
+    await fsp.rm(absolute, { recursive: true, force: false });
+  } catch (error) {
+    throw new WorkspaceError(
+      'delete-failed',
+      `The workspace entry could not be deleted: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      500,
+    );
+  }
+  return { path: normalised };
+}
+
+/** Rename one file inside the workspace without moving it to another folder. */
+export async function renameWorkspaceFile(workspace, relativePath, newName) {
+  const normalised = normaliseRelativePath(relativePath);
+  if (!normalised) {
+    throw new WorkspaceError('invalid-path', 'A file path is required.');
+  }
+  const targetName = typeof newName === 'string' ? newName.trim() : '';
+  if (
+    !targetName ||
+    targetName === '.' ||
+    targetName === '..' ||
+    targetName.length > 255 ||
+    /[\\/:*?"<>|\u0000-\u001f\u007f]/.test(targetName)
+  ) {
+    throw new WorkspaceError(
+      'invalid-name',
+      'The new name must be a single valid file name without path separators.',
+    );
+  }
+  const source = absoluteInside(workspace.root, normalised);
+  let info;
+  try {
+    info = await fsp.lstat(source);
+  } catch {
+    throw new WorkspaceError('not-found', 'The requested file does not exist.', 404);
+  }
+  if (!info.isFile()) {
+    throw new WorkspaceError('not-a-file', 'Only files can be renamed.');
+  }
+  const target = path.join(path.dirname(source), targetName);
+  if (!isInside(path.resolve(workspace.root), target)) {
+    throw new WorkspaceError('invalid-path', 'The path must stay inside the workspace.');
+  }
+  if (target !== source) {
+    try {
+      await fsp.lstat(target);
+      throw new WorkspaceError('conflict', 'A file with that name already exists.', 409);
+    } catch (error) {
+      if (error instanceof WorkspaceError) throw error;
+      // The target does not exist, which is what rename needs.
+    }
+    try {
+      await fsp.rename(source, target);
+    } catch (error) {
+      throw new WorkspaceError(
+        'rename-failed',
+        `The file could not be renamed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        500,
+      );
+    }
+  }
+  return {
+    path: toPosixRelative(workspace.root, target),
+    name: targetName,
+  };
+}
+
 /** Create one directory inside the workspace and return its relative path. */
 export async function ensureWorkspaceDirectory(workspace, relativePath) {
   const normalised = normaliseRelativePath(relativePath);
